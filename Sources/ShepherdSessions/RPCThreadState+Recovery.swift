@@ -70,8 +70,20 @@ extension RPCThreadState {
     func checkpointForInput(_ item: QueueItem, pending: Bool) -> AgentRecoveryStore.Checkpoint {
         var candidate = recoveryCheckpoint(sessionID: piSessionID ?? "")
             ?? .init(sessionID: piSessionID ?? "", active: false, items: items.filter { !isAutomation($0) }, pending: [], paused: paused, mode: effectiveMode)
+        // The candidate commits before stdin: from here a crash cannot prove non-delivery
+        // for `item`, while any later staged openings remain preserved in `unreadOpenings`.
+        if candidate.unreadOpenings != nil {
+            candidate.unreadOpenings?.removeAll { $0 == item.entry.id }
+            if candidate.unreadOpenings?.isEmpty == true { candidate.unreadOpenings = nil }
+            candidate.paused = paused || recoveryWaiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
+                || candidate.items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty
+        }
         if !isAutomation(item) {
-            if pending { candidate.pending.append(item) } else { candidate.items.append(item) }
+            if let index = candidate.pending.firstIndex(where: { $0.entry.id == item.entry.id }) {
+                if pending { candidate.pending[index] = item }
+                else { candidate.pending.remove(at: index); candidate.items.append(item) }
+            } else if pending { candidate.pending.append(item) }
+            else { candidate.items.append(item) }
         }
         candidate.attempts = 0
         candidate.operationID = nil
@@ -86,19 +98,32 @@ extension RPCThreadState {
         // Unattended automation deliveries never auto-replay across a process exit or restart.
         let humanItems = items.filter { !isAutomation($0) }
         var pending = stopRequested ? [] : dispatches.filter { $0.expectsMessage && !$0.isAutomationDelivery && isAutomationDelivery?($0.id) != true }.map(\.queueItem)
-        pending.append(contentsOf: unreadOpeningPrompts.filter { !isAutomation($0) })
-        pending.append(contentsOf: openingsAwaitingSave.filter { !isAutomation($0) })
+        let inFlight = Set(pending.map(\.entry.id))
+        var seenUnread = Set<UUID>()
+        let stagedUnread = (unreadOpeningPrompts + openingsAwaitingSave).filter {
+            !isAutomation($0) && !inFlight.contains($0.entry.id) && seenUnread.insert($0.entry.id).inserted
+        }
+        pending.append(contentsOf: stagedUnread)
         let active = (running && !runFailed || retry != nil || recoveryResumePending) && !stopRequested && !waiting
         // Claude Code can't go on with a turn, so an open question is kept only to say it was cut off.
         let question = usesClaudeContext && waiting && !stopRequested ? true : nil
         guard active || !humanItems.isEmpty || !pending.isEmpty || recoveryDispatchID != nil || question != nil else { return nil }
+        // A start's staged openings stay staged while nothing else is in flight: the checkpoint
+        // keeps their index and stays paused, so a send held meanwhile appends to them and a
+        // crash revives them for Retry (`stageHeldOpening`, `restoreUnreadOpenings`). Followers
+        // still staged while an earlier opening is in flight also keep their ids in `unreadOpenings`
+        // so a crash between openings preserves every accepted message without auto-replaying.
+        let pureStagedOpenings = !stagedUnread.isEmpty && humanItems.isEmpty && recoveryDispatchID == nil
+            && inFlight.isEmpty && !active && pending == stagedUnread
         // An interrupt stops the turn too, but its messages are meant to go next (`beginInterrupt` unpauses the queue): only
         // Stop's stop pauses it. Otherwise a restart before pi heard the abort brought them back paused, with no notice.
         return .init(sessionID: acceptsStartupSettings ? (piSessionID ?? sessionID) : sessionID, active: active, items: humanItems, pending: pending,
                      paused: !unreadOpeningPrompts.isEmpty || paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
-                        || humanItems.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty,
+                        || humanItems.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty
+                        || pureStagedOpenings,
                      mode: effectiveMode, attempts: recoveryAttempts, operationID: recoveryDispatchID, token: recoveryToken, fence: recoveryFence,
-                     background: active ? backgroundWork : nil, question: question)
+                     background: active ? backgroundWork : nil, question: question,
+                     unreadOpenings: stagedUnread.isEmpty ? nil : stagedUnread.map(\.entry.id))
     }
 
     func restoreRecovery(_ checkpoint: AgentRecoveryStore.Checkpoint) {
@@ -117,7 +142,8 @@ extension RPCThreadState {
             // Legacy checkpoints written before automation exclusion must never replay an
             // already-interrupted or failed automation delivery after restart.
             if isAutomation(item) { continue }
-            let pending = checkpoint.pending.contains { $0.entry.id == item.entry.id } || item.entry.state == .steering
+            let neverDispatched = checkpoint.unreadOpenings?.contains(item.entry.id) == true
+            let pending = !neverDispatched && (checkpoint.pending.contains { $0.entry.id == item.entry.id } || item.entry.state == .steering)
             // An operation id is authoritative. Text alone cannot distinguish repeated user
             // requests, expanded skills or image-only sends after a lost transport response.
             let consumed = pending && history.contains { $0.role == "user" && $0.operationID == item.entry.id }
@@ -126,6 +152,11 @@ extension RPCThreadState {
                 continue
             }
             if pending { uncertain = true }
+            if item.remoteHeld == true, item.authorizationIDs?.isEmpty != false {
+                let fp = Self.heldSendFingerprint(item)
+                item.operationFingerprint = fp
+                item.reviewFingerprint = item.reviewFingerprint ?? fp
+            }
             item.entry.state = .queued
             item.entry.held = false
             item.holdUntil = nil
@@ -140,6 +171,10 @@ extension RPCThreadState {
         if let cutOff { recordHostNotice(cutOff, level: .info, kept: true) }
         if checkpoint.attempts > AgentRecoveryStore.attemptLimit {
             pauseRecovery("Automatic recovery stopped after repeated interruptions. Send a message to continue.")
+        } else if checkpoint.unreadOpenings?.isEmpty == false {
+            pauseRecovery(uncertain
+                ? "An earlier input's delivery is uncertain. Later unsent messages are saved. Check the conversation before sending."
+                : "Unsent messages were saved before restart. Check the queue before sending.")
         } else if uncertain {
             pauseRecovery("An input's delivery before restart is uncertain. Check the conversation before sending the queued input.")
         } else if cutOff != nil {

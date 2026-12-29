@@ -168,10 +168,28 @@ extension SessionServer {
         }
         // From its first push: lists never show it idle or at work before its harness is up.
         agent.startPhase = .starting
-        if let authorized {
-            try await addAgent(agent, withTab: tab, authorized: authorized)
-        } else {
-            try await addAgent(agent, withTab: tab)
+        // Token-scoped provisioning guard: stays active through checkout, spawn, and any rollback
+        // (including a failed `deleteAgent`) so follow-up sends cannot be accepted and deleted,
+        // and stale cleanup never clears a replacement attempt's guard.
+        let provisionToken = UUID()
+        await enqueueValue { self.provisioningAgents[id] = provisionToken }
+        let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
+        let stagesOpening = opening != nil && !config.isAutomation && config.coordinatorFor == nil && config.designID == nil
+        do {
+            if stagesOpening, let opening {
+                // Every client's opening is staged before its agent exists: presence of the agent
+                // then proves the opening is recoverable.
+                try await addWithStagedOpening(agent, tab: tab, opening: opening, authorized: authorized)
+            } else if let authorized {
+                try await addAgent(agent, withTab: tab, authorized: authorized)
+            } else {
+                try await addAgent(agent, withTab: tab)
+            }
+        } catch {
+            await enqueueValue {
+                if self.provisioningAgents[id] == provisionToken { self.provisioningAgents[id] = nil }
+            }
+            throw error
         }
         StartTimeline.mark("thread.added", id.rawValue)
         var started: SessionID?
@@ -194,7 +212,6 @@ extension SessionServer {
             spawn.requiresFast = config.startedBy != nil && config.serviceTier == .fast
             spawn.isAutomation = config.isAutomation
             spawn.mcp = mcp
-            let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
             let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
             spawn.startup = AgentStartup(opening: opening, review: config.openingReview, events: events, waitsForBinding: true,
                                          withdrawFailedOpening: config.isAutomation)
@@ -252,6 +269,8 @@ extension SessionServer {
             StartTimeline.mark("thread.bound", id.rawValue)
             return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false, fence: spawn.fence)
         } catch {
+            // Keep `provisioningAgents[id] == provisionToken` intact through the entire rollback
+            // so follow-up sends cannot be accepted and then deleted (and stay refused if deletion fails).
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.
             if let started { killSession(started) }
@@ -274,6 +293,11 @@ extension SessionServer {
             }
             if state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) {
                 try await deleteAgent(id)
+            }
+            // Clear only our own token after rollback succeeds (or if the agent was already gone);
+            // a failed `deleteAgent` throws above and keeps the guard active, and a replacement's token is untouched.
+            await enqueueValue {
+                if self.provisioningAgents[id] == provisionToken { self.provisioningAgents[id] = nil }
             }
             if let recorded { throw recorded }
             throw error

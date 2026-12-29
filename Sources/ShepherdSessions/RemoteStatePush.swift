@@ -12,6 +12,7 @@ struct RemoteStateView: Hashable {
     var includeIcons: Bool
     /// Without thumbnails, for a workspace that fits its reader's frame only so.
     var plain = false
+    var creationCaller: String?
 }
 
 /// A workspace as a client was sent it: already without anything that client may not see, so what is measured from it

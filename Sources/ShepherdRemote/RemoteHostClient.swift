@@ -641,7 +641,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     }
 
     /// Starts a thread on the background host as this Mac's own app does (`startThread`).
-    public func startThread(_ thread: RemoteThreadStart) async throws -> AgentID {
+    public func startThread(_ thread: RemoteThreadStart, proof: CreationProof? = nil) async throws -> AgentID {
         var prepared = thread
         if let images = thread.initialImages {
             prepared.initialImages = try await Self.preparingImages(images) { images in
@@ -651,6 +651,7 @@ public final class RemoteHostClient: @unchecked Sendable {
             }
         }
         let start = prepared
+        try proof?.record(.startThread(id: 0, thread: start))
         // The host answers once the worktree is made and the agent spawned: up to 40 s of git over the network and 600 s
         // of checkout before the spawn. Failing sooner would report a thread that goes on to run.
         let reply = try await slowRequest(timeout: 700) { .startThread(id: $0, thread: start) }
@@ -720,7 +721,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         initialImages: [NativeImage] = [],
         serviceTier: ServiceTier? = nil,
         agentID chosenID: AgentID? = nil,
-        thinkingPicked: Bool = false
+        thinkingPicked: Bool = false, proof: CreationProof? = nil
     ) async throws -> AgentID {
         // An older host would pick its own id: a client waiting for the one it chose would never see the thread.
         try require(.createAgentID, if: chosenID != nil, "Update Shepherd on the host to show a new thread as it starts.")
@@ -736,7 +737,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                          initialImages: images, serviceTier: serviceTier)
         }
         let images = prepared.isEmpty ? nil : prepared
-        let reply = try await slowRequest(timeout: 700) { id in
+        let make: (Int) -> RemoteRequest = { id in
             .createAgent(
                 id: id,
                 spaceID: spaceID,
@@ -753,6 +754,8 @@ public final class RemoteHostClient: @unchecked Sendable {
                 thinkingPicked: thinkingPicked ? true : nil
             )
         }
+        try proof?.record(make(0))
+        let reply = try await slowRequest(timeout: 700, make)
         guard case .agentCreated(_, let agentID) = reply else { throw Self.unexpected(reply, "unexpected createAgent reply") }
         return agentID
     }
@@ -1587,7 +1590,7 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     /// Starts, stops or resumes an Orchestrator, or clears its settled history; a start answers its thread's id.
     @discardableResult
-    public func orchestrators(_ request: OrchestratorRequest) async throws -> AgentID? {
+    public func orchestrators(_ request: OrchestratorRequest, proof: CreationProof? = nil) async throws -> AgentID? {
         if case .worker = request {
             throw RemoteHostClientError.rejected(code: "unsupported", message: "Use the scoped worker endpoint.")
         }
@@ -1607,6 +1610,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard !Self.overFrame(.orchestrators(id: Int.max, request: sent)) else {
             throw RemoteHostClientError.rejected(code: "too_large", message: "That message is too long to send.")
         }
+        try proof?.record(.orchestrators(id: 0, request: sent))
         let reply = try await self.request { .orchestrators(id: $0, request: sent) }
         switch reply {
         case .agentCreated(_, let agentID): return agentID

@@ -195,6 +195,13 @@ final class NewThreadState {
     private(set) var loadingDefaults = false
     private(set) var starting = false
     var error: String?
+    /// One draft's creation id across taps (remote or local): retrying the same draft reuses it,
+    /// so a lost reply never duplicates the thread.
+    @ObservationIgnored private var attemptIDs = CreationAttemptIDs()
+    /// The generated worktree branch of the current draft, memoized so retries reuse both the branch and the id.
+    @ObservationIgnored private var generatedBranchMemo: (creation: NewThreadCreation, images: [NativeImage], host: UUID, branch: String)?
+    /// Sentinel host UUID for local Mac creation attempts in `attemptIDs`.
+    private static let localAttemptHost = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
     /// Bumped to give the field the keyboard (⌘N, the destination).
     var focusRequest = 0
     /// Choose Space… or Choose Model… pressed over the page: which menu to open, bumped each time.
@@ -771,6 +778,41 @@ final class NewThreadState {
         return referencesRefusal() ?? imagesRefusal(vm)
     }
 
+    /// One draft's creation id and generated branch across taps: retrying the same draft
+    /// reuses both, so a lost reply lands on the first attempt's thread instead of duplicating it.
+    func creationAttempt(host: UUID, spaceID: SpaceID, cwd: String?, model: String?, thinking: ThinkingLevel?,
+                         prompt: String?, worktree: Bool, selectedBranch: NewThreadBranch? = nil, worktreeBase: String? = nil,
+                         references: [NativeAttachedReference] = [], orchestrator: Bool = false,
+                         images: [NativeImage], tier: ServiceTier?, thinkingPicked: Bool,
+                         generateBranch: () -> String) -> (branch: String?, branchExists: Bool, id: AgentID) {
+        let (explicitBranch, branchExists): (String?, Bool) = switch selectedBranch {
+        case .existing(let name): (name, true)
+        case .named(let name): (name, false)
+        case nil: (nil, false)
+        }
+        var key = NewThreadCreation(spaceID: spaceID, cwd: cwd, model: model, thinking: thinking, initialPrompt: prompt,
+                                    worktreeBranch: explicitBranch, worktreeBase: worktreeBase, worktreeFetchFirst: nil)
+        key.designReferences = references.map(\.reference)
+        key.orchestrator = orchestrator
+        key.worktreeBranchExists = branchExists
+        key.serviceTier = tier
+        key.thinkingPicked = thinkingPicked
+        let branch: String?
+        if worktree {
+            if let explicitBranch {
+                branch = explicitBranch
+            } else if let memo = generatedBranchMemo, memo.creation == key, memo.images == images, memo.host == host {
+                branch = memo.branch
+            } else {
+                let fresh = generateBranch()
+                generatedBranchMemo = (key, images, host, fresh)
+                branch = fresh
+            }
+        } else { branch = nil }
+        key.worktreeBranch = branch
+        return (branch, branchExists, attemptIDs.id(for: key, images: images, host: host).0)
+    }
+
     /// Send: creates the agent with the prompt as its opening message, in a new worktree when
     /// asked, and selects it. The draft clears once the agent exists.
     func send(_ vm: ShepherdViewModel) {
@@ -810,6 +852,8 @@ final class NewThreadState {
         func clearSent() {
             guard !cleared else { return }
             cleared = true
+            generatedBranchMemo = nil
+            attemptIDs.opened()
             if prompt == submittedPrompt { prompt = "" }
             // A sent harness choice is now a per-host preference, not an edit to the next draft.
             // Revalidate it on opening in case the harness has since been turned off.
@@ -821,11 +865,11 @@ final class NewThreadState {
             if worktreeBase == submittedBase { worktreeBase = nil }
             if worktreeBranch == submittedBranch { worktreeBranch = nil }
         }
-        let threadID = AgentID()
         // Send takes another draft once the thread shows, and this send's end leaves it alone.
         var released = false
-        // The thread on another Mac that showed before its host answered: the page comes back if it fails after.
+        // The thread on another Mac (or this Mac) that showed before its host answered: the page comes back if it fails after.
         var remoteRef: RemoteAgentRef?
+        var localThreadID: AgentID?
         let remoteShown: @MainActor (RemoteAgentRef) -> Void = { shownRef in
             remoteRef = shownRef
             vm.heldRemoteSelections.insert(shownRef.agentID)
@@ -861,20 +905,26 @@ final class NewThreadState {
                 }
                 if let host = place.host, place.space == nil {
                     // The host makes the thread's folder as it starts it (`createAgentNoSpaceCapability`).
+                    let attempt = creationAttempt(host: host, spaceID: SpaceID(rawValue: ""), cwd: nil, model: launchModel,
+                                                  thinking: level, prompt: text, worktree: false, images: images, tier: tier,
+                                                  thinkingPicked: thinkingPicked, generateBranch: NewThreadRules.generatedBranch)
                     try await vm.createRemoteAgent(
                         hostID: host, spaceID: SpaceID(rawValue: ""), cwd: nil, model: launchModel,
                         thinking: level, initialPrompt: text, initialImages: images, serviceTier: tier, thinkingPicked: thinkingPicked,
-                        shown: remoteShown)
+                        agentID: attempt.id, shown: remoteShown)
                 } else if let host = place.host {
                     guard let space = vm.remoteHosts.allConnections.first(where: { $0.id == host })?.state.spaces
                         .first(where: { $0.id == place.space }) else { throw AgentStartFailure(message: "That space is gone.") }
                     // The host resolves the new worktree's base itself, with its own fetch setting, as it makes the checkout: asking
                     // for it first cost a round trip and a second fetch before the thread could start.
+                    let attempt = creationAttempt(host: host, spaceID: space.id, cwd: space.path, model: launchModel,
+                                                  thinking: level, prompt: text, worktree: useWorktree, images: images, tier: tier,
+                                                  thinkingPicked: thinkingPicked, generateBranch: NewThreadRules.generatedBranch)
                     try await vm.createRemoteAgent(
                         hostID: host, spaceID: space.id, cwd: space.path, model: launchModel,
                         thinking: level, initialPrompt: text,
-                        worktreeBranch: useWorktree ? NewThreadRules.generatedBranch() : nil, initialImages: images, serviceTier: tier,
-                        thinkingPicked: thinkingPicked, shown: remoteShown)
+                        worktreeBranch: attempt.branch, initialImages: images, serviceTier: tier,
+                        thinkingPicked: thinkingPicked, agentID: attempt.id, shown: remoteShown)
                 } else {
                     let spaceID: SpaceID
                     let directory: String
@@ -890,10 +940,17 @@ final class NewThreadState {
                     // Design pieces go in the message the thread starts with, which the host sends once
                     // pi serves (`deliverOpeningDesignReferences`); the prompt waits for it, with the images.
                     let withPieces = !submittedReferences.isEmpty
+                    let attempt = creationAttempt(host: Self.localAttemptHost, spaceID: spaceID, cwd: directory, model: launchModel,
+                                                  thinking: level, prompt: text, worktree: useWorktree,
+                                                  selectedBranch: submittedBranch, worktreeBase: submittedBase,
+                                                  references: submittedReferences, orchestrator: asOrchestrator,
+                                                  images: images, tier: tier, thinkingPicked: thinkingPicked,
+                                                  generateBranch: GitWorktree.generatedBranch)
+                    localThreadID = attempt.id
                     var config = NewAgentConfig(spaceID: spaceID, workingDirectory: directory,
                                                 model: launchModel, thinking: level,
                                                 initialPrompt: withPieces ? nil : text)
-                    config.reservedAgentID = threadID
+                    config.reservedAgentID = attempt.id
                     config.requestedThinking = thinkingPicked ? level : nil
                     if withPieces {
                         config.openingReferencesPending = true
@@ -905,11 +962,8 @@ final class NewThreadState {
                     config.orchestrator = asOrchestrator
                     if useWorktree {
                         // The host makes the checkout (a fetch, then git worktree add) once the thread shows.
-                        switch submittedBranch {
-                        case .existing(let name): (config.worktreeBranch, config.worktreeBranchExists) = (name, true)
-                        case .named(let name): config.worktreeBranch = name
-                        case nil: config.worktreeBranch = GitWorktree.generatedBranch()
-                        }
+                        config.worktreeBranchExists = attempt.branchExists
+                        config.worktreeBranch = attempt.branch
                         config.worktreeBase = submittedBase
                     }
                     // The page goes as the thread shows, before its checkout and pi are ready: the draft clears then.
@@ -935,8 +989,8 @@ final class NewThreadState {
                     (prompt, attachments, references) = (submittedPrompt, submittedAttachments, submittedReferences)
                     (worktree, worktreeBase, worktreeBranch) = (submittedWorktree, submittedBase, submittedBranch)
                 }
-                let shownThread: SidebarRowID = remoteRef.map { .remote($0) } ?? .local(threadID)
-                if vm.selectionHistory.last == shownThread, vm.destination == nil { vm.openNewThread() }
+                if let shownThread: SidebarRowID = remoteRef.map({ .remote($0) }) ?? localThreadID.map({ .local($0) }),
+                   vm.selectionHistory.last == shownThread, vm.destination == nil { vm.openNewThread() }
             }
         }
     }

@@ -872,8 +872,13 @@ enum ClientStateChecks {
             nav.present(route)
             let gate = ClientStateGate<AgentID>()
             var chosen: AgentID?
+            var receipt: Agent.CreationReceipt?
             let model = NewThreadModel(hosts: app.hosts, threads: app.threads, navigator: nav, preferredHost: original.host,
-                                       context: original, create: { _, _, _, id in
+                                       context: original, create: { _, draft, _, id, proof in
+                let wire = RemoteRequest.createAgent(id: 1, spaceID: draft.spaceID, cwd: draft.cwd, model: draft.model,
+                                                      thinking: draft.thinking, initialPrompt: draft.initialPrompt, agentID: id)
+                try proof.record(wire)
+                receipt = CreationProof.digest(wire).map { Agent.CreationReceipt(caller: "fixture", digest: $0, spaceID: draft.spaceID) }
                 chosen = id
                 return try await gate.wait()
             })
@@ -893,7 +898,9 @@ enum ClientStateChecks {
                 let tabID = TabID(rawValue: "tab-held")
                 let pane = LeafPane(sessionID: SessionID(), cwd: "/tmp", agentID: chosen)
                 state.tabs.append(ShepherdCore.Tab(id: tabID, spaceID: spaceID, order: 99, layout: .leaf(pane)))
-                state.agents.append(Agent(id: chosen, name: "Held start", spaceID: spaceID, tabID: tabID, paneID: pane.id, nameIsFinal: true))
+                var created = Agent(id: chosen, name: "Held start", spaceID: spaceID, tabID: tabID, paneID: pane.id, nameIsFinal: true)
+                created.creationReceipt = receipt
+                state.agents.append(created)
                 fixture.serveState(state)
             }
             app.hosts.setForeground(true)
@@ -923,7 +930,7 @@ enum ClientStateChecks {
             var received: (NewThreadCreation, [NativeImage])?
             var chosen: AgentID?
             let model = NewThreadModel(hosts: app.hosts, threads: app.threads, navigator: nav, preferredHost: original.host,
-                                       context: original, create: { _, request, images, id in
+                                       context: original, create: { _, request, images, id, _ in
                 received = (request, images)
                 chosen = id
                 return try await gate.wait()
@@ -972,7 +979,7 @@ enum ClientStateChecks {
         let nav = MobileNavigator()
         nav.present(route)
         let model = NewThreadModel(hosts: app.hosts, threads: app.threads, navigator: nav, preferredHost: original.host,
-                                   context: original, create: { _, _, _, _ in
+                                   context: original, create: { _, _, _, _, _ in
             throw RemoteHostClientError.rejected(code: "too_large", message: "Image exceeds the frame limit.")
         })
         model.begin()

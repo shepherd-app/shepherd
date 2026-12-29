@@ -92,6 +92,10 @@ extension RPCThreadState {
         var sendDelivery: NativeThreadDelivery?
         /// Preserve nil versus an explicitly empty image list in the original send request.
         var sendImagesWereProvided: Bool? = nil
+        /// True when accepted over a remote transport before the harness read it. Survives
+        /// checkpoints so a cold restart never confers local authority without live transport
+        /// permission or explicit local review. Older files decode as nil.
+        var remoteHeld: Bool? = nil
 
         /// What pi is handed for it: the fenced record, then the message.
         var promptText: String { RPCThreadState.prompt(entry.text, context: context) }
@@ -2239,5 +2243,6 @@ extension RPCThreadState.QueueItem {
         reviewFingerprint = try c.decodeIfPresent(Data.self, forKey: .reviewFingerprint)
         sendDelivery = try c.decodeIfPresent(NativeThreadDelivery.self, forKey: .sendDelivery)
         sendImagesWereProvided = try c.decodeIfPresent(Bool.self, forKey: .sendImagesWereProvided)
+        remoteHeld = try c.decodeIfPresent(Bool.self, forKey: .remoteHeld)
     }
 }

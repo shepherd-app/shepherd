@@ -37,6 +37,7 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var subdirectory: String?
     /// A thread another thread on this Mac started (`agent_spawn`).
     public var startedBy: StartedBy?
+    var creationReceipt: Agent.CreationReceipt?
     /// The thread is an Orchestrator from its first start (`Agent.orchestrator`).
     public var orchestrator = false
     /// A local Orchestrator worker's live assignment check, evaluated in the state commit that adds the agent.

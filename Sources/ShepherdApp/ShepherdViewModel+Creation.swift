@@ -204,6 +204,7 @@ extension ShepherdViewModel {
         }
         // Its id is chosen here, so its opening turn and prompt show from the host's first push.
         let id = config.reservedAgentID ?? AgentID()
+        let proof = CreationProof(existing: state.agents.first { $0.id == id })
         let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
         if opening != nil || config.openingReferencesPending {
             sidebarPreparingOpeningTurns.insert(id)
@@ -212,7 +213,7 @@ extension ShepherdViewModel {
         // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
         let empty = PiSessionPreview.empty(sessionID: "", model: config.model ?? PiConfig.defaultModel(in: pi.home),
                                            thinking: config.thinking?.rawValue)
-        threadStores.store(for: id).preview(opening.map { $0.preview(empty) } ?? empty)
+        if proof.awaitsNewRow { threadStores.store(for: id).preview(opening.map { $0.preview(empty) } ?? empty) }
         let start = RemoteThreadStart(
             spaceID: space?.id, cwd: space == nil ? nil : config.workingDirectory, model: config.model, thinking: config.thinking,
             serviceTier: config.serviceTier, initialPrompt: config.initialPrompt, initialImages: config.initialImages,
@@ -233,21 +234,36 @@ extension ShepherdViewModel {
         // The host adds the thread, and pushes it, before it makes its checkout and starts its pi: it
         // shows then, not at the reply. ponytail: polls for the push; a push waiter if this shows.
         let onPush = Task { @MainActor [weak self] in
+            guard proof.awaitsNewRow else { return false }
             while !Task.isCancelled, let self {
-                if state.agents.contains(where: { $0.id == id }) { show(); return true }
+                if state.agents.contains(where: { $0.id == id && proof.matches($0) }) { show(); return true }
                 try? await Task.sleep(for: .milliseconds(20))
             }
             return false
         }
+        let sent = remoteHosts.allConnections.first(where: { $0.id == host.id })?.transportID
         do {
             if config.orchestrator {
                 guard let space else { throw AgentStartFailure(message: "An Orchestrator needs a space to send work to.") }
                 guard let client = try remoteHosts.thisMacHost() else { throw RemoteHostClientError.disconnected }
                 try await client.orchestrators(.start(OrchestratorStart(
                     spaceID: space.id, prompt: config.initialPrompt, images: config.initialImages, model: config.model,
-                    thinking: config.thinking, agentID: id)))
+                    thinking: config.thinking, agentID: id)), proof: proof)
             } else {
-                _ = try await remoteHosts.startThread(hostID: host.id, start)
+                do {
+                    _ = try await remoteHosts.startThread(hostID: host.id, start, proof: proof)
+                } catch let error as RemoteHostClientError where error.leavesOutcomeUnknown {
+                    // The local host goes on with the start: wait for its state to settle before
+                    // reporting failure, so a lost reply never duplicates the thread.
+                    guard await UnansweredCreation.landed(look: { [weak self] in
+                        guard let connection = self?.remoteHosts.allConnections.first(where: { $0.id == host.id }) else { return .hostGone }
+                        if let failure = connection.phase.failure, !failure.retries { return .hostGone }
+                        guard connection.phase == .connected, !error.endedConnection || connection.transportID != sent else {
+                            return .away(counts: true)
+                        }
+                        return UnansweredCreation.Sight(id, in: connection.state, proof: proof)
+                    }) else { throw error }
+                }
             }
         } catch {
             onPush.cancel()

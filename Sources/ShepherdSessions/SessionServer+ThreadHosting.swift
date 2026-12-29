@@ -352,6 +352,10 @@ extension SessionServer {
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
+        config.creationReceipt = request.creationReceipt.map {
+            // A standalone request resolves its hidden space only here.
+            Agent.CreationReceipt(caller: $0.caller, digest: $0.digest, spaceID: spaceID)
+        }
         if let path = request.worktreePath, let branch = request.worktreeBranch {
             // An existing checkout (an imported worktree): it must be the space's repository's, on `branch`.
             let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value
