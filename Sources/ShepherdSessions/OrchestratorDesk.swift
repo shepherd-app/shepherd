@@ -832,6 +832,9 @@ final class OrchestratorDesk {
                       completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent)) else { return }
                 lead.turnEnded(agent, text: text, pullRequest: nil, at: now)
                 guard !Self.record(proof, for: agent, in: &lead, at: now) else { return }
+                // Fallback details explain why followers hold; with no followers the turn's
+                // own report stays on the row.
+                guard lead.work.contains(where: { $0.after.contains(workID) }) else { return }
                 switch proof {
                 case .empty: Self.setDetail(OrchestratorWork.noCommitsDetail, for: agent, in: &lead)
                 case .mismatched: Self.setDetail(OrchestratorWork.offBranchDetail, for: agent, in: &lead)
