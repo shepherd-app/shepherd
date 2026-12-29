@@ -273,6 +273,8 @@ final class OrchestratorDesk {
     func perform(_ request: OrchestratorCall, from id: AgentID) async throws -> String {
         guard let current = lead(id) else { throw OrchestratorRefusal("This thread is not an Orchestrator.") }
         switch request {
+        case .models(let harness, let offset):
+            return try await server.orchestratorModels(from: id, harness: harness, offset: offset ?? 0)
         case .status(let work, let report, let offset):
             if let report {
                 guard let work, let item = current[work], let archive = item.reviewArchive,
@@ -311,13 +313,11 @@ final class OrchestratorDesk {
             for draft in drafts {
                 let space = try Self.space(draft.project, home: home, in: state)
                 var model = draft.model
-                var thinking = draft.thinking
                 if draft.speed == .fast {
                     model = model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? hosting.defaults().model
-                    thinking = thinking ?? hosting.defaults().thinking
                 }
                 ready.append((.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: model,
-                                    thinking: thinking, speed: draft.speed, reviews: draft.reviews, baseBranch: draft.baseBranch), draft.after ?? []))
+                                    thinking: draft.thinking, speed: draft.speed, reviews: draft.reviews, baseBranch: draft.baseBranch), draft.after ?? []))
             }
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
             // Dry-run even dependency and review accounting before the first confirmation.
@@ -608,6 +608,8 @@ final class OrchestratorDesk {
             var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: space.path, model: model,
                                                    thinking: item.thinking ?? defaults.thinking,
                                                    initialPrompt: prompt)
+            // Only an explicit pick (including Off) is a requirement at launch admission.
+            request.thinkingPicked = item.thinking != nil
             request.serviceTier = item.speed
             request.name = item.title
             request.agentID = thread
