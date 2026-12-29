@@ -168,7 +168,13 @@ extension SessionServer {
         }
         // From its first push: lists never show it idle or at work before its harness is up.
         agent.startPhase = .starting
-        if let authorized {
+        let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
+        let stagesOpening = opening != nil && !config.isAutomation && config.coordinatorFor == nil && config.designID == nil
+        if stagesOpening, let opening {
+            // Every client's opening is staged before its agent exists: presence of the agent
+            // then proves the opening is recoverable.
+            try await addWithStagedOpening(agent, tab: tab, opening: opening, authorized: authorized)
+        } else if let authorized {
             try await addAgent(agent, withTab: tab, authorized: authorized)
         } else {
             try await addAgent(agent, withTab: tab)
@@ -194,7 +200,6 @@ extension SessionServer {
             spawn.requiresFast = config.startedBy != nil && config.serviceTier == .fast
             spawn.isAutomation = config.isAutomation
             spawn.mcp = mcp
-            let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
             let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
             spawn.startup = AgentStartup(opening: opening, review: config.openingReview, events: events, waitsForBinding: true,
                                          withdrawFailedOpening: config.isAutomation)

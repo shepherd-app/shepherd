@@ -1760,8 +1760,9 @@ struct AgentStartupTests {
         #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 first" }.count == 1)
     }
 
-    /// A staged choice is on the agent record, so it survives a restart: the thread starts
-    /// on the picked harness, sends nothing it no longer holds, and a fresh message goes once.
+    /// A staged choice is on the agent record, so it survives a restart alongside the crash-safe
+    /// held opening: a fresh reviewed Retry starts the picked harness and sends the held message
+    /// once, and a fresh follow-up message goes once.
     @Test @MainActor func stagedChoiceSurvivesARestart() async throws {
         let host = try isolatedHost()
         let log = host.dir.appendingPathComponent("input.log")
@@ -1777,7 +1778,7 @@ struct AgentStartupTests {
                                     model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 first")
         let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
         let id = receipt.agentID
-        _ = try await problem(host, id)
+        let preCrashHeld = try #require(try await problem(host, id).heldOpening)
         let staged = try await host.server.nativeThread(agentID: id, request: .setModel(expectedSessionID: "",
             generation: "", operationID: UUID(), model: "kestrel:fixture/fixture"))
         guard case .accepted = staged else { Issue.record("pick not staged: \(staged)"); host.stop(); return }
@@ -1794,20 +1795,27 @@ struct AgentStartupTests {
         next.server.setHarnesses(["kestrel": true])
         #expect(next.server.state.agents.first { $0.id == id }?.engine == .kestrel)
         #expect(next.server.state.agents.first { $0.id == id }?.model == "fixture/fixture")
+        let revived = try #require(try await problem(next, id).heldOpening)
+        #expect(revived.sessionID != preCrashHeld.sessionID, "restart issues a fresh Retry identity")
         var retryLaunch = AgentLaunchSettings()
         retryLaunch.childEnvironment = ["STUB_PI_LOG": log.path]
         let settings = retryLaunch
-        try await next.server.perform(.restartPi(newConversation: false), on: id, hosting: hosting { settings })
+        await #expect(throws: RemoteCreateAgentError.self) {
+            try await next.server.perform(.restartPi(newConversation: false, retry: preCrashHeld), on: id, hosting: hosting { settings })
+        }
+        try await next.server.perform(.restartPi(newConversation: false, retry: revived), on: id, hosting: hosting { settings })
         try await eventuallyOnMain("started") { next.server.state.agents.first?.startPhase == nil }
         let agent = try #require(next.server.state.agents.first { $0.id == id })
         let session = try #require(next.server.state.tabs.first?.layout.leaves.first?.sessionID)
         let pi = PiAgent(host: next, agent: agent, sessionID: session, log: log)
         _ = try await pi.snapshot("serving on the picked harness") { @Sendable in $0.startProblem == nil && !$0.piSessionID.isEmpty }
+        try await eventuallyOnMain("the revived held message") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 first" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 first" }.count == 1)
         let snapshot = try await pi.snapshot("settled") { @Sendable in $0.running == false }
         let left = try await pi.thread { @Sendable in $0.items.map(\.entry.text) }
-        #expect(left == [], "no queued copy of what the dead attempt held")
-        #expect(!pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 first" },
-                "a restart drops what the dead attempt held; nothing phantom sends")
+        #expect(left == [], "no duplicate queued copy after the held opening delivered")
         let sent = try await next.server.nativeThread(agentID: id, request: .send(
             expectedSessionID: snapshot.piSessionID, generation: snapshot.generation,
             operationID: UUID(), text: "tools:0 again", delivery: .followUp))
@@ -1997,5 +2005,238 @@ struct AgentStartupTests {
             pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 first" }
         }
         #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 first" }.count == 1)
+    }
+
+    /// A remote client's opening is staged before its agent exists: a cold crash before dispatch
+    /// revives it under a fresh Retry identity (rejecting stale pre-crash Retry), and a fresh
+    /// reviewed Retry sends it once.
+    @Test @MainActor func remoteCreationStagesItsOpening() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait"]
+        let settings = launch
+        let request = RemoteCreateAgentRequest(spaceID: space.id, cwd: nil, model: "pi:stub/model-a",
+                                               thinking: .low, initialPrompt: "tools:0 retain")
+        let id = try await host.server.startRequestedAgent(request, hosting: hosting { settings })
+        let preCrashSession = try #require(host.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let copy = try makeScratchDirectory("restart")
+        for name in ["state.json", "agent-recovery"] {
+            try FileManager.default.copyItem(at: host.dir.appendingPathComponent(name), to: copy.appendingPathComponent(name))
+        }
+        let setup = PiSetup(engine: PiSetup.app.engine, home: copy.appendingPathComponent("pi"), userHome: copy.path)
+        let restarted = try ScratchServer(dir: copy, pi: setup)
+        defer { restarted.stop() }
+        let saved = try await problem(restarted, id)
+        let held = try #require(saved.heldOpening)
+        #expect(held.sessionID != preCrashSession, "restart mints a fresh pane session so pre-crash Retry is stale")
+        #expect(held.operations == [held.operationID] && held.imageCounts == [0])
+        let stalePreCrash = HeldOpening(sessionID: preCrashSession, operationID: held.operationID,
+                                        revision: held.revision, operations: held.operations, imageCounts: held.imageCounts)
+        launch.childEnvironment["STUB_PI_STARTUP_GATE"] = nil
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-a"}"#
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_LOG"] = copy.appendingPathComponent("input.log").path
+        let retrySettings = launch
+        await #expect(throws: RemoteCreateAgentError.self) {
+            try await restarted.server.perform(.restartPi(newConversation: false, model: request.model, retry: stalePreCrash),
+                                               on: id, hosting: hosting { retrySettings })
+        }
+        try await restarted.server.perform(.restartPi(newConversation: false, model: request.model, retry: held),
+                                           on: id, hosting: hosting { retrySettings })
+        try await eventuallyOnMain("started") { restarted.server.state.agents.first?.startPhase == nil }
+        let log = copy.appendingPathComponent("input.log")
+        let agent = try #require(restarted.server.state.agents.first)
+        let session = try #require(restarted.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: restarted, agent: agent, sessionID: session, log: log)
+        try await eventuallyOnMain("the staged opening") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 retain" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 retain" }.count == 1)
+    }
+
+    /// A cold crash during checkout (after `addWithStagedOpening`, before pane binding when
+    /// `leaf.sessionID == nil`) still revives the held opening under a fresh Retry identity and
+    /// sends it once on fresh reviewed Retry.
+    @Test @MainActor func crashBeforePaneBindingRevivesStagedOpening() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let enteredPrepare = Locked(false)
+        let (waitPrepare, releasePrepare) = AsyncStream<Void>.makeStream()
+        defer { releasePrepare.finish() }
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 checkout")
+        let id = AgentID()
+        var seeded = config
+        seeded.reservedAgentID = id
+        let creation = Task { @MainActor in
+            try? await host.server.startNewAgentWithReceipt(seeded, launch: launch, defaultServiceTier: .standard, prepare: { _ in
+                enteredPrepare.withValue { $0 = true }
+                for await _ in waitPrepare { break }
+            })
+        }
+        defer { creation.cancel() }
+        try await eventuallyOnMain("prepare entered") { enteredPrepare.current }
+        #expect(host.server.state.tabs.first?.layout.leaves.first?.sessionID == nil)
+
+        let copy = try makeScratchDirectory("restart-prebind")
+        for name in ["state.json", "agent-recovery"] {
+            try FileManager.default.copyItem(at: host.dir.appendingPathComponent(name), to: copy.appendingPathComponent(name))
+        }
+        releasePrepare.finish()
+        let setup = PiSetup(engine: PiSetup.app.engine, home: copy.appendingPathComponent("pi"), userHome: copy.path)
+        let restarted = try ScratchServer(dir: copy, pi: setup)
+        defer { restarted.stop() }
+        let saved = try await problem(restarted, id)
+        let held = try #require(saved.heldOpening)
+        #expect(held.operations == [held.operationID] && held.imageCounts == [0])
+
+        launch.childEnvironment["STUB_PI_STARTUP_GATE"] = nil
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-a"}"#
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_LOG"] = copy.appendingPathComponent("input.log").path
+        let retrySettings = launch
+        try await restarted.server.perform(.restartPi(newConversation: false, model: config.model, retry: held),
+                                           on: id, hosting: hosting { retrySettings })
+        try await eventuallyOnMain("started") { restarted.server.state.agents.first?.startPhase == nil }
+        let log = copy.appendingPathComponent("input.log")
+        let agent = try #require(restarted.server.state.agents.first)
+        let session = try #require(restarted.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: restarted, agent: agent, sessionID: session, log: log)
+        try await eventuallyOnMain("the staged opening") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 checkout" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 checkout" }.count == 1)
+    }
+
+    /// Sends held while starting are staged as accepted: a crash revives every one, in order,
+    /// and Retry sends each exactly once.
+    @Test @MainActor func sendsWhileStartingSurviveACrash() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        let opening = try #require(receipt.openingID)
+        let second = UUID()
+        guard case .accepted = try await host.server.nativeThread(agentID: id, request: .send(
+            expectedSessionID: "", generation: "", operationID: second,
+            text: "tools:0 second", delivery: .followUp)) else { Issue.record("follow-up not held"); return }
+        let staged = try #require(try AgentRecoveryStore(directory: host.dir.appendingPathComponent("agent-recovery")).checkpoint(for: id))
+        #expect(staged.pending.map(\.entry.id) == [opening, second])
+        #expect(staged.unreadOpenings == [opening, second])
+        let copy = try makeScratchDirectory("restart")
+        for name in ["state.json", "agent-recovery"] {
+            try FileManager.default.copyItem(at: host.dir.appendingPathComponent(name), to: copy.appendingPathComponent(name))
+        }
+        let setup = PiSetup(engine: PiSetup.app.engine, home: copy.appendingPathComponent("pi"), userHome: copy.path)
+        let restarted = try ScratchServer(dir: copy, pi: setup)
+        defer { restarted.stop() }
+        let saved = try await problem(restarted, id)
+        let held = try #require(saved.heldOpening)
+        #expect(held.operations == [opening, second] && held.imageCounts == [0, 0])
+        launch.childEnvironment["STUB_PI_STARTUP_GATE"] = nil
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-a"}"#
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_LOG"] = copy.appendingPathComponent("input.log").path
+        let retrySettings = launch
+        try await restarted.server.perform(.restartPi(newConversation: false, model: config.model, retry: held),
+                                           on: id, hosting: hosting { retrySettings })
+        try await eventuallyOnMain("started") { restarted.server.state.agents.first?.startPhase == nil }
+        let log = copy.appendingPathComponent("input.log")
+        let agent = try #require(restarted.server.state.agents.first)
+        let session = try #require(restarted.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: restarted, agent: agent, sessionID: session, log: log)
+        try await eventuallyOnMain("ordered delivery") {
+            pi.stdin("prompt").compactMap { $0["message"] as? String }.filter { $0.hasPrefix("tools:0") } == ["tools:0 first", "tools:0 second"]
+        }
+    }
+
+    /// A client's chosen creation id is idempotent on both `createAgent` and `startThread`:
+    /// retrying the same draft after a lost reply lands on the first attempt's thread instead
+    /// of failing or duplicating it.
+    @Test @MainActor func retriedCreationIdLandsOnTheSameThread() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1"]
+        let settings = launch
+        host.server.serveThreads(hosting { settings })
+        let path = host.dir.appendingPathComponent("h.sock").path
+        let tokenURL = host.dir.appendingPathComponent("remote-token")
+        try host.server.startLocalListener(path: path, tokenURL: tokenURL)
+        let client = RemoteHostClient(localSocket: path)
+        defer { client.disconnect() }
+        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+        let chosen = AgentID()
+        let first = try await client.createAgent(spaceID: space.id, cwd: space.path, model: "pi:stub/model-a",
+                                                 thinking: .low, initialPrompt: "tools:0 once", agentID: chosen)
+        #expect(first == chosen)
+        let second = try await client.createAgent(spaceID: space.id, cwd: space.path, model: "pi:stub/model-a",
+                                                  thinking: .low, initialPrompt: "tools:0 once", agentID: chosen)
+        #expect(second == chosen)
+        #expect(host.server.state.agents.filter { $0.id == chosen }.count == 1)
+
+        let localChosen = AgentID()
+        let start = RemoteThreadStart(spaceID: space.id, cwd: space.path, model: "pi:stub/model-a", thinking: .low,
+                                      initialPrompt: "tools:0 local once", agentID: localChosen)
+        let localFirst = try await client.startThread(start)
+        #expect(localFirst == localChosen)
+        let localSecond = try await client.startThread(start)
+        #expect(localSecond == localChosen)
+        #expect(host.server.state.agents.filter { $0.id == localChosen }.count == 1)
+    }
+
+    /// A replacement takes over the previous attempt's unread messages ahead of what it
+    /// collected while starting: the oldest goes first, to pi and in the queue.
+    @Test @MainActor func retryTakeoverKeepsHeldOrder() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let log = host.dir.appendingPathComponent("input.log")
+        let gate = host.dir.appendingPathComponent("boot")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": gate.lastPathComponent, "STUB_PI_LOG": log.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#, "STUB_PI_REPORTED_THINKING": "low"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 second")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let agent = try #require(host.server.state.agents.first { $0.id == receipt.agentID })
+        let pi = PiAgent(host: host, agent: agent, sessionID: receipt.sessionID, log: log)
+        let older = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: UUID(), text: "tools:0 first",
+            sentAt: Date().timeIntervalSince1970 * 1000 - 1000), images: [])
+        try await pi.thread { @Sendable in $0.takeOver([older]) }
+        let held = try await pi.thread { @Sendable in $0.unreadOpeningPrompts.map(\.entry.text) }
+        #expect(held == ["tools:0 first", "tools:0 second"])
+        try Data().write(to: gate)
+        try await eventuallyOnMain("ordered delivery") {
+            pi.stdin("prompt").compactMap { $0["message"] as? String }.filter { $0.hasPrefix("tools:0") } == ["tools:0 first", "tools:0 second"]
+        }
+    }
+
+    /// Legacy recovery checkpoints written before `unreadOpenings` still decode with `unreadOpenings == nil`.
+    @Test func legacyCheckpointWithoutUnreadOpeningsDecodesSafely() throws {
+        let json = """
+        {"sessionID":"s1","active":false,"items":[],"pending":[],"paused":true,"mode":"oneAtATime","attempts":0}
+        """
+        let decoded = try JSONDecoder().decode(AgentRecoveryStore.Checkpoint.self, from: Data(json.utf8))
+        #expect(decoded.sessionID == "s1")
+        #expect(decoded.unreadOpenings == nil)
+        #expect(decoded.paused == true)
     }
 }

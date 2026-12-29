@@ -297,6 +297,10 @@ final class RPCThreadState {
     /// Recovery observes intent even when a change does not alter the rendered snapshot.
     var onRecoveryChanged: (() -> Bool)?
     var onPrepareRecovery: ((AgentRecoveryStore.Checkpoint?, Progress, @escaping () -> Bool, @escaping (Bool) -> Void) -> Void)?
+    /// Server queue: durably stage a send held while starting, before `holdSend` accepts it, so an
+    /// accepted send survives a crash. Nil accepts in memory (threads without recovery). The server
+    /// merges by operation id, so a retried stage never duplicates.
+    var onStageOpening: ((QueueItem, @escaping (Bool) -> Void) -> Void)?
     var recoveryWritePending = false
     var recoveryWriteAttempts = 0
     var recoveryEpoch: UInt64 = 0
@@ -2823,6 +2827,20 @@ final class RPCThreadState {
         hold(item)
     }
 
+    /// Takes over messages the thread's stopped harness never read, keeping them ahead of anything
+    /// collected since the replacement spawned.
+    func takeOver(_ incoming: [QueueItem]) {
+        guard !incoming.isEmpty else { return }
+        for item in incoming { removeOpeningCrashCopy(item) }
+        if isServable {
+            for item in incoming { hold(item) }
+        } else {
+            for (offset, item) in incoming.enumerated() {
+                hold(item, at: offset)
+            }
+        }
+    }
+
     func removeOpeningCrashCopy(_ item: QueueItem) {
         if var saved = recoveryAtLaunch {
             saved.pending.removeAll { $0.entry.id == item.entry.id }
@@ -2841,7 +2859,7 @@ final class RPCThreadState {
 
     /// Holds `item` until the thread serves (once per id), or sends it now when it does.
     /// A transferred check is grant-level (it survived a restart already): keep it for the next one too.
-    func hold(_ original: QueueItem, authorization: (() -> Bool)? = nil) {
+    func hold(_ original: QueueItem, authorization: (() -> Bool)? = nil, at index: Int? = nil) {
         var item = original
         let fingerprint = Self.heldSendFingerprint(item)
         if let cached = item.operationFingerprint, cached != fingerprint {
@@ -2857,7 +2875,13 @@ final class RPCThreadState {
                 fingerprint: item.operationFingerprint ?? Self.heldSendFingerprint(item), check: authorization)
         }
         guard isServable else {
-            if !openingPrompts.contains(where: { $0.entry.id == item.entry.id }) { openingPrompts.append(item) }
+            if !openingPrompts.contains(where: { $0.entry.id == item.entry.id }) {
+                if let index {
+                    openingPrompts.insert(item, at: min(index, openingPrompts.count))
+                } else {
+                    openingPrompts.append(item)
+                }
+            }
             commit()
             return
         }
@@ -2907,21 +2931,50 @@ final class RPCThreadState {
             completion(.failure(code: "host_updating", message: "Host update in progress."))
             return true
         }
-        let accepted = NativeThreadResult.accepted(operationID: operationID)
-        let operation = Operation(fingerprint: fingerprint)
-        operation.result = accepted
-        operations.append((key, operation))
-        trimOperations(protecting: [key])
-        lastInputFromPerson = true
-        heldAuthorizations[operationID] = authorization
-        if remoteHeld {
-            heldTransportAuthorizations[operationID] = HeldTransportAuthorization(fingerprint: fingerprint,
-                                                                                   check: transportAuthorization)
+        let accept: () -> Void = { [weak self] in
+            guard let self else { return }
+            if let index = self.operations.firstIndex(where: { $0.id == key }) {
+                guard self.operations[index].operation.fingerprint == fingerprint else {
+                    completion(.failure(code: "operation_conflict", message: "Operation ID was reused with a different payload."))
+                    return
+                }
+                completion(self.operations[index].operation.result ?? .accepted(operationID: operationID))
+                return
+            }
+            let accepted = NativeThreadResult.accepted(operationID: operationID)
+            let operation = Operation(fingerprint: fingerprint)
+            operation.result = accepted
+            self.operations.append((key, operation))
+            self.trimOperations(protecting: [key])
+            self.lastInputFromPerson = true
+            self.heldAuthorizations[operationID] = authorization
+            if remoteHeld {
+                self.heldTransportAuthorizations[operationID] = HeldTransportAuthorization(fingerprint: fingerprint,
+                                                                                           check: transportAuthorization)
+            }
+            if self.isServable {
+                // The thread served while the stage landed: deliver at once instead of
+                // stranding the message in a list the serve already drained.
+                self.hold(item)
+            } else {
+                self.openingPrompts.append(item)
+            }
+            self.commit()
+            self.bumpRevision()
+            completion(accepted)
         }
-        openingPrompts.append(item)
-        commit()
-        bumpRevision()
-        completion(accepted)
+        guard let stage = onStageOpening else {
+            accept()
+            return true
+        }
+        stage(item) { [weak self] staged in
+            guard let self else { return }
+            guard staged else {
+                completion(.failure(code: "persist_failed", message: "The message could not be saved. Try again once the agent is running."))
+                return
+            }
+            accept()
+        }
         return true
     }
 

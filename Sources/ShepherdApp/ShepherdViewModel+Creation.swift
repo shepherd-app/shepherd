@@ -239,6 +239,7 @@ extension ShepherdViewModel {
             }
             return false
         }
+        let sent = remoteHosts.allConnections.first(where: { $0.id == host.id })?.transportID
         do {
             if config.orchestrator {
                 guard let space else { throw AgentStartFailure(message: "An Orchestrator needs a space to send work to.") }
@@ -247,7 +248,20 @@ extension ShepherdViewModel {
                     spaceID: space.id, prompt: config.initialPrompt, images: config.initialImages, model: config.model,
                     thinking: config.thinking, agentID: id)))
             } else {
-                _ = try await remoteHosts.startThread(hostID: host.id, start)
+                do {
+                    _ = try await remoteHosts.startThread(hostID: host.id, start)
+                } catch let error as RemoteHostClientError where error.leavesOutcomeUnknown {
+                    // The local host goes on with the start: wait for its state to settle before
+                    // reporting failure, so a lost reply never duplicates the thread.
+                    guard await UnansweredCreation.landed(look: { [weak self] in
+                        guard let connection = self?.remoteHosts.allConnections.first(where: { $0.id == host.id }) else { return .hostGone }
+                        if let failure = connection.phase.failure, !failure.retries { return .hostGone }
+                        guard connection.phase == .connected, !error.endedConnection || connection.transportID != sent else {
+                            return .away(counts: true)
+                        }
+                        return UnansweredCreation.Sight(id, in: connection.state)
+                    }) else { throw error }
+                }
             }
         } catch {
             onPush.cancel()

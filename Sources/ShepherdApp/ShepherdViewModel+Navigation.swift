@@ -348,12 +348,15 @@ extension ShepherdViewModel {
         initialImages: [NativeImage] = [],
         serviceTier: ServiceTier? = nil,
         thinkingPicked: Bool = false,
+        agentID: AgentID? = nil,
+        attemptTaps: Int = 1,
         shown: (@MainActor (RemoteAgentRef) -> Void)? = nil
     ) async throws {
         let connection = remoteHosts.allConnections.first { $0.id == hostID }
         // A host that takes this Mac's id for it adds the thread, and pushes it, before it makes its checkout and starts its pi: it
         // shows and is selected then, as a thread on this Mac does (`startHostedAgent`). An older host's shows at its answer.
-        let chosen = connection?.supportsCreateAgentID == true ? AgentID() : nil
+        // The id is the draft's across taps, so retrying a lost reply never duplicates the thread.
+        let chosen = connection?.supportsCreateAgentID == true ? (agentID ?? AgentID()) : nil
         func preview(_ agentID: AgentID) {
             // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
             if let opening = OpeningPrompt(initialPrompt, images: initialImages, agentID: agentID) {
@@ -403,6 +406,18 @@ extension ShepherdViewModel {
         } catch let error as RemoteHostClientError where error.leavesOutcomeUnknown {
             // The host goes on with the start: reporting a failure here would have it sent, and run, twice.
             guard let chosen, await UnansweredCreation.landed(look: { [weak self] in
+                guard let connection = self?.remoteHosts.allConnections.first(where: { $0.id == hostID }) else { return .hostGone }
+                if let failure = connection.phase.failure, !failure.retries { return .hostGone }
+                guard connection.phase == .connected, !error.endedConnection || connection.transportID != sent else {
+                    return .away(counts: true)
+                }
+                return UnansweredCreation.Sight(chosen, in: connection.state)
+            }) else { throw error }
+            agentID = chosen
+        } catch let error as RemoteHostClientError where attemptTaps > 1 {
+            // An older host answers a retried id with `invalid` (taken): presence decides. A first
+            // tap's `invalid` is malformed, and fails at once as before.
+            guard let chosen, case .rejected("invalid", _) = error, await UnansweredCreation.landed(look: { [weak self] in
                 guard let connection = self?.remoteHosts.allConnections.first(where: { $0.id == hostID }) else { return .hostGone }
                 if let failure = connection.phase.failure, !failure.retries { return .hostGone }
                 guard connection.phase == .connected, !error.endedConnection || connection.transportID != sent else {

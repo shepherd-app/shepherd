@@ -27,6 +27,9 @@ final class AgentRecoveryStore {
         /// A Claude Code thread had a question open, which a restart drops with the turn that asked it: the thread
         /// says so. Older files decode it as nil; written only when set.
         var question: Bool?
+        /// The staged held openings' operations, in order: sends the host accepted before pi
+        /// existed or read them. Older files decode it as nil; written only when set.
+        var unreadOpenings: [UUID]?
     }
 
     private let directory: URL
@@ -165,5 +168,6 @@ extension AgentRecoveryStore.Checkpoint {
         heldAfterExit = try c.decodeIfPresent(Bool.self, forKey: .heldAfterExit)
         background = try c.decodeIfPresent(String.self, forKey: .background)
         question = try c.decodeIfPresent(Bool.self, forKey: .question)
+        unreadOpenings = try c.decodeIfPresent([UUID].self, forKey: .unreadOpenings)
     }
 }
