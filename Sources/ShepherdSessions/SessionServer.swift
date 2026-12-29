@@ -9151,19 +9151,19 @@ public final class SessionServer: @unchecked Sendable {
         let wake = pending.receipt?.wake
         let authorization = pending.authorization
         let targetAgentID = pending.agentID
-        let operation = pending.automationDelivery ?? wake?.operation ?? UUID()
-        // A durable wake is already accepted into the queue under its operation ID. Only
-        // the host-local permit needs a runtime queue authority that must expire on Stop.
-        let authorizationID = authorization == nil ? nil : UUID()
+        let automationDelivery = pending.automationDelivery
+        let operation = automationDelivery ?? wake?.operation ?? UUID()
+        let authorizationID = authorization == nil && wake == nil && automationDelivery == nil ? nil : UUID()
         thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
                     workReportBatch: pending.workReportBatch, fromPerson: false, authorizationID: authorizationID,
                     authorization: { [weak self] in
                         guard authorization?() != false, let self else { return false }
-                        if let automationDelivery = pending.automationDelivery {
+                        if let automationDelivery {
                             guard self.permitsAutomationDelivery(automationDelivery, agentID: targetAgentID) else { return false }
                         }
                         return self.wakeAuthorization(wake, for: targetAgentID)()
                     }) { [weak self] result in
+            // Refusal stays fenced until exit; successful dispatch or queueing is now tracked.
             if case .accepted(let accepted) = result, accepted == operation {
                 self?.peerDeliveries.removeValue(forKey: id)?.receipt?.accepted()
             } else if pending.automationDelivery != nil, let self {
@@ -9230,8 +9230,9 @@ public final class SessionServer: @unchecked Sendable {
                     if let scope { automationDeliveryScopes[runID] = scope }
                     runLog.openThreadRun(automationID, agentID: agentID, trigger: trigger, triggerURL: triggerURL, runID: runID)
                     peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text,
-                                                             delivery: .task, fleetResultID: nil, automationDelivery: runID, scope: scope,
-                                                             workReportBatch: nil, authorizationLead: nil, authorization: nil)
+                                                             delivery: .task, fleetResultID: nil, automationDelivery: runID,
+                                                             scope: scope, workReportBatch: nil,
+                                                             authorizationLead: nil, authorization: nil)
                     enqueuePayload(payload, to: client)
                     if clients[client.fd] === client {
                         continuation.resume()
@@ -9330,7 +9331,8 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                if let scope, (try? checkDelivery(scope.automation.id, request: scope.request, scope: scope, operation: automationDelivery)) == nil {
+                if let scope, (try? checkDelivery(scope.automation.id, request: scope.request, scope: scope,
+                                                  operation: automationDelivery)) == nil {
                     continuation.resume(returning: false)
                     return
                 }
@@ -9375,8 +9377,9 @@ public final class SessionServer: @unchecked Sendable {
                     }
                     peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text,
                                                              delivery: delivery, fleetResultID: fleetResultID,
-                                                             automationDelivery: automationDelivery, scope: scope, workReportBatch: batch,
-                                                             authorizationLead: authorizationLead, authorization: authorization)
+                                                             automationDelivery: automationDelivery, scope: scope,
+                                                             workReportBatch: batch, authorizationLead: authorizationLead,
+                                                             authorization: authorization)
                     if let wake {
                         peerDeliveries[id]?.receipt = OrchestratorReceipt(wake, continuation)
                         queue.asyncAfter(deadline: .now() + .seconds(5)) { [weak self] in
@@ -9398,9 +9401,9 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 thread.lastInputFromPerson = false
                 // A durable wake keeps its own recovery identity; the review token names the captured reply.
-                let authorizationID = authorization == nil ? nil : UUID()
-                let wakeAuth = wakeAuthorization(wake, for: agentID)
                 let operation = automationDelivery ?? review ?? wake?.operation ?? UUID()
+                let authorizationID = authorization == nil && wake == nil && review == nil ? nil : UUID()
+                let wakeAuth = wakeAuthorization(wake, for: agentID)
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
                             review: review.map { ReviewDispatch(thread: agentID, token: $0) },
@@ -10190,7 +10193,8 @@ public final class SessionServer: @unchecked Sendable {
                 // the current status); the callback still fires so launch UI
                 // learns pi is up.
                 let completion = status == .done && !restoring
-                    ? OrchestratorTurnCompletion(turnSequence: thread?.turnSequence,
+                    ? OrchestratorTurnCompletion(rpcLifetime: thread?.generation,
+                                                 turnSequence: thread?.turnSequence,
                                                  completedAt: store.state.agents[index].completedAt,
                                                  failure: failure, quotaExhaustion: quotaExhaustion, assistantText: reportText)
                     : nil
@@ -10232,7 +10236,8 @@ public final class SessionServer: @unchecked Sendable {
         }
         let committedState = store.state
         let completion = status == .done && !restoring
-            ? OrchestratorTurnCompletion(turnSequence: thread?.turnSequence,
+            ? OrchestratorTurnCompletion(rpcLifetime: thread?.generation,
+                                         turnSequence: thread?.turnSequence,
                                          completedAt: committedState.agents.first { $0.id == agentID }?.completedAt,
                                          failure: failure, quotaExhaustion: quotaExhaustion, assistantText: reportText)
             : nil
@@ -15973,8 +15978,8 @@ extension SessionServer {
         for saved in held.deliveries {
             var pending = PendingPeerDelivery(agentID: saved.agentID, client: saved.fd.flatMap { clients[$0] }, sessionID: saved.sessionID,
                                               text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID,
-                                               automationDelivery: saved.automationDelivery, scope: saved.scope,
-                                               workReportBatch: saved.workReportBatch, authorizationLead: nil, authorization: nil)
+                                              automationDelivery: saved.automationDelivery, scope: saved.scope,
+                                              workReportBatch: saved.workReportBatch, authorizationLead: nil, authorization: nil)
             pending.received = saved.received
             pending.dispatched = saved.dispatched
             peerDeliveries[saved.id] = pending

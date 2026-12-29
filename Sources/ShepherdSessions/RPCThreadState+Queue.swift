@@ -242,20 +242,12 @@ extension RPCThreadState {
         return { [weak self] in
             guard let self else { return false }
             return ids.allSatisfy { self.queuedAuthorizations[$0]?() == true }
-                && queued.allSatisfy { item in
-                    guard let review = item.review else { return true }
-                    return self.collectingReview?(review) == true
-                }
         }
     }
 
     private func discardStaleAuthorizedItems() -> Bool {
         let stale = Set(items.filter { item in
-            let ids = item.authorizationIDs ?? []
-            guard item.review != nil || !ids.isEmpty else { return false }
-            // A missing closure means this checkpoint crossed a host restart. Preserve that
-            // paused row for inspection; a same-host Stop keeps an explicit revoked closure.
-            if paused, !ids.isEmpty, ids.allSatisfy({ queuedAuthorizations[$0] == nil }) { return false }
+            guard let ids = item.authorizationIDs, !ids.isEmpty else { return false }
             return !queueAuthorization([item])()
         }.map(\.entry.id))
         guard !stale.isEmpty else { return false }
@@ -393,8 +385,7 @@ extension RPCThreadState {
             dispatch(id: id, text: text, context: context, images: images, parts: nil, items: [], designPayloads: designPayloads,
                      elements: elements, fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
                      workReportBatch: workReportBatch, authorizationIDs: authorizationID.map { [$0] } ?? [],
-                     review: review, authorization: authorized,
-                     completion: completion)
+                     review: review, authorization: authorized, completion: completion)
             return
         }
         var item = preparedItem ?? QueueItem(
@@ -1011,9 +1002,10 @@ extension RPCThreadState {
     /// treats it as a plain prompt. A fenced design record (`context`) goes ahead of the text.
     func dispatch(id: UUID, text: String, context: String? = nil, images: [NativeImage], parts: [NativeQueuePart]?, items batch: [QueueItem],
                   designPayloads: [UUID] = [], elements: [BrowserElement] = [], delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
-                  fleetResultID: UUID? = nil, isAutomationDelivery: Bool = false, workReportBatch: NativeWorkReportBatch? = nil,
-                  authorizationIDs: [UUID] = [], review: ReviewDispatch? = nil,
-                  authorization: @escaping @Sendable () -> Bool = { true }, preparedAt: Double? = nil,
+                  fleetResultID: UUID? = nil, isAutomationDelivery: Bool = false,
+                  workReportBatch: NativeWorkReportBatch? = nil, authorizationIDs: [UUID] = [],
+                  review: ReviewDispatch? = nil, authorization: @escaping @Sendable () -> Bool = { true },
+                  preparedAt: Double? = nil,
                   completion: @escaping (NativeThreadResult) -> Void) {
         let boundaryExpired = NativeThreadResult.failure(code: "boundary_expired", message: "Queue delivery timed out before the next turn. Resume the queue to try again.")
         guard expiresAt.map({ $0.isFinite && $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
@@ -1065,8 +1057,7 @@ extension RPCThreadState {
                               designPayloads: designPayloads, elements: elements, delivery: delivery, expiresAt: expiresAt,
                               fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
                               workReportBatch: workReportBatch, authorizationIDs: authorizationIDs,
-                              review: review, authorization: authorization,
-                              preparedAt: sentAt, completion: completion)
+                              review: review, authorization: authorization, preparedAt: sentAt, completion: completion)
             }
             return
         }
@@ -1666,7 +1657,7 @@ extension RPCThreadState {
         paused = true
         queueNotice = nil
         stopRequested = true
-        for id in Array(queuedAuthorizations.keys) { queuedAuthorizations[id] = { false } }
+        queuedAuthorizations.removeAll()
         preparingAuthorizations.removeAll()
         restartRequestID = nil
         recoveryResumePending = false
@@ -1977,6 +1968,5 @@ extension RPCThreadState.QueueItem {
         isAutomationDelivery = try c.decodeIfPresent(Bool.self, forKey: .isAutomationDelivery) ?? false
         workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
         authorizationIDs = try c.decodeIfPresent([UUID].self, forKey: .authorizationIDs)
-        review = try c.decodeIfPresent(ReviewDispatch.self, forKey: .review)
     }
 }

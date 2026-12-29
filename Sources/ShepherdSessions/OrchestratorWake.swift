@@ -220,9 +220,9 @@ struct OrchestratorWake: Sendable {
         return true
     }
 
+    /// Receipt admission can have a different fence from a fresh continuation send after a worker starts.
     func receiptCurrent(on server: SessionServer, for id: AgentID) -> Bool {
-        if let interrupted { return interrupted.receiptCurrent(on: server, for: id) }
-        return current(on: server, for: id)
+        current(on: server, for: id)
     }
 
     func allowed(on server: SessionServer, for id: AgentID) -> Bool {

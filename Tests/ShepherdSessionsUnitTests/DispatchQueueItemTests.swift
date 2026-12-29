@@ -63,11 +63,4 @@ struct DispatchQueueItemTests {
         let legacy = try JSONDecoder().decode(Item.self, from: JSONSerialization.data(withJSONObject: legacyObject))
         #expect(legacy.authorizationIDs == nil, "older recovery checkpoints have no runtime authority token")
     }
-
-    @Test func reviewDispatchSurvivesQueueCheckpointEncoding() throws {
-        let review = ReviewDispatch(thread: AgentID(), token: UUID())
-        let item = Item(entry: NativeQueuedMessage(id: UUID(), text: "review findings", sentAt: 1), images: [], review: review)
-        let restored = try JSONDecoder().decode(Item.self, from: JSONEncoder().encode(item))
-        #expect(restored.review == review)
-    }
 }

@@ -42,6 +42,22 @@ struct OrchestratorFallbacksTests {
         #expect(!currentAuthorization(), "Stop → Resume cannot revive an in-flight switch")
     }
 
+    @Test func completionSequenceIsScopedToTheLiveRPCLifetime() {
+        let previous = OrchestratorTurnCompletionKey(rpcLifetime: "old", sequence: 12, completedAt: 40)
+        let restarted = OrchestratorTurnCompletionKey(rpcLifetime: "new", sequence: 1, completedAt: 40)
+        #expect(restarted.follows(previous), "the first lower sequence in a replacement RPC lifetime is new")
+        #expect(!OrchestratorTurnCompletionKey(rpcLifetime: "new", sequence: 1, completedAt: 40).follows(restarted),
+                "an identical completion within one RPC lifetime remains a duplicate")
+
+        let stale = OrchestratorTurnCompletion(rpcLifetime: "old", turnSequence: 12, completedAt: 40,
+                                               failure: nil, quotaExhaustion: true, assistantText: nil)
+        let live = OrchestratorRPCIdentity(lifetime: "new", turnSequence: 1, completedAt: 40, running: false)
+        #expect(!stale.matches(live), "a delayed callback from the retired RPC cannot act on the replacement")
+        let current = OrchestratorTurnCompletion(rpcLifetime: "new", turnSequence: 1, completedAt: 40,
+                                                 failure: nil, quotaExhaustion: false, assistantText: "done")
+        #expect(current.matches(live))
+    }
+
     @Test func quotaTextMustEndInARealNoticeAndUpgradeAloneDoesNotCount() {
         let notice = "Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 2 hours."
         #expect(ProviderLimit.isQuotaExhaustion(notice))
