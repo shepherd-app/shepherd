@@ -744,24 +744,22 @@ extension SessionServer {
                                  launchProblem: problem)
     }
 
-    /// Retry of a thread whose first message was never read: its harness has to be able to run it now. A probe that can't tell
-    /// doesn't stand in the way: the harness says for itself.
+    /// The inventory can reject a route up front. Missing level metadata still
+    /// requires the actual child to confirm the selected level before dispatch.
     @MainActor
-    func checkRetry(_ agent: Agent, model: String?) async throws {
-        guard let (_, pane) = try? threadPane(of: agent.id), let session = pane.sessionID, await heldOpening(sessionID: session) != nil,
-              let picked = model ?? agent.model else { return }
+    func checkRetry(_ agent: Agent, model: String) async throws {
         let engine = agent.engine ?? .pi
         do {
-            _ = try await resolveLaunch(picked, engine: engine, for: Self.config(of: agent))
+            let route = try await resolveLaunch(model, engine: engine, for: Self.config(of: agent))
+            if let level = agent.thinkingLevel, let levels = route.choice.levels, !levels.contains(level) {
+                throw LaunchInventory.Problem.unsupportedThinking
+            }
         } catch is CancellationError {
             throw CancellationError()
-        } catch let problem as LaunchInventory.Problem {
-            guard let reason = NativeStartCause.Reason(problem), reason != .unreadable else { return }
-            let failure = refusal(of: problem, model: engine.rawValue + ":" + AgentEngine.parse(picked).model)
+        } catch {
+            let failure = refusal(of: error as? LaunchInventory.Problem ?? .checking, model: engine.rawValue + ":" + model)
             await keepRefusedStart(agent.id, error: failure)
             throw failure
-        } catch {
-            return
         }
     }
 

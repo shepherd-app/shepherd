@@ -1054,8 +1054,22 @@ struct OrchestratorFleetTests {
         // must stay dropped while the kept local send delivers.
         #expect(a.sent().first?.state == .running)
         try await a.local.setAssignmentControl(device: device, lead: owner, allowed: false)
-        await a.server.retryStart(sessionID: firstSession)
-        await MainActor.run { a.server.onNativeThreadDemand?(owner) }
+        func retry(_ session: SessionID) async throws {
+            let identity = await a.server.enqueueValue { @Sendable [server = a.server] in server.heldIdentity(session) }
+            let held = try #require(identity)
+            let hosting = ThreadHosting(defaults: {
+                .init(model: Self.model, thinking: .off, serviceTier: .standard,
+                      worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+            }, launch: {
+                var launch = AgentLaunchSettings()
+                launch.childEnvironment = ["STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#,
+                                           "STUB_PI_REPORTED_THINKING": parent.agent.thinkingLevel?.rawValue ?? "off"]
+                return launch
+            }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+            try await a.server.perform(.restartPi(newConversation: false, model: Self.model, retry: held),
+                                       on: owner, hosting: hosting)
+        }
+        try await retry(firstSession)
         var rebound: NativeThreadSnapshot?
         try await Fleet.wait("rebound pi delivers kept local send") {
             do {
@@ -1081,8 +1095,7 @@ struct OrchestratorFleetTests {
         if case .accepted(let opID) = heldAuthorized { #expect(opID == authorizedOp) } else { Issue.record("Expected held send acceptance") }
         a.server.killSession(secondSession)
         try await Fleet.wait("stopped pi keeps authorized held send") { a.server.keptOpeningPromptCount(secondSession) == 1 }
-        await a.server.retryStart(sessionID: secondSession)
-        await MainActor.run { a.server.onNativeThreadDemand?(owner) }
+        try await retry(secondSession)
         var reboundAgain: NativeThreadSnapshot?
         try await Fleet.wait("rebound pi delivers kept authorized send") {
             do {

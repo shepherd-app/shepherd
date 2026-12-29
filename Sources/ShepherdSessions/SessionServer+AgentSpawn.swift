@@ -147,11 +147,12 @@ extension SessionServer {
         if Self.automationRunAgentIDs(in: state).contains(agentID) { spawn.isAutomation = true }
         if spawn.problem == nil, !Self.folderExists(pane.cwd) { spawn.problem = PiHomeProblem("folder missing: \(pane.cwd)") }
         if let bound = pane.sessionID, await sessionInfo(sessionID: bound)?.isAlive == true { return nil }
-        // A first message no harness has read: this attempt has its own deadline, as the first did.
-        if spawn.startup == nil, !spawn.handOff, let bound = pane.sessionID, let opening = await heldOpening(sessionID: bound) {
-            let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: opening)
-        }
+        // Demand and recovery cannot borrow another caller's in-flight Retry.
+        if let bound = pane.sessionID, let held = await enqueueValue({ self.heldIdentity(bound) }) {
+            guard let retry = spawn.startup?.retry, retry.held == held,
+                  await enqueueValue({ self.isRetrying(bound) && self.currentHold(held, agent: agentID) }) else { return nil }
+            _ = try LaunchFence.prepared(retry.agent, in: self.state, replacing: bound)
+        } else if spawn.startup?.retry != nil { return nil }
         // Read just before pi spawns: the pane still holds the agent, and nothing bound it meanwhile.
         let wanted = spawn.stillWanted
         spawn.stillWanted = { [unowned self] in

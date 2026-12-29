@@ -155,6 +155,7 @@ final class RPCThreadState {
     var startup: Startup?
     /// Installed by SessionServer: this start's outcome, and first, that it ran out of time. Called on the session queue.
     var onStartupEnded: ((AgentStartupReceipt.Status) -> Void)?
+    var onStartupMismatch: (() -> Void)?
     var onStartupExpired: (() -> Void)?
     /// Installed by SessionServer: called once, on the session queue, when the thread first
     /// serves (pi has answered `get_state` and `get_messages`).
@@ -273,7 +274,11 @@ final class RPCThreadState {
     /// How often in a row the queue's own delivery was refused its recovery save.
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
-    var isServable: Bool { !awaitingStartupBinding && hasBooted }
+    private var startupTerminated = false
+    private var bootComplete: Bool { !startupTerminated && !awaitingStartupBinding && hasBooted }
+    var isServable: Bool {
+        bootComplete && (announcedServable || startup?.retry?.matches(model: model, thinking: thinking, session: piSessionID) != false)
+    }
     private var hasBooted: Bool { piSessionID != nil && !historyPending && !originsPending }
     var awaitingStartupBinding = false
     /// Everything but its pane's binding is there (for tests).
@@ -1732,7 +1737,7 @@ final class RPCThreadState {
             switch request {
             case .snapshot(_, nil, _) where startupDialogs && bootstrapFailure == nil && (!dialogs.isEmpty || !questions.isEmpty), .answer:
                 break
-            case .send where holdsSendsWhileStarting && inputAuthorization()
+            case .send where !startupTerminated && holdsSendsWhileStarting && inputAuthorization()
                 && holdSend(request, alone: olderClient || isolateSend, authorization: inputAuthorization,
                              transportAuthorization: transportAuthorization, remoteHeld: remoteHeld, completion: completion):
                 return
@@ -2732,12 +2737,20 @@ final class RPCThreadState {
     /// A late bootstrap reply must not flush unread prompts while the timed-out
     /// process is being reaped. Retry takes them only after the process exits.
     func expireStartup() {
-        announcedServable = true
+        startupTerminated = true
         session.kill()
     }
 
     private func announceIfServable() {
-        guard isServable, !announcedServable else { return }
+        guard bootComplete, !announcedServable else { return }
+        // A successful inventory probe cannot attest to the route the child actually opened.
+        guard isServable else {
+            startupTerminated = true
+            onStartupMismatch?()
+            startup?.finish(.failed(AgentStartup.routeMismatch))
+            session.kill()
+            return
+        }
         announcedServable = true
         if let startup {
             if stopRequested {

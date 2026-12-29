@@ -37,13 +37,31 @@ struct AgentStartup: Sendable {
     /// Checked on the owning queue immediately before a reviewed prompt goes out.
     var permitsOpening: (@Sendable () -> Bool)?
     /// The old session still owns this prompt until the new pane binding commits.
-    var transferredOpeningID: UUID?
+    var retry: Retry?
+    static let routeMismatch = "The harness did not confirm the selected model and thinking level."
+
+    struct Retry: Sendable {
+        let held: HeldOpening
+        let agent: Agent
+        let model: String?
+
+        func matches(model: String?, thinking: String?, session: String?) -> Bool {
+            // A resumed receipt may pin only a transcript, with no model selected.
+            if let expected = self.model {
+                guard model == expected else { return false }
+            } else {
+                guard session == agent.effectivePiSessionID else { return false }
+            }
+            return agent.thinkingLevel == nil || thinking == agent.thinkingLevel?.rawValue
+        }
+    }
 }
 
 extension RPCThreadState {
     /// Owned by this session's queue. A new process can never complete the previous
     /// attempt, even though Retry uses the same agent and opening operation IDs.
     final class Startup {
+        let retry: AgentStartup.Retry?
         let openingID: UUID?
         private let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
         private let timeout: TimeInterval
@@ -57,7 +75,8 @@ extension RPCThreadState {
         private weak var thread: RPCThreadState?
 
         init(_ launch: AgentStartup, thread: RPCThreadState) {
-            openingID = launch.opening?.operationID ?? launch.transferredOpeningID
+            retry = launch.retry
+            openingID = launch.opening?.operationID ?? launch.retry?.held.operationID
             events = launch.events
             timeout = launch.timeout
             withdrawFailedOpening = launch.withdrawFailedOpening

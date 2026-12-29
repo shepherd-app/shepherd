@@ -924,10 +924,17 @@ struct LoopCycleServerTests {
         let tab = try #require(h.server.state.tabs.first { $0.id == suggest.tabID })
         let paneID = try #require(suggest.paneID)
         let leaf = try #require(tab.layout.leaf(withID: paneID))
-        await h.server.retryStart(sessionID: try #require(leaf.sessionID))
+        let session = try #require(leaf.sessionID)
+        let held = await h.server.enqueueValue { @Sendable [server = h.server] in server.heldIdentity(session) }
+        let claim = try await h.server.authorizeAndBeginRetry(held, sessionID: session, agentID: suggest.id,
+                                                            model: "anthropic/claude-sonnet-4-20250514")
+        let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream()
+        let startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, retry: try #require(claim.retry))
         let log = h.dir.appendingPathComponent("retry.jsonl")
         let info = try await h.server.createSession(params: CreateSessionParams(
-            cwd: leaf.cwd, command: StubPi.command, env: ["STUB_PI_LOG": log.path], runtime: .rpc))
+            cwd: leaf.cwd, command: StubPi.command, env: ["STUB_PI_LOG": log.path,
+                "SHEPHERD_AGENT_ID": suggest.id.rawValue,
+                "STUB_PI_REPORTED_THINKING": suggest.thinkingLevel?.rawValue ?? "off"], runtime: .rpc), startup: startup)
         try await h.server.updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
         try await eventually("the note to reach pi") { @Sendable in prompts(in: log).contains("Check the tax cache too") }
         #expect(prompts(in: log) == ["Check the tax cache too"], "the step's prompt was held ahead of it")

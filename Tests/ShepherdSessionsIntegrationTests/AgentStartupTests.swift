@@ -328,6 +328,8 @@ struct AgentStartupTests {
                                     model: "pi:anthropic/claude-opus-4-5", thinking: .low, initialPrompt: "tools:0 first")
         let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
         guard case .failed = await statuses(receipt.updates).last else { Issue.record("missed exit"); return }
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"anthropic","id":"claude-opus-4-5"}"#
         launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
         let retry = try #require(try await host.server.retryStartup(receipt, launch: launch))
         #expect(retry.sessionID != receipt.sessionID && retry.openingID == receipt.openingID)
@@ -352,6 +354,8 @@ struct AgentStartupTests {
                                     model: "pi:anthropic/claude-opus-4-5", thinking: .low, initialPrompt: "tools:0 once")
         let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
         guard case .failed = await statuses(receipt.updates).last else { Issue.record("missed exit"); return }
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"anthropic","id":"claude-opus-4-5"}"#
         launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
         let server = host.server
         async let first = server.retryStartup(receipt, launch: launch)
@@ -398,6 +402,8 @@ struct AgentStartupTests {
         #expect(failed.holdsMessage == true && failed.exitCode == 1)
         #expect(host.server.state.persisted.agents.allSatisfy { $0.startPhase == nil })
 
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"anthropic","id":"claude-opus-4-5"}"#
         launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
         let settings = launch
         let threads = hosting { settings }
@@ -434,6 +440,8 @@ struct AgentStartupTests {
                                     model: "pi:anthropic/claude-opus-4-5", thinking: .low, initialPrompt: "tools:0 first")
         let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
         _ = try await problem(host, receipt.agentID)
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"anthropic","id":"claude-opus-4-5"}"#
         launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
         launch.childEnvironment["STUB_PI_STARTUP_GATE"] = gate.lastPathComponent
         if readyBeforeBinding { try Data().write(to: gate) }
@@ -442,7 +450,19 @@ struct AgentStartupTests {
         let agent = try #require(host.server.state.agents.first), pane = try #require(agent.paneID)
         let (updates, events) = AsyncStream<Status>.makeStream()
         var spawn = AgentSpawn(agent: agent, cwd: host.dir.path, settings: launch)
-        spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: receipt.openingID)
+        let claim = try await host.server.authorizeAndBeginRetry(nil, sessionID: receipt.sessionID, agentID: agent.id)
+        let retry = try #require(claim.retry)
+        let (_, otherEvents) = AsyncStream<Status>.makeStream()
+        var wrongOwner = launch.childEnvironment
+        wrongOwner["SHEPHERD_AGENT_ID"] = AgentID().rawValue
+        let unrelated = try await host.server.createSession(params: CreateSessionParams(
+            cwd: space.path, command: StubPi.command, env: wrongOwner, runtime: .rpc),
+            startup: AgentStartup(opening: nil, events: otherEvents, waitsForBinding: true, retry: retry))
+        await #expect(throws: SessionServerError.self) {
+            try await host.server.updatePaneSession(tabID: agent.tabID, paneID: pane, sessionID: unrelated.id)
+        }
+        host.server.killSession(unrelated.id)
+        spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, retry: retry)
         let info = try #require(try await host.server.spawnAgent(spawn))
         if readyBeforeBinding {
             try await eventually("pi to be ready") { @Sendable [server = host.server] in await server.threadWaitsOnlyForBinding(sessionID: info.id) }
@@ -457,6 +477,68 @@ struct AgentStartupTests {
         let left = try await pi.thread { @Sendable in ($0.items.map(\.entry.text), $0.paused) }
         #expect(left.0 == [], "a queued copy would go again on Resume")
         #expect(!left.1)
+    }
+
+    @Test(arguments: ["provider", "model", "thinking", "missingThinking"]) @MainActor
+    func retryRequiresTheActualHarnessRoute(_ mismatch: String) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let log = host.dir.appendingPathComponent("drift.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path]
+        var config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "pi:stub/model-a",
+                                    thinking: .low, initialPrompt: "tools:0 held")
+        config.requestedThinking = .low
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        let first = try await problem(host, id)
+        let held = try #require(first.heldOpening)
+        let agent = try #require(host.server.state.agents.first)
+        let pane = try #require(agent.paneID)
+        let pi = PiAgent(host: host, agent: agent, sessionID: held.sessionID, log: log)
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-a"}"#
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        let matching = launch
+        let threads = hosting { matching }
+        #expect(await host.server.startThreadPi(id, hosting: threads) == nil)
+        let other = try await host.server.createSession(params: CreateSessionParams(
+            cwd: space.path, command: StubPi.command, env: matching.childEnvironment, runtime: .rpc))
+        await #expect(throws: SessionServerError.self) {
+            try await host.server.updatePaneSession(tabID: agent.tabID, paneID: pane, sessionID: other.id)
+        }
+        host.server.killSession(other.id)
+        for stale in [HeldOpening(sessionID: other.id, operationID: held.operationID, revision: held.revision,
+                                 operations: held.operations, imageCounts: held.imageCounts),
+                      HeldOpening(sessionID: held.sessionID, operationID: UUID(), revision: held.revision,
+                                  operations: held.operations, imageCounts: held.imageCounts)] {
+            await #expect(throws: RemoteCreateAgentError.self) {
+                try await host.server.perform(.restartPi(newConversation: false, retry: stale), on: id, hosting: threads)
+            }
+        }
+        #expect(try await problem(host, id).heldOpening == held)
+        switch mismatch {
+        case "provider": launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"other","id":"model-a"}"#
+        case "model": launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-b"}"#
+        case "thinking": launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "high"
+        default: launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = ""
+        }
+        let drift = launch
+        try await host.server.perform(.restartPi(newConversation: false, model: config.model, retry: held),
+                                      on: id, hosting: hosting { drift })
+        let failed = try await problem(host, id)
+        let current = try #require(failed.heldOpening)
+        #expect(failed.cause?.reason == .routeMismatch)
+        #expect(current.sessionID != held.sessionID && current.operationID == receipt.openingID)
+        #expect(!pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 held" })
+        try await host.server.perform(.restartPi(newConversation: false, model: config.model, retry: current),
+                                      on: id, hosting: threads)
+        try await eventuallyOnMain("matching Retry delivers the held operation") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 held" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 held" }.count == 1)
     }
 
     @Test @MainActor func retryChecksTheHarnessBeforeItStarts() async throws {
@@ -486,7 +568,12 @@ struct AgentStartupTests {
         launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait"]
         let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
                                     model: "pi:anthropic/claude-opus-4-5", thinking: .low, initialPrompt: "first")
-        let id = try await host.server.startNewAgent(config, launch: launch, defaultServiceTier: .standard)
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        let opening = try #require(receipt.openingID)
+        let conflict = try await host.server.nativeThread(agentID: id, request: .abort(
+            expectedSessionID: "", generation: "", operationID: opening))
+        guard case .failure("operation_conflict", _) = conflict else { Issue.record("Stop reused the opening ID"); return }
         #expect(host.server.state.agents.first?.startPhase == .starting)
         let stop = UUID()
         let answer = try await host.server.nativeThread(agentID: id, request: .abort(expectedSessionID: "", generation: "", operationID: stop))
@@ -944,6 +1031,7 @@ struct AgentStartupTests {
         let receipt = try await server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
         guard case .failed = await statuses(receipt.updates).last else { Issue.record("missed exit"); return }
         launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
         let original = try #require(server.state.agents.first)
         let pi = PiAgent(host: host, agent: original, sessionID: receipt.sessionID, log: log)
         switch mutation {
@@ -1286,7 +1374,8 @@ struct AgentStartupTests {
         let log = host.dir.appendingPathComponent("input.log")
         host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#])]
         host.server.setHarnesses(["kestrel": true])
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
@@ -1331,7 +1420,8 @@ struct AgentStartupTests {
         let log = host.dir.appendingPathComponent("input.log")
         host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#])]
         host.server.setHarnesses(["kestrel": true])
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
@@ -1434,6 +1524,8 @@ struct AgentStartupTests {
         guard case .accepted = staged else { Issue.record("pick not staged: \(staged)"); return }
         #expect(host.server.state.agents.first { $0.id == id }?.model == "stub/model-b")
         #expect(try await problem(host, id).heldOpening == held)
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-b"}"#
         launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
         let settings = launch
         try await host.server.perform(.restartPi(newConversation: false), on: id, hosting: hosting { settings })
@@ -1456,7 +1548,8 @@ struct AgentStartupTests {
         let log = host.dir.appendingPathComponent("input.log")
         host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#])]
         host.server.setHarnesses(["kestrel": true])
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
@@ -1596,7 +1689,8 @@ struct AgentStartupTests {
         let log = host.dir.appendingPathComponent("input.log")
         host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#])]
         host.server.setHarnesses(["kestrel": true])
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
@@ -1618,6 +1712,8 @@ struct AgentStartupTests {
         #expect(host.server.state.agents.first { $0.id == id }?.engine == nil)
         #expect(host.server.state.agents.first { $0.id == id }?.model == "stub/model-a")
         #expect(try await problem(host, id).heldOpening == held)
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-a"}"#
         launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
         let settings = launch
         try await host.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: hosting { settings })
@@ -1640,7 +1736,8 @@ struct AgentStartupTests {
         let log = host.dir.appendingPathComponent("input.log")
         host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#])]
         host.server.setHarnesses(["kestrel": true])
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
@@ -1658,7 +1755,7 @@ struct AgentStartupTests {
         // Retry takes the hold without spawning yet: the pick races nothing, and pre-bind
         // is entered deterministically. The spawn below then follows perform's own steps.
         let admitted = try await host.server.authorizeAndBeginRetry(held, sessionID: held.sessionID, agentID: id)
-        #expect(admitted)
+        #expect(admitted.admitted)
         let raced = try await host.server.nativeThread(agentID: id, request: .setModel(expectedSessionID: "",
             generation: "", operationID: UUID(), model: "pi:stub/model-b"))
         guard case .failure(let code, _) = raced, code == "busy" else {
@@ -1678,10 +1775,10 @@ struct AgentStartupTests {
         let threads = hosting { settings }
         let started = Task {
             await host.server.retryUnboundStart(id)
-            await host.server.startThreadPi(id, hosting: threads)
+            _ = try await host.server.startBoundThread(id, hosting: threads, retry: admitted.retry)
         }
         try Data().write(to: gate)
-        await started.value
+        try await started.value
         try await eventuallyOnMain("started") { host.server.state.agents.first?.startPhase == nil }
         let agent = try #require(host.server.state.agents.first)
         let session = try #require(host.server.state.tabs.first?.layout.leaves.first?.sessionID)
@@ -1701,7 +1798,8 @@ struct AgentStartupTests {
         let log = host.dir.appendingPathComponent("input.log")
         host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#])]
         host.server.setHarnesses(["kestrel": true])
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
@@ -1767,7 +1865,8 @@ struct AgentStartupTests {
         let log = host.dir.appendingPathComponent("input.log")
         host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#])]
         host.server.setHarnesses(["kestrel": true])
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
@@ -1790,7 +1889,8 @@ struct AgentStartupTests {
         defer { next.stop() }
         next.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#])]
         next.server.setHarnesses(["kestrel": true])
         #expect(next.server.state.agents.first { $0.id == id }?.engine == .kestrel)
         #expect(next.server.state.agents.first { $0.id == id }?.model == "fixture/fixture")
@@ -1829,7 +1929,8 @@ struct AgentStartupTests {
         let spawns = Locked(0)
         host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#],
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#],
             starting: { spawns.withValue { $0 += 1 } })]
         host.server.setHarnesses(["kestrel": true])
         let space = Space(name: "scratch", path: host.dir.path)
@@ -1889,7 +1990,8 @@ struct AgentStartupTests {
         let log = host.dir.appendingPathComponent("input.log")
         host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
             "STUB_PI_LOG": log.path,
-            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            "STUB_PI_REPORTED_THINKING": "low",
+            "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#])]
         host.server.setHarnesses(["kestrel": true])
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
@@ -1957,6 +2059,8 @@ struct AgentStartupTests {
         let failed = try await problem(host, id)
         let held = try #require(failed.heldOpening)
         #expect(held.operations?.count == 2)
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-a"}"#
         let settings = launch
         do {
             try await host.server.perform(.restartPi(newConversation: false), on: id, hosting: hosting { settings })
@@ -1986,6 +2090,8 @@ struct AgentStartupTests {
         let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
         let id = receipt.agentID
         _ = try await problem(host, id)
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-b"}"#
         launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
         let settings = launch
         try await host.server.perform(.restartPi(newConversation: false, model: "stub/model-b"), on: id, hosting: hosting { settings })

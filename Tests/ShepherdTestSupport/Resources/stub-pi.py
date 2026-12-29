@@ -378,7 +378,7 @@ STATE = {
     "model": dict({"id": "claude-sonnet-4-20250514", "name": "Claude Sonnet 4", "provider": "anthropic",
                    "api": "anthropic-messages", "reasoning": True, "input": ["text", "image"],
                    "contextWindow": 200000, "maxTokens": 16384}, **json.loads(os.environ.get("STUB_PI_MODEL") or "{}")),
-    "thinkingLevel": "medium",
+    "thinkingLevel": os.environ.get("STUB_PI_REPORTED_THINKING", "medium") or None,
     "isStreaming": False,
     "isCompacting": False,
     "steeringMode": "all",

@@ -1046,7 +1046,10 @@ struct AgentRecoveryTests {
         let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": "boot"])
         let opening = try #require(OpeningPrompt("hello", agentID: pi.agent.id))
         await h.server.sendOpeningPrompt(opening, sessionID: pi.sessionID)
-        #expect(try store(h).checkpoint(for: pi.agent.id)?.pending.first?.entry.text == "hello")
+        let checkpoint = try #require(try store(h).checkpoint(for: pi.agent.id))
+        #expect(checkpoint.pending.first?.entry.text == "hello")
+        #expect(checkpoint.paused && !checkpoint.active)
+        #expect(!(await h.server.agentsNeedingStartupRecovery()).contains(pi.agent.id))
         FileManager.default.createFile(atPath: h.dir.appendingPathComponent("boot").path, contents: nil)
         _ = try await pi.snapshot { !$0.running && $0.messages.count == 5 }
         #expect(pi.stdin("prompt").count == 1, "The current opening prompt is not an old recovery checkpoint")
