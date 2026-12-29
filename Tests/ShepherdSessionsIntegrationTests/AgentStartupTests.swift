@@ -1596,17 +1596,138 @@ struct AgentStartupTests {
         return client
     }
 
+    private func png(width: Int) throws -> Data {
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: 4096,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        return try #require(bitmap.representation(using: .png, properties: [:]))
+    }
+
+    @Test(arguments: ["hidden", "mixed", "binding", "delivery"])
+    @MainActor func heldRetryRechecksReview(_ change: String) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let log = host.dir.appendingPathComponent("input.log")
+        let gate = host.dir.appendingPathComponent("boot")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": gate.lastPathComponent, "STUB_PI_LOG": log.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#, "STUB_PI_REPORTED_THINKING": "low"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path, model: "pi:stub/model-a",
+                                    thinking: .low, initialPrompt: change == "mixed" ? "tools:0 first" : nil)
+        let receipt = try await server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID, operation = UUID()
+        let sender = try await previewClient(host)
+        defer { sender.disconnect() }
+        guard case .accepted = try await sender.nativeThread(agentID: id, request: .send(
+            expectedSessionID: "", generation: "", operationID: operation, text: "tools:0 private", delivery: .followUp))
+        else { Issue.record("send refused"); return }
+        guard case .accepted = try await server.nativeThread(agentID: id, request: .abort(
+            expectedSessionID: "", generation: "", operationID: UUID())) else { Issue.record("stop refused"); return }
+        try await eventuallyOnMain("failed start") { server.state.agents.first?.startPhase == .cantStart }
+        let pi = PiAgent(host: host, agent: try #require(server.state.agents.first), sessionID: receipt.sessionID, log: log)
+        // Keep the real remote connection and fingerprint. Toggle just its live grant.
+        let allowed = Locked(true)
+        let key = SessionServer.WaitingForPiSendKey(agentID: id, operationID: operation)
+        try await server.enqueue { @Sendable in
+            let grant = try #require(server.waitingForPiAuthorizations[key])
+            server.waitingForPiAuthorizations[key] = .init(fingerprint: grant.fingerprint,
+                check: { allowed.current && grant.check() })
+        }
+        let hidden = change == "hidden" || change == "mixed"
+        allowed.withValue { $0 = !hidden }
+        let page = try #require(try await sender.nativeThread(agentID: id, request: .snapshot()).snapshotValue)
+        let card = try #require(page.startProblem)
+        if hidden {
+            #expect(!page.provisional.contains { $0.operationID == operation })
+            #expect(card.heldOpening?.operations?.contains(operation) != true)
+            allowed.withValue { $0 = true }
+        }
+        if change != "delivery" { launch.childEnvironment["STUB_PI_STARTUP_GATE"] = nil }
+        let settings = launch
+        let threads = hosting {
+            if change == "binding" { allowed.withValue { $0 = false } }
+            return settings
+        }
+        if hidden {
+            for retry in [card.heldOpening, nil] {
+                await #expect(throws: RemoteCreateAgentError.self) {
+                    try await server.perform(.restartPi(newConversation: false, model: config.model, retry: retry),
+                                             on: id, hosting: threads)
+                }
+            }
+        } else {
+            try await server.perform(.restartPi(newConversation: false, model: config.model, retry: card.heldOpening), on: id, hosting: threads)
+            if change == "delivery" {
+                allowed.withValue { $0 = false }
+                try Data().write(to: gate)
+            }
+            try await eventuallyOnMain("revoked retry kept its input") { server.state.agents.first?.startPhase == .cantStart }
+            allowed.withValue { $0 = true }
+        }
+        // Binding may have booted the harness and configured goals. No user prompt may go.
+        let prompts = pi.stdin("prompt").compactMap { $0["message"] as? String }
+        #expect(prompts.filter { !$0.hasPrefix(#"/shepherd-goal {"action":"configure","#) }.isEmpty)
+        if hidden { #expect(pi.stdin("prompt").isEmpty) }
+        let fresh = try #require(try await sender.nativeThread(agentID: id, request: .snapshot()).snapshotValue)
+        let held = try #require(fresh.startProblem?.heldOpening)
+        #expect(held.operations == fresh.provisional.compactMap(\.operationID))
+        #expect(held.operations?.last == operation)
+        try await server.perform(.restartPi(newConversation: false, model: config.model, retry: held),
+                                 on: id, hosting: hosting { settings })
+        try await eventuallyOnMain("reviewed send delivered") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 private" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 private" }.count == 1)
+    }
+
+    @Test(arguments: ["malformed", "mislabeled", "oversized"])
+    @MainActor func heldRetryRefusesUnreadable(_ kind: String) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let log = host.dir.appendingPathComponent("input.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait", "STUB_PI_LOG": log.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#, "STUB_PI_REPORTED_THINKING": "low"]
+        let image: NativeImage = switch kind {
+        case "malformed": NativeImage(mimeType: "image/png", data: Data("bad png".utf8))
+        case "mislabeled": NativeImage(mimeType: "image/jpeg", data: ThreadImagesTests.png())
+        default: NativeImage(mimeType: "image/png", data: try png(width: 4097))
+        }
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path, model: "pi:stub/model-a",
+                                    thinking: .low, initialPrompt: "tools:0 pictured", initialImages: [image])
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        guard case .accepted = try await host.server.nativeThread(agentID: id, request: .abort(
+            expectedSessionID: "", generation: "", operationID: UUID())) else { Issue.record("stop refused"); return }
+        let failed = try await problem(host, id)
+        let held = try #require(failed.heldOpening)
+        let pi = PiAgent(host: host, agent: try #require(host.server.state.agents.first), sessionID: receipt.sessionID, log: log)
+        launch.childEnvironment["STUB_PI_STARTUP_GATE"] = nil
+        let settings = launch
+        for retry in [held, nil] {
+            do {
+                try await host.server.perform(.restartPi(newConversation: false, model: config.model, retry: retry),
+                                              on: id, hosting: hosting { settings })
+                Issue.record("unreadable image was accepted")
+                return
+            } catch let error as RemoteCreateAgentError {
+                #expect(error.message.contains("image") && error.message.contains("again"))
+            }
+        }
+        #expect(try await problem(host, id).heldOpening == held)
+        #expect(pi.stdin("prompt").isEmpty)
+    }
+
     @Test @MainActor func heldPreviewInspectsImageHeaders() async throws {
         let host = try isolatedHost()
         defer { host.stop() }
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
-        func png(width: Int) throws -> Data {
-            let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: 4096,
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                bytesPerRow: 0, bitsPerPixel: 0))
-            return try #require(bitmap.representation(using: .png, properties: [:]))
-        }
         let boundary = try png(width: 4096)
         let images = [NativeImage(mimeType: "image/png", data: Data("invalid".utf8)),
                       NativeImage(mimeType: "image/png", data: try png(width: 4097)),

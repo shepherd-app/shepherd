@@ -155,7 +155,7 @@ final class RPCThreadState {
     var startup: Startup?
     /// Installed by SessionServer: this start's outcome, and first, that it ran out of time. Called on the session queue.
     var onStartupEnded: ((AgentStartupReceipt.Status) -> Void)?
-    var onStartupMismatch: (() -> Void)?
+    var onStartupMismatch: ((PiStartRecord.Stop) -> Void)?
     var onStartupExpired: (() -> Void)?
     /// Installed by SessionServer: called once, on the session queue, when the thread first
     /// serves (pi has answered `get_state` and `get_messages`).
@@ -2749,13 +2749,27 @@ final class RPCThreadState {
 
     private func announceIfServable() {
         guard bootComplete, !announcedServable else { return }
-        // A successful inventory probe cannot attest to the route the child actually opened.
-        guard isServable else {
+        func refuse(_ stop: PiStartRecord.Stop, _ reason: String) {
             startupTerminated = true
-            onStartupMismatch?()
-            startup?.finish(.failed(AgentStartup.routeMismatch))
+            onStartupMismatch?(stop)
+            startup?.finish(.failed(reason))
             session.kill()
-            return
+        }
+        // A successful inventory probe cannot attest to the route the child actually opened.
+        guard isServable else { return refuse(.routeMismatch, AgentStartup.routeMismatch) }
+        // Validate the whole review before moving even its first row to staging.
+        // Exiting here keeps the unread input and its grant checks on the next card.
+        if let reviewed = startup?.retry?.held.operations {
+            let operations = Set(reviewed)
+            for item in openingPrompts where operations.contains(item.entry.id) && item.reviewFingerprint == nil {
+                if heldTransportAuthorizations[item.entry.id]?.check() == false {
+                    let reason = "A sender no longer has access. Refresh the thread and review the messages before Retry."
+                    return refuse(.reviewFailed(reason), reason)
+                }
+                if !NativeImage.fitOneSend(item.images) || !item.images.allSatisfy(ThreadImages.reviewable) {
+                    return refuse(.reviewFailed(ThreadImages.unreadableNotice), ThreadImages.unreadableNotice)
+                }
+            }
         }
         announcedServable = true
         if let startup {
