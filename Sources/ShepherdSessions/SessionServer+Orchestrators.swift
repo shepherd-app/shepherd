@@ -84,12 +84,15 @@ extension SessionServer {
     /// The live setting, after the thread has accepted a model change. Pi keeps it on its RPC
     /// thread; other harnesses also persist it to the agent record from `onSettingChanged`.
     func currentThreadModel(_ agentID: AgentID) async -> String? {
-        await enqueueValue {
-            guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else { return nil }
-            let model = agent.runsOnPi ? self.rpcThread(forAgent: agentID)?.model : agent.model
-            guard let model, !model.isEmpty else { return nil }
-            return (agent.engine ?? .pi).qualified(model)
-        }
+        await enqueueValue { self.currentThreadModelOnQueue(agentID) }
+    }
+
+    /// Server-queue form for authorization that runs at peer receipt or actual dispatch.
+    func currentThreadModelOnQueue(_ agentID: AgentID) -> String? {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }) else { return nil }
+        let model = agent.runsOnPi ? rpcThread(forAgent: agentID)?.model : agent.model
+        guard let model, !model.isEmpty else { return nil }
+        return (agent.engine ?? .pi).qualified(model)
     }
 
     /// Server-queue form for a state mutation that must fence its effect in the same queue turn.
