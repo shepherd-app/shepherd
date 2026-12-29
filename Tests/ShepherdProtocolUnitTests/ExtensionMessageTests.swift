@@ -61,7 +61,8 @@ struct ExtensionMessageTests {
         .orchestrator(id: 87, agent: agent, request: .dispatch(work: [
             .init(title: "Fix the badge", brief: "Do it"),
             .init(title: "Then this", brief: "And this", kind: .research, project: "Shop", model: "p/m", thinking: .high, speed: .standard, after: ["Fix the badge"]),
-            .init(title: "Check it", brief: "Try it", speed: .fast, reviews: 1)])),
+            .init(title: "Check it", brief: "Try it", speed: .fast, reviews: 1),
+            .init(title: "From the branch", brief: "Build on it", baseBranch: "orchestrator/w31-agent/calm-stone-3831")])),
         .orchestrator(id: 88, agent: agent, request: .send(work: 1, text: "Fix line 4")),
         .orchestrator(id: 89, agent: agent, request: .finish(work: 1, outcome: .needsYou, note: "Which address?")),
         .orchestrator(id: 91, agent: agent, request: .review(work: 1, head: "abc", action: .readyToMerge, evidence: "Smoke suite passed", proof: .local)),
@@ -370,6 +371,11 @@ struct ExtensionMessageTests {
          .agentResponse(agentID: agent, requestID: "tok",
                         result: AgentCoordinationResult(text: "cursor is not on the current branch", code: "recipient_error"))),
         (#"{"type":"cancelAgentRequest","id":7,"agentID":"a1"}"#, .cancelAgentRequest(id: 7, agentID: agent)),
+        // A dispatch the orchestrator extension writes: minimal, and one from an explicit base branch.
+        (#"{"type":"orchestrator","id":9,"agentID":"a1","request":{"dispatch":{"work":[{"title":"Fix","brief":"Do it"}]}}}"#,
+         .orchestrator(id: 9, agent: agent, request: .dispatch(work: [.init(title: "Fix", brief: "Do it")]))),
+        (#"{"type":"orchestrator","id":10,"agentID":"a1","request":{"dispatch":{"work":[{"title":"Fix","brief":"Do it","baseBranch":"origin/nightly"}]}}}"#,
+         .orchestrator(id: 10, agent: agent, request: .dispatch(work: [.init(title: "Fix", brief: "Do it", baseBranch: "origin/nightly")]))),
         (#"{"type":"createAutomation","id":1,"name":"pr-watch #4821","prompt":"Watch the PR.","cwd":"/tmp/repo"}"#,
          .createAutomation(id: 1, name: "pr-watch #4821", prompt: "Watch the PR.", cwd: "/tmp/repo", enabled: true, start: true)),
         // What the panes extension's triggerSettings() writes.

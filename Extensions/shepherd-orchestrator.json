@@ -75,7 +75,12 @@
                     "type": "string",
                     "minLength": 1
                   },
-                  "description": "Only what this needs the code of: the exact title of a piece listed before it in this call, or earlier work as \"W3\". It starts from that branch once that work finishes a turn."
+                  "description": "Only what this needs the code of: the exact title of a piece listed before it in this call, or earlier work as \"W3\". It starts from that branch once that work finishes a turn with a commit on it. Never with baseBranch."
+                },
+                "baseBranch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Start from this existing branch or ref instead of the project's base. Never with after."
                 },
                 "reviews": {
                   "type": "integer",

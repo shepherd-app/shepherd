@@ -68,7 +68,11 @@ enum OrchestratorText {
     static func brief(_ item: OrchestratorWork, in lead: OrchestratorLead) -> String {
         var text = item.brief ?? item.title
         if let base = lead.base(of: item), item.reviews == nil {
-            text += "\n\nYour branch starts from \(base), which is not merged yet. Open your pull request against that branch, or against the main branch once it has merged."
+            if item.baseBranch != nil {
+                text += "\n\nYour branch starts from \(base). Open your pull request against the project's main branch."
+            } else {
+                text += "\n\nYour branch starts from \(base), which is not merged yet. Open your pull request against that branch, or against the main branch once it has merged."
+            }
         }
         let others = lead.work.filter { $0.id != item.id && $0.spaceID == item.spaceID && $0.state == .working && $0.kind == .change }
         if item.kind == .change, !others.isEmpty {
