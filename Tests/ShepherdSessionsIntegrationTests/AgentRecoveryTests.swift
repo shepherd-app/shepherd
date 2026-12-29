@@ -801,12 +801,10 @@ struct AgentRecoveryTests {
         #expect(saved.entry.text == "tools:0 hold-start" && saved.entry.elements == [element.withoutHTML])
         #expect(saved.goesAlone && saved.context != nil)
         let crashDirectory = try crashCopy(of: h)
-        let startGate = crashDirectory.appendingPathComponent("start")
-        FileManager.default.createFile(atPath: startGate.path, contents: nil)
         h.stop(keepFiles: true)
         let restarted = try ScratchServer(dir: crashDirectory)
         defer { restarted.stop() }
-        let restored = try await resume(pi, on: restarted)
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_SKIP_START_GATE": "1"])
         _ = try await restored.ready()
         try await restored.historySettled()
         let paused = try await restored.snapshot { $0.queue?.paused == true && $0.queue?.items.count == 2 }

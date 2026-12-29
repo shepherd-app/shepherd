@@ -1120,7 +1120,7 @@ def agent_run(first):
         new.append(message)
 
     emit({"type": "agent_start"})
-    if "hold-start" in first[0]:
+    if "hold-start" in first[0] and os.environ.get("STUB_PI_SKIP_START_GATE") != "1":
         gate("start")
     emit({"type": "turn_start"})
     deliver(first)

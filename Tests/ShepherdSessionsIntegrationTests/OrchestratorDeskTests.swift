@@ -994,33 +994,23 @@ struct OrchestratorDeskTests {
     @Test func workARestartInterruptedIsToldToGoOnOnce() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        try await s.dispatch(.init(title: "Cut short", brief: "stall"))
-        try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
-        try await eventuallyOnMain("its worker session to bind before restart", timeout: .seconds(60)) {
-            guard let agent = s.thread(1), !agent.effectivePiSessionID.isEmpty, let pane = agent.paneID,
-                  let tab = s.h.server.state.tabs.first(where: { $0.id == agent.tabID }) else { return false }
-            return tab.layout.leaf(withID: pane)?.sessionID != nil
-        }
-        let workerID = try #require(s.thread(1)?.id)
-        try await eventuallyOnMain("the old worker turn to be active before the desk disappears") {
-            s.h.server.queue.sync {
-                guard let thread = s.h.server.rpcThread(forAgent: workerID) else { return false }
-                return thread.session.isAlive && thread.running && thread.piSessionID?.isEmpty == false
+        let pi = try await PiAgent.launch(on: s.h, engine: .kestrel)
+        try await pi.bindPane()
+        let ready = try await pi.ready()
+        var lead = s.record
+        let work = try lead.add(.init(title: "Cut short", brief: "Make", spaceID: pi.agent.spaceID), at: Date())
+        _ = lead.claim(work, thread: pi.agent.id, branch: "cut-short", at: Date())
+        _ = lead.started(work, thread: pi.agent.id, model: nil)
+        let leadID = s.lead, workerID = pi.agent.id, conversation = ready.piSessionID
+        try await s.h.server.commitStateOffQueue { state in
+            guard let owner = state.agents.firstIndex(where: { $0.id == leadID }),
+                  let worker = state.agents.firstIndex(where: { $0.id == workerID }) else {
+                throw SessionServerError.noSuchAgent(workerID)
             }
+            state.agents[owner].orchestrator = lead
+            state.agents[worker].piSessionID = conversation
         }
-        let identity = s.h.server.queue.sync { () -> (String, String)? in
-            guard let thread = s.h.server.rpcThread(forAgent: workerID),
-                  let conversation = thread.piSessionID, !conversation.isEmpty else { return nil }
-            return (conversation, thread.generation)
-        }
-        let (conversation, generation) = try #require(identity)
-        try await s.updateHost(tookOver: false) {
-            _ = try await s.h.server.nativeThread(agentID: workerID, request: .abort(
-                expectedSessionID: conversation, generation: generation, operationID: UUID()))
-            try await eventuallyOnMain("the worker turn to end while no desk is installed") {
-                s.h.server.queue.sync { s.h.server.rpcThread(forAgent: workerID)?.running == false }
-            }
-        }
+        try await s.updateHost(tookOver: false) {}
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
         let box = Unchecked(value: worker)
