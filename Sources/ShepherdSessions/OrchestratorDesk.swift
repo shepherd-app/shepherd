@@ -756,10 +756,31 @@ final class OrchestratorDesk {
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
             }
             guard created == thread else { throw OrchestratorRefusal("The worker creation callback returned a different thread.") }
+            let admitted: OrchestratorWork?
+            do {
+                admitted = try await change(id) { lead, _ in
+                    guard !lead.stopped, lead[item.id] == assignment, lead[item.id]?.isPending == true else { return nil }
+                    lead.admitted(item.id, thread: thread, model: model)
+                    return lead[item.id]
+                }
+            } catch {
+                await note(id) { lead, now in
+                    guard lead[item.id] == assignment else { return }
+                    lead.couldNotStart(item.id, thread: thread,
+                                       "The worker was created, but launch admission could not be saved. Delivery is uncertain; inspect the worker before retrying.",
+                                       keepThread: true, at: now)
+                }
+                tell(id)
+                return
+            }
+            guard let admitted else {
+                server.stopThread(thread)
+                return
+            }
             guard let receipt = server.takeStartupReceipt(for: thread), receipt.agentID == thread else {
                 let workerExists = server.state.agents.contains { $0.id == thread }
                 await note(id) { lead, now in
-                    guard lead[item.id] == assignment else { return }
+                    guard lead[item.id] == admitted else { return }
                     lead.couldNotStart(item.id, thread: thread,
                                        "No first-turn receipt was recorded. Delivery is uncertain; inspect the worker before retrying.",
                                        keepThread: workerExists, at: now)
@@ -768,7 +789,7 @@ final class OrchestratorDesk {
                 return
             }
             Task { @MainActor [weak self] in
-                await self?.observeOpening(item: item, assignment: assignment, receipt: receipt,
+                await self?.observeOpening(item: item, assignment: admitted, receipt: receipt,
                                            thread: thread, lead: id, model: model)
             }
         } catch {
