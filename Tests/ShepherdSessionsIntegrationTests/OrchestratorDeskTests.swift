@@ -931,7 +931,9 @@ struct OrchestratorDeskTests {
         defer { receiver.closeConnection() }
         try receiver.send(.helloAgent(agentID: pi.agent.id))
 
-        #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: "register peer receiver"))
+        try await eventually("peer connection registration") { @Sendable in
+            await h.server.pushMessage(toAgent: pi.agent.id, text: "register peer receiver")
+        }
         guard case .message(let registrationID, "register peer receiver", .task) = try receiver.readReply() else {
             Issue.record("The extension did not register")
             return
