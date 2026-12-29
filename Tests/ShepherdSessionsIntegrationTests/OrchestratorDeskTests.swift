@@ -993,6 +993,11 @@ struct OrchestratorDeskTests {
         defer { s.stop() }
         try await s.dispatch(.init(title: "Cut short", brief: "stall"))
         try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
+        try await eventuallyOnMain("its worker session to bind before restart", timeout: .seconds(60)) {
+            guard let agent = s.thread(1), !agent.effectivePiSessionID.isEmpty, let pane = agent.paneID,
+                  let tab = s.h.server.state.tabs.first(where: { $0.id == agent.tabID }) else { return false }
+            return tab.layout.leaf(withID: pane)?.sessionID != nil
+        }
         try await s.updateHost(tookOver: false) {}
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
@@ -1000,7 +1005,7 @@ struct OrchestratorDeskTests {
         let box = Unchecked(value: worker)
         try worker.send(.helloAgent(agentID: workerID))
         let recovery = Task { await s.desk.continueInterrupted(after: 0) }
-        guard case .message(let deliveryID, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
+        guard case .message(let deliveryID, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(30)) }) else {
             Issue.record("The restarted worker did not receive its continuation")
             return
         }
