@@ -363,10 +363,53 @@ struct AutomationHostingTests {
             })
     }
 
+    @Test func scheduledPauseAllResumeAfterClaimKeepsResumeAndFreshRunsWork() async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        try await pauseResumeAfterClaim(
+            trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+            baseline: { h in await h.server.automationTriggers.setTestClock({ t0 }) },
+            first: { h in await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3_700) }) },
+            fresh: { h in await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(7_300) }) },
+            pauseAll: true)
+    }
+
+    @Test func githubPauseAllResumeAfterClaimKeepsResumeAndFreshRunsWork() async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let firstAt = t0.addingTimeInterval(115)
+        let first = GitHubItem(repo: "acme/app", number: 1, isPullRequest: false, title: "Issue 1", body: "please fix",
+                               url: "https://github.com/acme/app/issues/1", createdAt: t0,
+                               author: "stranger", association: "NONE", labels: ["shepherd"], headOID: nil, updatedAt: firstAt,
+                               events: [.init(id: "L1-\(Int(firstAt.timeIntervalSince1970))", at: firstAt,
+                                              activity: .labeled(label: "shepherd", actor: "maintainer"))])
+        let secondAt = t0.addingTimeInterval(200)
+        let second = GitHubItem(repo: "acme/app", number: 2, isPullRequest: false, title: "Issue 2", body: "also fix",
+                                url: "https://github.com/acme/app/issues/2", createdAt: t0,
+                                author: "stranger", association: "NONE", labels: ["shepherd"], headOID: nil, updatedAt: secondAt,
+                                events: [.init(id: "L2-\(Int(secondAt.timeIntervalSince1970))", at: secondAt,
+                                               activity: .labeled(label: "shepherd", actor: "maintainer"))])
+        let trigger = AutomationTrigger.github([GitHubTrigger(events: [.issueLabeled], labels: ["shepherd"])])
+        try await pauseResumeAfterClaim(
+            trigger: trigger,
+            baseline: { h in
+                await h.server.automationTriggers.setTestClock({ t0 })
+                await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [] }, originRepo: { _ in "acme/app" }))
+            },
+            first: { h in
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(120) })
+                await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [first] }, originRepo: { _ in "acme/app" }))
+            },
+            fresh: { h in
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(210) })
+                await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [second] }, originRepo: { _ in "acme/app" }))
+            },
+            pauseAll: true)
+    }
+
     private func pauseResumeAfterClaim(trigger: AutomationTrigger,
                                        baseline: (ScratchServer) async -> Void,
                                        first: (ScratchServer) async -> Void,
-                                       fresh: (ScratchServer) async -> Void) async throws {
+                                       fresh: (ScratchServer) async -> Void,
+                                       pauseAll: Bool = false) async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -389,9 +432,14 @@ struct AutomationHostingTests {
         await first(h)
         let claimed = Task { await h.server.automationTriggers.tick() }
         try await eventuallyOnMain("a claimed start to reach the gate") { release != nil }
-        for automation in [good, failing] {
-            try await h.server.pauseAutomationTriggers(automation.id)
-            try await h.server.automationTriggers.resume(automation.id)
+        if pauseAll {
+            try await h.server.automationTriggers.setAllPaused(true)
+            try await h.server.automationTriggers.setAllPaused(false)
+        } else {
+            for automation in [good, failing] {
+                try await h.server.pauseAutomationTriggers(automation.id)
+                try await h.server.automationTriggers.resume(automation.id)
+            }
         }
         release?.resume()
         release = nil
@@ -420,6 +468,103 @@ struct AutomationHostingTests {
         #expect((await h.server.automationTriggers.status(of: good)).state == .active)
         let failure = try #require(await h.server.automationRuns(failing.id).last)
         #expect(failure.result == .failed && failure.failure?.contains(gone) == true)
+    }
+
+    @Test func stopAfterReviewedClaimWhileAlreadyPausedFencesLaunchAndKeepsReviewedControls() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let log = h.dir.appendingPathComponent("reviewed-paused-prompts.jsonl")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_LOG": log.path]
+        h.server.serveAutomations(h.server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub }))
+
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        func item(_ number: Int, at date: Date) -> GitHubItem {
+            GitHubItem(repo: "acme/app", number: number, isPullRequest: false, title: "Issue \(number)", body: "please fix",
+                       url: "https://github.com/acme/app/issues/\(number)", createdAt: t0,
+                       author: "stranger", association: "NONE", labels: ["shepherd"], headOID: nil, updatedAt: date,
+                       events: [.init(id: "L\(number)-\(Int(date.timeIntervalSince1970))", at: date,
+                                      activity: .labeled(label: "shepherd", actor: "maintainer"))])
+        }
+        let first = item(1, at: t0.addingTimeInterval(115))
+        let second = item(2, at: t0.addingTimeInterval(200))
+        let stopped = item(3, at: t0.addingTimeInterval(205))
+        let fresh = item(4, at: t0.addingTimeInterval(280))
+        let trigger = AutomationTrigger.github([GitHubTrigger(events: [.issueLabeled], labels: ["shepherd"])])
+        let automation = Automation(name: "Review while paused", prompt: "tools:0 reviewed", cwd: h.dir.path,
+                                    trigger: trigger, workspace: .local,
+                                    limits: AutomationLimits(maxConcurrent: 0, maxPerDay: 1))
+        try await h.server.addAutomation(automation)
+        await h.server.automationTriggers.setTestClock({ t0 })
+        await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [] }, originRepo: { _ in "acme/app" }))
+        await h.server.automationTriggers.tick()
+        await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(120) })
+        await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [first] }, originRepo: { _ in "acme/app" }))
+        await h.server.automationTriggers.tick()
+        try await eventuallyOnMain("the first triggered run to start") {
+            h.server.state.agents.contains { $0.automationOrigin?.automationID == automation.id }
+        }
+
+        await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(210) })
+        await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [first, second, stopped] }, originRepo: { _ in "acme/app" }))
+        await h.server.automationTriggers.tick()
+        let queued = (await h.server.automationTriggers.status(of: automation)).pending
+        #expect(queued.compactMap { $0.number } == [2, 3], "the daily limit leaves both events for reviewed Run")
+        try await h.server.pauseAutomationTriggers(automation.id)
+
+        func scope(for event: AutomationEvent) async throws -> AutomationDeliveryScope {
+            let runs = await h.server.automationRuns(automation.id)
+            return try #require(AutomationDeliveryScope(request: .runEvent(eventID: event.id),
+                                                        automation: automation, runs: runs, cycles: []))
+        }
+        let allowed = try #require(queued.first)
+        let allowedScope = try await scope(for: allowed)
+        try await h.server.automationTriggers.runPending(automation, eventID: allowed.id, scope: allowedScope)
+        try await eventually("the reviewed prompt to reach stub pi") { @Sendable in
+            (try? Data(contentsOf: log)).map { String(decoding: $0, as: UTF8.self).contains("Issue 2") } == true
+        }
+        #expect((await h.server.automationTriggers.status(of: automation)).state == .paused,
+                "an explicit reviewed Run remains allowed while paused")
+
+        let staleEvent = try #require(queued.last)
+        let staleScope = try await scope(for: staleEvent)
+        let agentsBeforeStop = Set(h.server.state.agents.filter { $0.automationOrigin?.automationID == automation.id }.map(\.id))
+        let promptLogBeforeStop = try Data(contentsOf: log)
+        var release: CheckedContinuation<Void, Never>?
+        h.server.triggeredStartGate = { await withCheckedContinuation { release = $0 } }
+        let staleStart = Task {
+            try await h.server.automationTriggers.runPending(automation, eventID: staleEvent.id, scope: staleScope)
+        }
+        try await eventuallyOnMain("the reviewed claim made while paused to reach launch") { release != nil }
+        try await h.server.stopAutomation(automation.id)
+        release?.resume()
+        release = nil
+        do {
+            try await staleStart.value
+            Issue.record("Stop must invalidate a reviewed claim when its automation was already paused")
+        } catch let failure as AgentStartFailure {
+            #expect(failure.message.localizedCaseInsensitiveContains("stopped"))
+        }
+        h.server.triggeredStartGate = nil
+        #expect(Set(h.server.state.agents.filter { $0.automationOrigin?.automationID == automation.id }.map(\.id))
+                == agentsBeforeStop, "the stopped claim starts no thread")
+        #expect(try Data(contentsOf: log) == promptLogBeforeStop, "the stopped claim sends no prompt")
+        #expect((await h.server.automationTriggers.status(of: automation)).pending.allSatisfy { $0.id != staleEvent.id },
+                "the stopped claim is not replayed")
+
+        try await h.server.automationTriggers.resume(automation.id)
+        await h.server.automationTriggers.tick()
+        await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(300) })
+        await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [first, second, stopped, fresh] }, originRepo: { _ in "acme/app" }))
+        await h.server.automationTriggers.tick()
+        let freshEvent = try #require((await h.server.automationTriggers.status(of: automation)).pending.first)
+        #expect(freshEvent.number == 4, "Resume does not replay the stopped event")
+        let freshScope = try await scope(for: freshEvent)
+        try await h.server.automationTriggers.runPending(automation, eventID: freshEvent.id, scope: freshScope)
+        try await eventually("the fresh reviewed prompt to reach stub pi") { @Sendable in
+            (try? Data(contentsOf: log)).map { String(decoding: $0, as: UTF8.self).contains("Issue 4") } == true
+        }
     }
 
     @Test(arguments: [false, true])

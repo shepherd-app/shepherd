@@ -427,6 +427,14 @@ public actor AutomationTriggers {
     public func setAllPaused(_ paused: Bool) throws {
         try checkStorage()
         guard file.allPaused != paused else { return }
+        if paused {
+            // A claim made before Pause All cannot become current just because Resume ran before
+            // its destination captured the server's stop fence. Advance every active record's
+            // authority now; reviewed claims made while paused keep this epoch until Stop.
+            for id in file.records.keys {
+                claimEpoch[id, default: 0] &+= 1
+            }
+        }
         file.allPaused = paused
         if !paused {
             let now = clock().timeIntervalSince1970
@@ -445,11 +453,11 @@ public actor AutomationTriggers {
     func currentEpoch(for id: AutomationID) -> UInt64 { claimEpoch[id.rawValue, default: 0] }
 
     public func pause(_ id: AutomationID) throws {
-        let wasPaused = file.records[id.rawValue]?.pausedReason != nil
         try update(id) { $0.pausedReason = "" }
-        // A Stop/Delete in progress invalidates claims made before it: their launches refuse
-        // at creation even when they capture a fresh stop fence after the stop completes.
-        if !wasPaused { claimEpoch[id.rawValue, default: 0] += 1 }
+        // Every explicit Pause/Stop invalidates claims made before it, including a reviewed Run
+        // claimed while the automation was already paused. A fresh server stop fence alone would
+        // otherwise authorize that claim after Stop finishes.
+        claimEpoch[id.rawValue, default: 0] &+= 1
     }
 
     /// The process failed after dispatch returned. Don't pause an edited or
