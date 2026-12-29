@@ -508,10 +508,10 @@ struct FleetMoveTests {
         let request = FleetMoveRequest(moveID: UUID(), agentID: agent.id, host: "Mac mini")
         let queue = a.server.queue
         do {
-            try await SessionServer.$remoteAssignmentCheck.withValue({
+            try await SessionServer.$assignmentContext.withValue(.init(check: {
                 dispatchPrecondition(condition: .onQueue(queue))
                 throw ProjectFileError("forbidden", "Grant revoked")
-            }) { try await a.server.moveThreadToMac(request) }
+            })) { try await a.server.moveThreadToMac(request) }
             Issue.record("Revoked grant allowed a move")
             return
         } catch is ProjectFileError {}
@@ -543,9 +543,9 @@ struct FleetMoveTests {
         #expect(Self.moves(a).isEmpty && Self.copy(of: agent.id, on: a)?.movedTo == nil)
         #expect(Self.copy(of: agent.id, on: b) == nil)
         _ = Self.engineOf(a) { $0.outbound[work]?.cancelPending = nil }
-        try await SessionServer.$remoteAssignmentCheck.withValue({
+        try await SessionServer.$assignmentContext.withValue(.init(check: {
             dispatchPrecondition(condition: .onQueue(queue))
-        }) { try await a.server.moveThreadToMac(request) }
+        })) { try await a.server.moveThreadToMac(request) }
         try await Self.finish(request.moveID, from: a)
     }
 
