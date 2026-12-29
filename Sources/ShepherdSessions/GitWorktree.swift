@@ -291,10 +291,13 @@ public enum GitWorktree {
                 throw Failure(message: "“\(branch)” isn’t a branch.")
             }
             expectedOid = remoteOid!
+            // No cleanup retry: a hook or a concurrent process may own whatever `local`
+            // now names, and nothing here proves it is ours. The retry meets the kept
+            // branch and refuses loudly instead of deleting a foreign ref.
             try retryingUnreadableSibling {
                 try run(["-C", repoPath] + parallelCheckout(repo: repoPath)
                         + ["worktree", "add", "--no-guess-remote", "--track", "-b", local, "--", destination, "refs/remotes/origin/\(local)"])
-            } cleanup: { _ = try? run(["-C", repoPath, "branch", "-D", "--", local]) }
+            }
         } else {
             guard hasLocal else { throw Failure(message: "Branch “\(local)” doesn’t exist.") }
             expectedOid = try verifyCommitRef(localRef)
@@ -310,9 +313,10 @@ public enum GitWorktree {
         let checkedOid = try? run(["-C", destination, "rev-parse", "--verify", "HEAD"])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard checkedHead == localRef, checkedOid == expectedOid else {
-            _ = try? run(["-C", repoPath, "worktree", "remove", "--force", destination])
-            if remote, !hasLocal { _ = try? run(["-C", repoPath, "branch", "-D", "--", local]) }
-            throw Failure(message: "Couldn’t attach the new worktree to branch “\(local)”.")
+            // Left in place, never force-removed: a hook or a concurrent writer may have
+            // replaced the checkout or the branch, and only the person can sort that out.
+            throw Failure(message: "Couldn’t attach the new worktree to branch “\(local)”."
+                + " The folder at \(destination) was left in place; remove it before retrying.")
         }
         return (destination, local)
     }
@@ -385,6 +389,15 @@ public enum GitWorktree {
         return (try? run(["-C", repoPath, "merge-base", "--is-ancestor", commit, "refs/heads/\(branch)"])) != nil
     }
 
+    /// Whether `ancestor` is an ancestor of `commit`, locally. False when anything is
+    /// unverifiable; both must be full commit ids.
+    static func isAncestor(repo: String, ancestor: String, commit: String) -> Bool {
+        guard isCommitOID(ancestor), isCommitOID(commit) else { return false }
+        let repoPath = (repo as NSString).expandingTildeInPath
+        guard isRepo(repoPath) else { return false }
+        return (try? run(["-C", repoPath, "merge-base", "--is-ancestor", ancestor, commit])) != nil
+    }
+
     /// What the owned checkout at `worktree` proves, against the commit it started from and the branch on record.
     struct CheckoutProof: Sendable {
         /// The live branch when the checkout is on its own line (unchanged or renamed), else nil.
@@ -400,7 +413,7 @@ public enum GitWorktree {
     /// and every branch read is fully qualified, so a tag with the same name is never evidence. A rename (the live
     /// branch differs and the recorded one is gone) stays on its own line; a switch (the recorded branch is still
     /// alive elsewhere) or a detached head does not, and unrelated history never counts as ahead. A rename needs
-    /// positive evidence — the live line's oldest reflog entry names our start — or the checkout is unverifiable. Local only, no
+    /// positive evidence — git's own rename record for this exact pair — or the checkout is unverifiable. Local only, no
     /// fetch. Nil when anything is unverifiable (not our checkout, unknown start, broken branch, unproven line).
     static func verifyCheckout(repo: String, worktree: String, startCommit: String, recordedBranch: String) -> CheckoutProof? {
         guard isCommitOID(startCommit),
@@ -418,12 +431,15 @@ public enum GitWorktree {
         if live != recordedBranch, exists(recordedBranch) {
             return CheckoutProof(branch: nil, tip: tip, ahead: false, mismatched: true)
         }
-        // The recorded branch is gone: only a reflog proving this line started at our start
-        // counts as a rename. A switch elsewhere plus deleting the original leaves a line
-        // born somewhere else — that holds instead of releasing followers.
+        // The recorded branch is gone: only git's own rename record for this exact pair
+        // counts as a rename. A same-base unrelated branch plus deleting the original
+        // shares our start but never proves continuity — that holds instead of releasing
+        // followers. (Non-English locales word this entry differently, so a genuine
+        // rename there holds safely instead of releasing.)
         if live != recordedBranch {
-            guard let log = try? run(["-C", worktree, "log", "-g", "--format=%H", "refs/heads/\(live)"]),
-                  log.split(separator: "\n").last.map(String.init) == startCommit else { return nil }
+            let entry = "Branch: renamed refs/heads/\(recordedBranch) to refs/heads/\(live)"
+            guard let log = try? run(["-C", worktree, "log", "-g", "--format=%gs", "refs/heads/\(live)"]),
+                  log.components(separatedBy: "\n").contains(entry) else { return nil }
         }
         let ahead = tip != startCommit
             && (try? run(["-C", worktree, "merge-base", "--is-ancestor", startCommit, tip])) != nil

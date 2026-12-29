@@ -677,27 +677,34 @@ final class OrchestratorDesk {
                 return
             }
             // A head adopts only when the live branch still contains it: a cached head from
-            // before a reset must never restore an invalidated commit.
+            // before a reset must never restore an invalidated commit. A contained new head
+            // supersedes the old verified one when it descends from it — or when the old one
+            // is gone from the branch, which is recovery, not an overwrite. Anything else
+            // (diverged, older, uncontained) fails closed on the recorded evidence.
             var adopt: String? = nil
-            if let head = seen.head, GitWorktree.isCommitOID(head), item.verifiedCommit == nil,
+            let checked = item.verifiedCommit
+            if let head = seen.head, GitWorktree.isCommitOID(head), head != checked,
                let branch = item.branch,
                let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path {
-                let contains = await Task.detached(priority: .userInitiated) {
-                    GitWorktree.branchContains(repo: repo, branch: branch, commit: head)
+                let decision = await Task.detached(priority: .userInitiated) {
+                    guard GitWorktree.branchContains(repo: repo, branch: branch, commit: head) else { return false }
+                    guard let verified = checked else { return true }
+                    if !GitWorktree.branchContains(repo: repo, branch: branch, commit: verified) { return true }
+                    return GitWorktree.isAncestor(repo: repo, ancestor: verified, commit: head)
                 }.value
-                if contains { adopt = head }
+                if decision { adopt = head }
             }
             // An unchanged pull request with a newly verifiable head still reconciles.
             guard seen != item.pullRequest || seen.merged || adopt != nil else { return }
             let outcome = try? await change(id, { lead, now in
-                let had = lead.work(of: agent)?.verifiedCommit != nil
                 let merged = lead.pullRequestSeen(agent, seen, at: now)
-                // Revalidate after the awaits: same thread on the same branch, still unverified.
+                // Revalidate after the awaits: same thread on the same branch, and the
+                // evidence we checked is still the evidence on record.
                 if let adopt, let live = lead.work(of: agent), live.threadID == agent,
-                   live.branch == item.branch, live.verifiedCommit == nil {
+                   live.branch == item.branch, live.verifiedCommit == checked {
                     lead.commitVerified(agent, commit: adopt)
                 }
-                return (merged, !had && lead.work(of: agent)?.verifiedCommit != nil)
+                return (merged, lead.work(of: agent)?.verifiedCommit != checked)
             })
             guard let outcome else { return }
             if outcome.0 { await close(agent, of: id) }

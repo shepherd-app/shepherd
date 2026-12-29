@@ -1252,6 +1252,122 @@ struct OrchestratorDeskTests {
         #expect(calls.withValue { $0 } == 4)
     }
 
+    /// A side branch from exactly the recorded start is still unrelated: creating it and
+    /// deleting the original is not a rename, so the follower holds as unprovable.
+    @Test func aSameBaseUnrelatedBranchPlusDeleteHoldsItsDependent() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        // Hold-start gates the turn before it begins; the switch below lands while it waits.
+        try await s.dispatch(.init(title: "First", brief: "hold-start tools:0"), .init(title: "Second", brief: "stall", after: ["First"]))
+        try await s.runs(1)
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        let branch = try #require(s.record[1]?.branch)
+        let start = try git(["rev-parse", "main"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Move HEAD without touching the working tree: a real checkout back to the start
+        // rewrites the tree under the waiting stub.
+        _ = try git(["branch", "side", start], in: checkout)
+        _ = try git(["symbolic-ref", "HEAD", "refs/heads/side"], in: checkout)
+        try "side\n".write(to: checkout.appendingPathComponent("side.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "side.txt"], in: checkout)
+        _ = try git(["commit", "-qm", "side"], in: checkout)
+        _ = try git(["branch", "-D", branch], in: checkout)
+        try Data().write(to: checkout.appendingPathComponent("start"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await eventuallyOnMain("the unproven line to hold", timeout: .seconds(30)) {
+            s.record[1]?.detail == OrchestratorWork.unprovableDetail
+        }
+        #expect(s.record[1]?.verifiedCommit == nil)
+        #expect(s.record[1]?.branch == branch, "an unproven line never reconciles the record")
+        #expect(s.record[2]?.state == .waiting)
+        #expect(s.thread(2) == nil)
+    }
+
+    /// A new recorded head the branch contains supersedes the old verified one for release.
+    /// No held turn: pull-request evidence verifies, then supersedes.
+    @Test func aContainedNewHeadSupersedesForRelease() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 7)
+        // Commit directly: commitFile would mark the thread working again, resurrecting
+        // finished work into a turn that never ends.
+        try "first\n".write(to: checkout.appendingPathComponent("first.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "first.txt"], in: checkout)
+        _ = try git(["commit", "-qm", "first"], in: checkout)
+        let first = try git(["rev-parse", "HEAD"], in: checkout).trimmingCharacters(in: .whitespacesAndNewlines)
+        s.desk.pullRequestSeen(worker.id, ThreadPullRequest(ref: ref, state: .open, headRefOid: first))
+        try await eventuallyOnMain("the head to verify", timeout: .seconds(30)) {
+            s.record[1]?.verifiedCommit == first
+        }
+        try "second\n".write(to: checkout.appendingPathComponent("second.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "second.txt"], in: checkout)
+        _ = try git(["commit", "-qm", "second"], in: checkout)
+        let second = try git(["rev-parse", "HEAD"], in: checkout).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(second != first)
+        s.desk.pullRequestSeen(worker.id, ThreadPullRequest(ref: ref, state: .open, headRefOid: second))
+        try await eventuallyOnMain("the new contained head to supersede", timeout: .seconds(30)) {
+            s.record[1]?.verifiedCommit == second
+        }
+        try await s.dispatch(.init(title: "Second", brief: "stall", after: ["W1"]))
+        try await eventuallyOnMain("the new evidence to release", timeout: .seconds(30)) { s.thread(2) != nil }
+    }
+
+    /// After a reset back to the old head, the stale cached new head never releases: the
+    /// worker fails closed with no fallback guess, and repeated ticks change nothing.
+    /// No held turn: pull-request evidence verifies, then supersedes.
+    @Test func aResetToTheOldHeadFailsClosedWithoutFallback() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 7)
+        try "first\n".write(to: checkout.appendingPathComponent("first.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "first.txt"], in: checkout)
+        _ = try git(["commit", "-qm", "first"], in: checkout)
+        let first = try git(["rev-parse", "HEAD"], in: checkout).trimmingCharacters(in: .whitespacesAndNewlines)
+        s.desk.pullRequestSeen(worker.id, ThreadPullRequest(ref: ref, state: .open, headRefOid: first))
+        try await eventuallyOnMain("the head to verify", timeout: .seconds(30)) {
+            s.record[1]?.verifiedCommit == first
+        }
+        try "second\n".write(to: checkout.appendingPathComponent("second.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "second.txt"], in: checkout)
+        _ = try git(["commit", "-qm", "second"], in: checkout)
+        let second = try git(["rev-parse", "HEAD"], in: checkout).trimmingCharacters(in: .whitespacesAndNewlines)
+        let seen = ThreadPullRequest(ref: ref, state: .open, headRefOid: second)
+        s.desk.pullRequestSeen(worker.id, seen)
+        try await eventuallyOnMain("the new contained head to supersede", timeout: .seconds(30)) {
+            s.record[1]?.verifiedCommit == second
+        }
+        _ = try git(["reset", "--hard", first], in: checkout)
+        try await s.dispatch(.init(title: "Second", brief: "stall", after: ["W1"]))
+        try await eventuallyOnMain("the stale head to invalidate", timeout: .seconds(30)) {
+            s.record[1]?.detail.contains("no longer has the verified commit") == true
+        }
+        #expect(s.record[1]?.verifiedCommit == nil)
+        let attempts = Locked(0)
+        let create = try #require(s.h.server.onRemoteCreateAgent)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            if request.worktreeBranch?.contains("/w2-") == true { attempts.withValue { $0 += 1 } }
+            create(request, completion)
+        }
+        await s.desk.tick()
+        await s.desk.tick()
+        s.desk.pullRequestSeen(worker.id, seen)
+        try await Task.sleep(for: .seconds(2))
+        #expect(attempts.withValue { $0 } == 0, "the stale head never releases")
+        #expect(s.record[1]?.verifiedCommit == nil, "no fallback guess: the worker holds")
+        #expect(s.record[2]?.state == .waiting)
+        #expect(s.thread(2) == nil)
+    }
+
     @Test func anOrdinaryThreadCannotDispatch() async throws {
         let s = try await Setup()
         defer { s.stop() }
