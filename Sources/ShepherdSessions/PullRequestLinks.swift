@@ -386,7 +386,7 @@ public final class PullRequestLinks {
                 let workerStates = works.map(\.state)
                 let recorded = works.contains { $0.pullRequest != nil || $0.reviewMark != nil }
                 if workerStates.contains(.inReview)
-                    || ((links[id] != nil || recorded) && workerStates.contains(where: { $0 == .working || $0 == .needsYou })) {
+                    || ((links[id] != nil || recorded) && workerStates.contains(where: { $0 == .waiting || $0 == .working || $0 == .needsYou })) {
                     server?.orchestratorDesk?.pullRequestLookupFailed(id)
                     if links[id] == nil, lookupFailures[id, default: 0] <= Self.lookupRetries {
                         polled.remove(id)

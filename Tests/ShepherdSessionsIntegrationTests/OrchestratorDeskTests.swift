@@ -371,7 +371,9 @@ struct OrchestratorDeskTests {
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 7)
         s.desk.pullRequestSeen(first.id, ThreadPullRequest(ref: ref, state: .merged, headRefName: first.worktreeBranch ?? ""))
         try await s.settled(1, .merged)
-        try await eventuallyOnMain("why it was kept") { s.record[1]?.detail.contains("uncommitted") == true }
+        try await s.quietLead()
+        #expect(!s.record.retirableThreads.contains(first.id), "the open follower still needs the checkout")
+        #expect(try String(contentsOf: checkout.appendingPathComponent("a.txt"), encoding: .utf8) == "work\n")
         #expect(s.thread(1) != nil && FileManager.default.fileExists(atPath: path))
     }
 
@@ -792,6 +794,175 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.verifiedCommit == h2, "ticks keep the recovered head")
     }
 
+    @Test(arguments: ["receipt", "missing", "paste", "wrong", "changed", "early",
+                      "merged", "mergedWrongOwner", "mergedNoProof", "mergedWrongPR", "mergedEarly", "mergedClipped"])
+    func legacyReportRecoveryLeavesLeadAsleep(proof: String) async throws {
+        let s = try await Setup(isolatedPi: true)
+        defer { s.stop() }
+        let merged = proof.hasPrefix("merged")
+        let server = s.h.server
+        let owner = try #require(server.state.agents.first { $0.id == s.lead })
+        let thread = AgentID()
+        let pane = LeafPane(cwd: s.repo.path, agentID: thread)
+        let tab = Tab(spaceID: owner.spaceID, order: 1, layout: .leaf(pane))
+        var worker = Agent(id: thread, name: "Read", spaceID: owner.spaceID, tabID: tab.id, paneID: pane.id)
+        worker.startedBy = StartedBy(agentID: owner.id, agentTitle: "lead", at: 1, depth: 1)
+        worker.startedBy?.orchestratorWork = proof == "mergedWrongOwner" ? 2 : 1
+        worker.completedAt = 1000
+        try await server.addAgent(worker, withTab: tab)
+        var lead = OrchestratorLead()
+        let now = Date(timeIntervalSince1970: 1)
+        try lead.add(.init(title: "Read", brief: "Read", kind: merged ? .change : .research, spaceID: owner.spaceID), at: now)
+        _ = lead.claim(1, thread: thread, branch: nil, at: now)
+        _ = lead.started(1, thread: thread, model: nil)
+        if merged {
+            _ = lead.pullRequestSeen(thread, .init(number: 12, url: "https://example.com/12", merged: true), at: now)
+        }
+        let beforeCompletion = lead
+        let reply = proof == "mergedClipped" ? String(repeating: "x", count: 7000) : "Done"
+        lead.turnEnded(thread, text: reply, pullRequest: nil, at: now)
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        let report = try #require(wake.report)
+        wake.acknowledgeNews(in: &lead)
+        lead.work[0].reportedAt = nil
+        if proof == "missing" { lead.work[0].reportReceipt = nil }
+        if proof == "wrong" { lead.work[0].reportReceipt = UUID() }
+
+        let session = owner.effectivePiSessionID, root = server.pi.sessionsRoot
+        PiSessionFile.seedIfMissing(sessionID: session, cwd: s.repo.path, sessionsRoot: root)
+        let file = try #require(PiSessionFile.file(sessionID: session, cwd: s.repo.path, sessionsRoot: root))
+        let stamp = proof == "early" || proof == "mergedEarly" ? 999 : 1001
+        let message: [String: Any] = ["role": "user", "timestamp": stamp, "content": report.text + (proof == "changed" ? "!" : "")]
+        let row: [String: Any] = ["type": "message", "id": "m1", "parentId": NSNull(), "message": message]
+        var data = try Data(contentsOf: file)
+        data.append(10)
+        data.append(try JSONSerialization.data(withJSONObject: row))
+        data.append(10)
+        try data.write(to: file)
+        if proof != "paste" && proof != "mergedNoProof" {
+            try server.originStore.reports(session).record(report.batch, operationID: wake.operation, entryID: "user:\(stamp)")
+        }
+        if merged {
+            lead = beforeCompletion
+            if proof == "mergedWrongPR" {
+                lead.work[0].pullRequest = .init(number: 13, url: "https://example.com/13", merged: true)
+            }
+        }
+        let saved = lead
+        try await s.desk.change(owner.id) { current, _ in current = saved }
+        if merged { try s.restart() }
+        await s.desk.tick()
+        await s.desk.tick()
+        #expect(s.h.server.queue.sync { s.h.server.rpcThread(forAgent: owner.id) == nil })
+        #expect(s.record.updates.isEmpty)
+        if merged {
+            #expect(s.record[1]?.pullRequest?.merged == true)
+            #expect((s.record[1]?.awaitingMergedTurn == true) == (proof != "merged"))
+        }
+        if proof == "receipt" || proof == "missing" || proof == "merged" {
+            #expect(s.record[1]?.reportedAt == now)
+            #expect(s.record[1]?.reportReceipt == wake.operation)
+            #expect(s.thread(1) == nil)
+        } else {
+            #expect(s.record[1]?.reportedAt == nil)
+            #expect(s.thread(1)?.id == thread)
+            if proof != "mergedWrongOwner" { #expect(s.record[1]?.retirementIssue != nil) }
+        }
+    }
+
+    @Test func missingTakeoverReplyCannotAuthorizeRetirement() async throws {
+        let s = try await Setup(isolatedPi: true)
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "Investigate", brief: "tools:0\nExact result", kind: .research))
+        try await s.runs(1)
+        try await s.settled(1, .working)
+        try await s.updateHost {
+            try await s.finishes(1)
+            try await eventuallyOnMain("turn ended without a desk") { s.thread(1)?.status == .done }
+        }
+        try await s.settled(1, .done)
+        #expect(s.record.updates.first?.kind == .needsYou)
+        #expect(s.record[1]?.retirementIssue != nil)
+        try await s.mailStatus(.done)
+        _ = try await s.news("W1")
+        try await eventuallyOnMain("warning delivered") { s.record.updates.isEmpty }
+        try s.restart()
+        await s.desk.tick()
+        #expect(s.record[1]?.reportReceipt == nil)
+        #expect(s.thread(1) != nil)
+    }
+
+    @Test(arguments: [false, true])
+    func personalReplyNeverEntersResearchArchiveOrStatus(reopened: Bool) async throws {
+        let s = try await Setup(isolatedPi: true)
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        let brief = "tools:0\nOriginal findings " + String(repeating: "a", count: 7000)
+        try await s.dispatch(.init(title: "Investigate", brief: brief, kind: .research))
+        try await s.finishes(1)
+        try await s.settled(1, .done)
+        let worker = try #require(s.thread(1)?.id)
+        try await eventuallyOnMain("original completion consumed") { s.thread(1)?.completionSeen == true }
+        let original = try #require(s.record[1])
+        let store = OrchestratorReports(root: s.h.dir, owner: s.lead, archive: try #require(original.reviewArchive))
+        try store.verifyRetainedFindings(original)
+        if reopened {
+            // Even a pending assignment cannot authorize a different input on the same thread.
+            try await s.desk.change(s.lead) { lead, now in try lead.resumed(1, at: now) }
+        }
+        let finished = Gate()
+        s.desk.completionProcessed = { if $0 == worker { finished.open() } }
+        try await s.finishesNextTurn(1, text: "tools:0\n" + String(repeating: "personal secret ", count: 600))
+        try await bounded("private completion processed") { await finished.wait() }
+        #expect(s.h.server.lastAssistantText(worker)?.contains("personal secret") == true)
+        if reopened {
+            #expect(s.record[1]?.reportReceipt == nil)
+            #expect(s.record[1]?.retirementIssue != nil)
+        } else {
+            #expect(s.record[1] == original)
+        }
+        #expect(try store.page(work: original, number: 1, offset: 0).count == 1)
+        let status = try await s.desk.perform(.status(work: 1), from: s.lead)
+        #expect(!status.contains("personal secret"))
+        let page = try await s.desk.perform(.status(work: 1, report: 1), from: s.lead)
+        #expect(page.contains("Original findings") && !page.contains("personal secret"))
+        await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(.status(work: 1, report: 2), from: s.lead) }
+    }
+
+    @Test(arguments: [false, true])
+    func longResearchSurvivesRetirementOrKeepsWorker(removeArchive: Bool) async throws {
+        let s = try await Setup(isolatedPi: true)
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        let brief = "tools:0\nFindings\n" + String(repeating: "a", count: 9000) + "middle evidence 💡" + String(repeating: "z", count: 7000)
+        try await s.dispatch(.init(title: "Investigate", brief: brief, kind: .research))
+        try await s.finishes(1)
+        try await s.settled(1, .done)
+        let worker = try #require(s.thread(1))
+        #expect(s.record.updates.first?.text.contains("middle evidence") == false)
+        let archive = try #require(s.record[1]?.reviewArchive)
+        try await eventuallyOnMain("complete report available") {
+            let store = OrchestratorReports(root: s.h.server.store.url.deletingLastPathComponent(), owner: s.lead, archive: archive)
+            return s.record[1].flatMap { store.first(work: $0) } == 1
+        }
+        if removeArchive {
+            let store = OrchestratorReports(root: s.h.server.store.url.deletingLastPathComponent(), owner: s.lead, archive: archive)
+            try FileManager.default.removeItem(at: store.directory)
+        }
+        try await s.mailStatus(.done)
+        _ = try await s.news("W1")
+        if removeArchive {
+            try await eventuallyOnMain("missing archive flagged") { s.record[1]?.retirementIssue != nil }
+            #expect(s.thread(1)?.id == worker.id)
+            return
+        }
+        try await eventuallyOnMain("research retired") { s.record[1]?.threadID == nil }
+        try s.restart()
+        let middle = try await s.desk.perform(.status(work: 1, report: 1, offset: 8192), from: s.lead)
+        #expect(middle.contains("middle evidence 💡"))
+    }
+
     @Test func aSettledThreadIsClosedWithItsCheckout() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -800,6 +971,11 @@ struct OrchestratorDeskTests {
         try await s.settled(1, .done)
         let thread = try #require(s.thread(1)), path = try #require(thread.worktreePath)
         _ = try await s.desk.perform(.finish(work: 1, outcome: .done, note: "It was the cache"), from: s.lead)
+        #expect(s.thread(1)?.id == thread.id && FileManager.default.fileExists(atPath: path))
+        _ = try await s.news("W1")
+        try await eventuallyOnMain("acknowledged research retired") {
+            s.record[1]?.reportReceipt != nil && s.record[1]?.threadID == nil
+        }
         #expect(!s.h.server.state.agents.contains { $0.id == thread.id })
         #expect(!FileManager.default.fileExists(atPath: path))
         #expect(s.record[1]?.state == .done && s.record[1]?.detail == "It was the cache", "its row stays")
@@ -1632,6 +1808,7 @@ struct OrchestratorDeskTests {
         _ = lead.started(merged, thread: mergedWorker.agent.id, model: nil)
         lead.turnEnded(mergedWorker.agent.id, text: "Opened the pull request", pullRequest: nil, at: now)
         lead.pullRequestSeen(mergedWorker.agent.id, .init(number: 4, url: "u", merged: true), at: now)
+        lead.updates.removeAll { $0.work == merged }
         let done = try lead.add(.init(title: "Done", brief: "Do it", kind: .research, spaceID: space.id), at: now)
         _ = lead.claim(done, thread: doneWorker.agent.id, branch: "done", at: now)
         _ = lead.started(done, thread: doneWorker.agent.id, model: nil)
@@ -1673,6 +1850,11 @@ struct OrchestratorDeskTests {
         try await s.dispatch(.init(title: "Old", brief: "Say hello", kind: .research))
         try await s.finishes(1)
         try await s.settled(1, .done)
+        // This exercises manual clearing of a retained worker. Clean workers
+        // retire as soon as the report lands.
+        let oldPath = try #require(s.thread(1)?.worktreePath)
+        let notes = URL(fileURLWithPath: oldPath).appendingPathComponent("notes.txt")
+        try "keep".write(to: notes, atomically: true, encoding: .utf8)
         #expect(try await s.news("W1").contains("Old"), "the heard row's report was delivered")
         try await eventuallyOnMain("Old heard") { s.record.updates.isEmpty }
         let oldThread = try #require(s.thread(1)?.id)
@@ -1687,6 +1869,7 @@ struct OrchestratorDeskTests {
         #expect(s.record.work.map(\.id) == [2])
         #expect(s.record.updates.map(\.work) == [2])
         #expect(s.record.clearedThreads == [oldThread])
+        #expect(try String(contentsOf: notes, encoding: .utf8) == "keep")
         // The lead rests, hears the report exactly once, and the row becomes eligible.
         let newThread = try #require(s.thread(2)?.id)
         try await s.mailStatus(.done)
@@ -2076,11 +2259,18 @@ struct OrchestratorDeskTests {
 
     /// A completion lookup that fails offline must not carry the previous turn's checks into
     /// review: the completion invalidates them, keeping the head for the recovery to confirm.
-    @Test func offlineCompletionInvalidatesStaleChecksKeepingHead() async throws {
+    @Test(arguments: [false, true])
+    func offlineCompletionInvalidatesStaleChecksKeepingHead(openingPending: Bool) async throws {
         let s = try await Setup()
-        defer { s.stop() }
+        let opening = OrchestratorStageGate()
+        defer { opening.open(); s.stop() }
+        if openingPending { s.desk.beforeOpeningCommit = { _ in await opening.pause() } }
         try await s.dispatch(.init(title: "A", brief: "Say hello"))
         try await s.runs(1)
+        if openingPending {
+            try #require(await opening.waitUntilEntered())
+            #expect(s.record[1]?.state == .waiting)
+        }
         let worker = try #require(s.thread(1))
         let path = try #require(worker.worktreePath)
         let branch = worker.worktreeBranch ?? ""
@@ -2352,6 +2542,10 @@ struct OrchestratorDeskTests {
         defer { deskBeforeRestart.reviewDelivered = nil }
         _ = try await s.desk.perform(.send(work: 2, text: "Verify again stall-review-pass"), from: owner)
         deskBeforeRestart.reviewDelivered = nil
+        let reviewed = try #require(s.record[2])
+        let archive = try #require(reviewed.reviewArchive)
+        #expect(reviewed.reviewEvidence?.count == 3)
+        try OrchestratorReports(root: s.h.dir, owner: owner, archive: archive).verifyRetainedFindings(reviewed)
         #expect(s.record[2]?.state == .done)
         try await s.mailStatus(.done)
         let news = try await s.news("W2")
@@ -2485,6 +2679,14 @@ struct OrchestratorDeskTests {
         try await s.settled(1, .inReview)
         _ = try await s.news("W1")
         try await eventuallyOnMain("acknowledged") { s.record.updates.isEmpty }
+        // Admission after restart requires the original pinned PR and its
+        // current head. The acknowledged producer must survive for that review.
+        let producer = try #require(s.thread(1))
+        let pinned = try git(["rev-parse", "HEAD"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 1)
+        s.desk.pullRequestSeen(producer.id, ThreadPullRequest(ref: ref, state: .open,
+                                                            headRefName: producer.worktreeBranch ?? "", headRefOid: pinned))
+        try await eventuallyOnMain("pinned for restart") { s.record[1]?.pullRequest?.head == pinned }
         // Persist a claim whose creation never ran: no thread, no started(), in one commit.
         // The host replays the mutation before committing: fixed inputs, or it never settles.
         let phantom = AgentID(), token = UUID(), now = Date()
@@ -2525,6 +2727,8 @@ struct OrchestratorDeskTests {
         #expect(started[1]?.reviewRounds == 1)
         #expect(started[2]?.threadID != nil && started[2]?.threadID != phantom)
         #expect(started[2]?.reviewArchive == archive)
+        #expect(started[2]?.reviewingHead == pinned && started[1]?.threadID == producer.id)
+        #expect(started.retirableThreads.isEmpty)
     }
 
     @Test func statusDetailPointsAtFirstAccessibleReport() async throws {
@@ -4143,6 +4347,9 @@ struct OrchestratorDeskTests {
     @Test func externallyMergedPullRequestsSettleTheirWork() async throws {
         let s = try await Setup()
         defer { s.stop() }
+        // Hold both reports until after the merge observation, then acknowledge
+        // the exact batch delivered to the lead.
+        try await s.mailStatus(.working)
         try await s.dispatch(.init(title: "Direct", brief: "Say hello"), .init(title: "Transition", brief: "Say hello"))
         try await s.finishes(1)
         try await s.finishes(2)
@@ -4164,6 +4371,12 @@ struct OrchestratorDeskTests {
         try await s.settled(1, .merged)
         try await eventuallyOnMain("PR linked") { s.record[2]?.pullRequest?.number == 32 }
         #expect(s.record[2]?.state == .inReview)
+        #expect(s.thread(1) != nil, "the merge alone does not acknowledge the report")
+        #expect(Set(s.record.updates.map(\.work)) == [1, 2])
+        try await s.mailStatus(.done)
+        let batch = try await s.news("W1")
+        #expect(batch.contains("W2"))
+        try await eventuallyOnMain("batch acknowledged") { s.record.updates.isEmpty }
         try await eventuallyOnMain("merged thread closed") { s.thread(1) == nil }
         try await eventuallyOnMain("checkout removed") { !FileManager.default.fileExists(atPath: firstPath) }
 
@@ -4833,7 +5046,7 @@ struct OrchestratorDeskTests {
     }
 
     /// A merge of the exact previously owned pull request settles wherever the checkout is: recorded
-    /// open, switched to another feature, then seen merged, the work settles and its thread closes.
+    /// open, switched to another feature, then seen merged, the work settles and the new checkout stays.
     @Test func aRecordedMergesSettlementSurvivesASwitch() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -4867,7 +5080,11 @@ struct OrchestratorDeskTests {
 
         try await s.settled(1, .merged)
         #expect(s.record[1]?.pullRequest?.merged == true)
-        try await eventuallyOnMain("merged thread closed") { s.thread(1) == nil }
+        #expect(s.thread(1) != nil, "the merge alone does not acknowledge the report")
+        try await s.quietLead()
+        try await eventuallyOnMain("switched checkout flagged") { s.record[1]?.retirementIssue != nil }
+        #expect(s.thread(1)?.id == worker.id)
+        #expect(try GitWorktree.identity(at: path).branch == "feature/pickup")
     }
 
     /// A lookup that fails with a closure cached may hide a replacement: the poll keeps asking until
@@ -5036,6 +5253,8 @@ struct OrchestratorDeskTests {
             ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 101),
             state: .merged, headRefName: branch, headRefOid: "def"))
         try await s.settled(1, .merged)
+        #expect(s.thread(1) != nil, "the merge alone does not acknowledge the report")
+        try await s.quietLead()
         try await eventuallyOnMain("merged thread closed") { s.thread(1) == nil }
     }
 
@@ -5083,7 +5302,11 @@ struct OrchestratorDeskTests {
         await pass.value
         #expect(links.links[worker.id]?.state == .merged, "confirmed identity passes the discard")
         try await s.settled(1, .merged)
-        try await eventuallyOnMain("merged thread closed") { s.thread(1) == nil }
+        #expect(s.thread(1) != nil, "the merge alone does not acknowledge the report")
+        try await s.quietLead()
+        try await eventuallyOnMain("switched checkout flagged") { s.record[1]?.retirementIssue != nil }
+        #expect(s.thread(1)?.id == worker.id)
+        #expect(try GitWorktree.identity(at: path).branch == "w1-base")
     }
 
     /// One checkout's cached answer serves only its branch: a thread that left it reuses neither a

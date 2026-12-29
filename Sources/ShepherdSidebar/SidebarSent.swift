@@ -92,8 +92,16 @@ extension SidebarDerivation {
             if let sender = senderLead(info.sender, child: agent.id, host: host, source) {
                 let lead = sender.lead
                 if let work = lead.work(of: agent.id) {
-                    // Use the lead's own settlement rules, including pending updates and the person's Stop.
-                    info.settled = !work.state.isOpen && lead.finishedThreads.contains(agent.id)
+                    // A receipt lets the row fold while the host finishes retirement.
+                    // A newer turn, dependency or failed preflight keeps it in the active branch.
+                    let eligible: Bool
+                    if let assignment = started.orchestratorWork {
+                        eligible = assignment == work.id && lead.retirableThreads.contains(agent.id)
+                            && (agent.completedAt ?? .infinity) <= (work.reportedAt?.timeIntervalSince1970 ?? 0) * 1000
+                    } else {
+                        eligible = lead.finishedThreads.contains(agent.id)
+                    }
+                    info.settled = eligible && work.retirementIssue == nil && !work.state.isOpen
                         && (agent.status == .idle || agent.status == .done)
                         && agent.waitingOn == nil && agent.waitingReason == nil && agent.keptQuestion == nil
                         && agent.goalWaitingOn == nil && agent.lastFailure == nil && agent.harnessStopped != true
@@ -104,7 +112,11 @@ extension SidebarDerivation {
                     let badge = host == nil ? source.pullRequests[agent.id]?.badge.text : nil
                     // Dispatched, and its turn hasn't begun: without a word it reads as idle.
                     let starting = work.state == .working && agent.status == .idle
-                    if let words = starting ? ("Starting", .quiet) : outcome(work, stage: stage, badge: badge) {
+                    if let issue = work.retirementIssue {
+                        info.line = issue
+                        info.workTone = .attention
+                        info.spoken = true
+                    } else if let words = starting ? ("Starting", .quiet) : outcome(work, stage: stage, badge: badge) {
                         info.line = words.text
                         info.workTone = words.tone
                         info.spoken = true

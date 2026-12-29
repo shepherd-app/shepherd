@@ -405,6 +405,37 @@ struct SidebarPairedTests {
         return [lead] + children
     }
 
+    @Test func acknowledgedWorkersFoldOnlyWhileEligibleAndUnblocked() throws {
+        var agents = try branch([.done])
+        agents[1].startedBy?.orchestratorWork = 1
+        agents[1].completedAt = 1000
+        func visible() -> [String] {
+            SidebarDerivation.lists(.init(local: ShepherdState(agents: agents)))
+                .presented(selected: nil, shortcuts: false).orchestrators.map(\.title)
+        }
+        #expect(visible() == ["lead", "done"])
+        agents[0].orchestrator?.work[0].reportReceipt = UUID()
+        agents[0].orchestrator?.work[0].reportedAt = Date(timeIntervalSince1970: 1)
+        #expect(visible() == ["lead"])
+        agents[1].completedAt = 2000
+        #expect(visible() == ["lead", "done"])
+        agents[1].completedAt = 1000
+        agents[0].orchestrator?.work[0].retirementIssue = "Thread kept: unknown files"
+        #expect(visible() == ["lead", "done"])
+        agents[1].startedBy?.orchestratorWork = nil
+        #expect(visible() == ["lead", "done"])
+    }
+
+    @Test func managedWorkersStayReachableUntilTheHostRetiresThem() throws {
+        var agents = try branch([.merged])
+        agents[1].startedBy?.orchestratorWork = 1
+        agents[0].orchestrator?.work[0].retirementIssue = "Thread kept: uncommitted changes"
+        let rows = SidebarDerivation.lists(.init(local: ShepherdState(agents: agents))).presented(selected: nil, shortcuts: false)
+        #expect(rows.orchestrators.map(\.title) == ["lead", "merged"])
+        #expect(rows.orchestrators.last?.displayedSubtitle?.text == "Thread kept: uncommitted changes")
+        #expect(!rows.items(collapsed: []).contains { if case .pastWork = $0 { true } else { false } })
+    }
+
     @Test(arguments: [false, true])
     func pastWorkKeepsDirtyThreadsReachableWithoutCountingThem(paired: Bool) throws {
         let agents = try branch([.stopped, .working, .done, .merged])
@@ -571,12 +602,14 @@ struct SidebarPairedTests {
         _ = record.claim(done, thread: settled[0].id, branch: "done", at: now)
         _ = record.started(done, thread: settled[0].id, model: nil)
         record.turnEnded(settled[0].id, text: "Found it", pullRequest: nil, at: now)
+        record.updates.removeAll { $0.work == done } // Lead heard the report.
         try record.settle(done, .done, note: "", at: now)
         let merged = try record.add(.init(title: "Merged", brief: "Do it", spaceID: SpaceID()), at: now)
         _ = record.claim(merged, thread: settled[1].id, branch: "merged", at: now)
         _ = record.started(merged, thread: settled[1].id, model: nil)
         record.turnEnded(settled[1].id, text: "Opened the pull request", pullRequest: nil, at: now)
         record.pullRequestSeen(settled[1].id, .init(number: 1551, url: "u", merged: true), at: now)
+        record.updates.removeAll { $0.work == merged }
         let stopped = try record.add(.init(title: "Stopped", brief: "Do it", spaceID: SpaceID()), at: now)
         _ = record.claim(stopped, thread: settled[2].id, branch: "stopped", at: now)
         _ = record.started(stopped, thread: settled[2].id, model: nil)
@@ -694,6 +727,7 @@ struct SidebarPairedTests {
         _ = record.claim(done, thread: quiet.id, branch: "quiet", at: now)
         _ = record.started(done, thread: quiet.id, model: nil)
         record.turnEnded(quiet.id, text: "Found it", pullRequest: nil, at: now)
+        record.updates.removeAll { $0.work == done } // Lead heard the report.
         try record.settle(done, .done, note: "", at: now)
         let cleared = record.clearPastWork()
         #expect(cleared == 1)

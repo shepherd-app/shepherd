@@ -105,9 +105,9 @@ extension OrchestratorLead {
     }
 
     public mutating func lookupUnavailable(_ thread: AgentID) {
-        // The completion lookup runs before turnEnded enters review.
+        // A fast completion can beat confirmation of the worker's opening.
         guard let index = work.firstIndex(where: { $0.threadID == thread }),
-              [.working, .needsYou, .inReview].contains(work[index].state) else { return }
+              [.waiting, .working, .needsYou, .inReview].contains(work[index].state) else { return }
         // Losing freshness revokes proof, not an accepted or in-flight delivery.
         work[index].pullRequest?.baseRefName = nil
         if let checks = work[index].pullRequest?.checks {

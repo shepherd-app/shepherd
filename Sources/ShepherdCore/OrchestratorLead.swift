@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// An Orchestrator: an ordinary thread that dispatches work to other ordinary threads and lands what they make. This is what
@@ -328,6 +329,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             let archive = work[parent].reviewArchive ?? UUID(uuidString: thread.rawValue)
             work[parent].reviewArchive = archive
             work[index].reviewArchive = archive
+            work[index].reviewEvidence = [:]
             work[index].reviewOperations = reviewToken.map { [$0] }
         }
         work[index].placement = .local
@@ -469,15 +471,31 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     // MARK: What its threads did
 
     /// The thread's turn ended with `text`, its last message.
-    public mutating func turnEnded(_ thread: AgentID, text: String, pullRequest: OrchestratorPullRequest?, at now: Date) {
+    @discardableResult
+    public mutating func turnEnded(_ thread: AgentID, text: String?, pullRequest: OrchestratorPullRequest?, at now: Date) -> Bool {
+        let wasWorking = work(of: thread)?.state == .working
         if let pullRequest { pullRequestSeen(thread, pullRequest, at: now) }
-        guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return }
+        guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return false }
+        let merged = work[index].state == .merged && (wasWorking || work[index].awaitingMergedTurn == true)
         // A person writing in the thread of work that is already settled changes nothing here.
-        guard [.working, .needsYou, .waiting].contains(work[index].state) else { return }
+        guard merged || [.working, .needsYou, .waiting].contains(work[index].state) else { return false }
         let change = work[index].kind == .change
-        work[index].reviewOperations = nil
-        work[index].set(change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
-        tell(work[index].id, .finished, text, at: now)
+        let missing = "Thread kept: The final reply could not be verified. Inspect the worker thread."
+        let result = text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        if !merged {
+            work[index].reviewOperations = nil
+            work[index].set(change ? .inReview : .done, result.map(OrchestratorWork.firstLine) ?? missing, at: now)
+        }
+        guard let result else {
+            // A completion stamp confirms the turn ended, never what it said.
+            work[index].retirementIssue = missing
+            work[index].reportDigests = []
+            tell(work[index].id, .needsYou, missing, at: now)
+            return true
+        }
+        work[index].awaitingMergedTurn = nil
+        tell(work[index].id, .finished, result, at: now)
+        return true
     }
 
     public mutating func turnFailed(_ thread: AgentID, _ reason: String, at now: Date) {
@@ -577,8 +595,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
         work[index].pullRequest = seen
         guard seen.merged, work[index].state != .merged else { return false }
+        // A GitHub observation is not a receipt for the worker's final message.
+        if work[index].state == .working { work[index].awaitingMergedTurn = true }
+        work[index].settledReview = work[index].reviewMark
         work[index].set(.merged, "", at: now)
-        updates.removeAll { $0.work == work[index].id }
         trim()
         return true
     }
@@ -639,7 +659,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             work[index].placement = .fleet(remote)
         }
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
-        updates.removeAll { $0.work == id }
+        updates.removeAll { $0.work == id && ($0.kind != .finished || work[index].placement?.remote != nil) }
         trim()
     }
 
@@ -659,8 +679,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         // under it would resume work with severed dependencies. A reserved follow-up pins its own references
         // the same way through capture, and a protected row is never clearable itself.
         let live = work.filter {
-            $0.state.isOpen || ($0.state == .stopped && $0.detail == Self.stoppedByPerson) || $0.reviewSending != nil
-                || $0.reviewWrite != nil || $0.reviewOperations?.isEmpty == false
+            $0.state.isOpen || ($0.state == .stopped && $0.detail == Self.stoppedByPerson)
+                || $0.reviewProtected || $0.reviewOperations?.isEmpty == false
         }
         let referenced = Set(live.flatMap { $0.after + ($0.reviews.map { [$0] } ?? []) })
         let unheard = Set(updates.map(\.work))
@@ -698,7 +718,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Stops everything: waiting work never starts. Returns the threads to stop.
     public mutating func stop(bound: Set<AgentID> = [], at now: Date) -> [AgentID] {
         stopped = true
-        updates.removeAll()
+        let completed = Set(work.filter { $0.state == .done || $0.state == .merged }.map(\.id))
+        updates.removeAll { $0.kind != .finished || !completed.contains($0.work) }
         var threads: [AgentID] = []
         for index in work.indices where work[index].canStop
             || (work[index].state == .needsYou && work[index].threadID != nil && work[index].brief != nil) || work[index].reviewSending != nil {
@@ -747,11 +768,59 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
     }
 
+    /// Retirement is stricter than manually clearing history. Only a receipt for
+    /// this attempt, never the absence of an update, authorizes automatic deletion.
+    public var retirementCandidates: [OrchestratorWork] {
+        guard !stopped else { return [] }
+        let protectedBranches = Set(work.filter { $0.state.isOpen || $0.reviewProtected }.compactMap(\.baseBranch))
+        return clearablePastWork.filter { item in
+            guard item.threadID != nil, item.placement?.remote == nil, item.brief == nil,
+                  item.continuation == nil, item.awaitingMergedTurn != true, !item.needsOutcomeValidation,
+                  item.branch.map({ !protectedBranches.contains($0) && !protectedBranches.contains("refs/heads/" + $0) }) ?? true
+            else { return false }
+            if item.state == .merged { return item.pullRequest?.merged == true }
+            if item.kind == .change {
+                guard item.branch != nil else { return false }
+                if item.state == .done, item.pullRequest == nil { return true }
+                // A stopped change is superseded only with independent evidence
+                // of the exact commit landing in this project. Never parse prose.
+                guard item.pullRequest == nil || item.pullRequest?.availability == .closed,
+                      let commit = item.verifiedCommit, OrchestratorWork.isCommitOID(commit) else { return false }
+                return work.contains {
+                    $0.spaceID == item.spaceID && $0.state == .merged && !$0.needsOutcomeValidation
+                        && $0.pullRequest?.merged == true && $0.pullRequest?.head == commit
+                }
+            }
+            guard item.state == .done else { return false }
+            return item.reviews == nil || item.reviewArchive != nil
+        }
+    }
+
+    public var retirableThreads: [AgentID] {
+        retirementCandidates.compactMap { $0.reportReceipt == nil || $0.reportedAt == nil ? nil : $0.threadID }
+    }
+
     private func index(_ id: Int) -> Int? { work.firstIndex { $0.id == id } }
 
     mutating func tell(_ id: Int, _ kind: OrchestratorUpdate.Kind, _ text: String, at now: Date) {
+        if let index = index(id) {
+            work[index].reportReceipt = nil
+            work[index].reportedAt = kind == .finished ? now : nil
+        }
         updates.removeAll { $0.work == id }
         let body = text.suffix(OrchestratorUpdate.textLimit)
+        // Reserve the archive and its proof in the same save as the clipped news.
+        // Even a crash before the host writes the body must keep the worker safe.
+        if kind == .finished, body.startIndex != text.startIndex, let i = index(id),
+           work[i].reviews == nil, let thread = work[i].threadID {
+            work[i].reviewArchive = work[i].reviewArchive ?? UUID(uuidString: thread.rawValue)
+            let digest = Data(SHA256.hash(data: Data(text.utf8)))
+            if let prior = work[i].reportDigests {
+                if !prior.isEmpty, !prior.contains(digest) { work[i].reportDigests?.append(digest) }
+            } else {
+                work[i].reportDigests = [digest]
+            }
+        }
         updates.append(OrchestratorUpdate(work: id, kind: kind, text: String(body), at: now,
                                           clippedSummary: body.startIndex == text.startIndex ? nil : OrchestratorWork.firstLine(text)))
     }
@@ -908,6 +977,17 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var reviews: Int?
     /// Host-only bodies share a namespace with the target, even after one of the work rows ages out.
     public var reviewArchive: UUID?
+    /// Host receipt identifying the finished report in the lead transcript.
+    public var reportReceipt: UUID?
+    public var reportedAt: Date?
+    /// Exact bodies required in the lead's paged archive before retiring this worker.
+    /// Nil means no clipped replies. Empty means a legacy tail lacks a full-body proof.
+    public var reportDigests: [Data]?
+    /// Number and digest of each committed review file. Nil means pre-index history.
+    public var reviewEvidence: [Int: Data]?
+    public var retirementIssue: String?
+    public internal(set) var settledReview: OrchestratorReviewMark?
+    public var awaitingMergedTurn: Bool?
     public var reviewStorageFailed: Bool?
     /// Tokens, never report text. A cold restart cannot assume an interrupted write or send succeeded.
     public var reviewSending: UUID?
@@ -963,6 +1043,11 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     mutating func set(_ state: State, _ detail: String, at now: Date) {
         continuation = nil
         reviewMark = nil
+        if state == .working || state == .waiting {
+            reportReceipt = nil
+            reportedAt = nil
+            retirementIssue = nil
+        }
         self.state = state
         self.detail = detail
         reminded = false
@@ -1019,6 +1104,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, baseBranch, verifiedCommit
         case reviews, reviewRounds
+        case reportReceipt, reportedAt, reportDigests, reviewEvidence, retirementIssue, settledReview, awaitingMergedTurn
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, checksBeforeGap, reviewArchive, reviewStorageFailed
         case reviewSending, reviewOperations, reviewWrite, obsoleteReviewThrough
         case continuation
@@ -1054,6 +1140,13 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         reviewWrite = try c.decodeIfPresent(UUID.self, forKey: .reviewWrite)
         obsoleteReviewThrough = try c.decodeIfPresent(Int.self, forKey: .obsoleteReviewThrough)
         reviewArchive = try c.decodeIfPresent(UUID.self, forKey: .reviewArchive)
+        reportReceipt = try c.decodeIfPresent(UUID.self, forKey: .reportReceipt)
+        reviewEvidence = try c.decodeIfPresent([Int: Data].self, forKey: .reviewEvidence)
+        reportDigests = try c.decodeIfPresent([Data].self, forKey: .reportDigests)
+        reportedAt = try c.decodeIfPresent(Date.self, forKey: .reportedAt)
+        retirementIssue = try c.decodeIfPresent(String.self, forKey: .retirementIssue)
+        settledReview = try c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .settledReview)
+        awaitingMergedTurn = try c.decodeIfPresent(Bool.self, forKey: .awaitingMergedTurn)
         reviewStorageFailed = try c.decodeIfPresent(Bool.self, forKey: .reviewStorageFailed)
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)
         obsoleteReview = try c.decodeIfPresent(Bool.self, forKey: .obsoleteReview)

@@ -408,7 +408,11 @@ import Testing
         var (lead, thread) = try inReview()
         #expect(lead.finishedThreads.isEmpty)
         try lead.settle(1, .done, note: "Nothing to merge", at: now)
+        #expect(lead.finishedThreads.isEmpty)
+        #expect(lead.updates.map(\.work) == [1])
+        lead.updates.removeAll()
         #expect(lead.finishedThreads == [thread])
+        #expect(lead.retirableThreads.isEmpty)
     }
 
     @Test func workLeftUnattendedIsMentionedOncePerState() throws {
@@ -498,10 +502,13 @@ import Testing
         _ = lead.started(merged, thread: mergedThread, model: nil)
         lead.turnEnded(mergedThread, text: "Opened the pull request", pullRequest: nil, at: now)
         lead.pullRequestSeen(mergedThread, .init(number: 4, url: "u", merged: true), at: now)
+        #expect(lead.updates.map(\.work) == [merged])
+        lead.updates.removeAll { $0.work == merged }
         let done = try lead.add(draft("Done", kind: .research), at: now), doneThread = AgentID()
         _ = lead.claim(done, thread: doneThread, branch: "done", at: now)
         _ = lead.started(done, thread: doneThread, model: nil)
         lead.turnEnded(doneThread, text: "Found it", pullRequest: nil, at: now)
+        lead.updates.removeAll { $0.work == done } // Report acknowledged.
         try lead.settle(done, .done, note: "", at: now)
         let stopped = try lead.add(draft("Stopped"), at: now)
         try lead.settle(stopped, .stopped, note: "No longer wanted", at: now)
@@ -542,6 +549,7 @@ import Testing
         _ = lead.claim(heard, thread: heardThread, branch: "heard", at: now)
         _ = lead.started(heard, thread: heardThread, model: nil)
         lead.turnEnded(heardThread, text: "Found it", pullRequest: nil, at: now)
+        lead.updates.removeAll { $0.work == heard } // Report acknowledged.
         try lead.settle(heard, .done, note: "", at: now)
         let pending = try lead.add(draft("Pending", kind: .research), at: now), pendingThread = AgentID()
         _ = lead.claim(pending, thread: pendingThread, branch: "pending", at: now)
@@ -597,6 +605,7 @@ import Testing
         _ = lead.claim(old, thread: oldThread, branch: "old", at: now)
         _ = lead.started(old, thread: oldThread, model: nil)
         lead.turnEnded(oldThread, text: "Found it", pullRequest: nil, at: now)
+        lead.updates.removeAll { $0.work == old } // Report acknowledged.
         try lead.settle(old, .done, note: "", at: now)
         let base = try lead.add(draft("Base"), at: now), baseThread = AgentID()
         _ = lead.claim(base, thread: baseThread, branch: "base", at: now)
@@ -658,6 +667,7 @@ import Testing
         _ = lead.claim(done, thread: doneThread, branch: "done", at: now)
         _ = lead.started(done, thread: doneThread, model: nil)
         lead.turnEnded(doneThread, text: "Found it", pullRequest: nil, at: now)
+        lead.updates.removeAll { $0.work == done } // Report acknowledged.
         try lead.settle(done, .done, note: "", at: now)
         let threadless = try lead.add(draft("Threadless", kind: .research), at: now)
         try lead.settle(threadless, .done, note: "", at: now)

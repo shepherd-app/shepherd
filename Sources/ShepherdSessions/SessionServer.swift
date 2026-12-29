@@ -9874,6 +9874,9 @@ public final class SessionServer: @unchecked Sendable {
         let automationDelivery = pending.automationDelivery
         let operation = automationDelivery ?? wake?.operation ?? UUID()
         let authorizationID = authorization == nil && wake == nil && automationDelivery == nil ? nil : UUID()
+        if let owner = pending.authorizationLead, let authorizationID {
+            thread.workerInputs[authorizationID] = (owner, operation, pending.text)
+        }
         thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
                     workReportBatch: pending.workReportBatch, fromPerson: false, authorizationID: authorizationID,
                     authorization: { [weak self] in
@@ -10155,6 +10158,9 @@ public final class SessionServer: @unchecked Sendable {
                 // A durable wake keeps its own recovery identity; the review token names the captured reply.
                 let operation = automationDelivery ?? review ?? wake?.operation ?? UUID()
                 let authorizationID = authorization == nil ? nil : UUID()
+                if let owner = authorizationLead, let authorizationID {
+                    thread.workerInputs[authorizationID] = (owner, operation, text)
+                }
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
                             review: review.map { ReviewDispatch(thread: agentID, token: $0) },
@@ -12384,7 +12390,8 @@ public final class SessionServer: @unchecked Sendable {
     /// a worktree agent's branch and base, so the branch card and Delete Worktree act on the branch
     /// the worktree is really on. Only a worktree agent has them; nil leaves a field as it is.
     /// `baseCommit` is the commit a new checkout actually started from, recorded once when it is made.
-    public func setAgentWorktree(_ agentID: AgentID, branch: String? = nil, base: String? = nil, baseCommit: String? = nil) async throws {
+    public func setAgentWorktree(_ agentID: AgentID, branch: String? = nil, base: String? = nil, baseCommit: String? = nil,
+                                 workerCheckoutIdentity: String? = nil) async throws {
         let assignmentCheck = Self.remoteAssignmentCheck
         try await mutateStateOffQueue { state in
             try assignmentCheck?()
@@ -12400,6 +12407,9 @@ public final class SessionServer: @unchecked Sendable {
             }
             if let base = base?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty {
                 state.agents[index].worktreeBase = base
+            }
+            if let workerCheckoutIdentity, state.agents[index].workerCheckoutIdentity == nil {
+                state.agents[index].workerCheckoutIdentity = workerCheckoutIdentity
             }
             if let baseCommit, GitWorktree.isCommitOID(baseCommit) {
                 state.agents[index].worktreeBaseCommit = baseCommit

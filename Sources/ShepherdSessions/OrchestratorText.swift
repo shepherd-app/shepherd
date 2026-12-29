@@ -23,7 +23,7 @@ enum OrchestratorText {
         if item.needsOutcomeValidation { return "W\(item.id) \(item.title) | verifying stored Fleet result" }
         let stage = lead.reviewStage(for: item.id, agents: agents)
         var parts = ["W\(item.id) \(item.title)", stage?.rawValue ?? (item.isPending ? "pending" : word(item.state))]
-        if let mark = item.reviewMark { parts.append("Lead: \(mark.action.rawValue): \(mark.evidence)") }
+        if let mark = item.reviewMark ?? item.settledReview { parts.append("Lead: \(mark.action.rawValue): \(mark.evidence)") }
         if let head = item.pullRequest?.head { parts.append("head \(head)") }
         if let pull = item.pullRequest { parts.append("checks: \(pull.checks?.rawValue ?? "unknown")") }
         if item.pullRequest?.availability == .draft { parts.append("draft") }
@@ -43,6 +43,7 @@ enum OrchestratorText {
         } else if item.placement?.remote != nil, item.state == .inReview {
             parts.append("GitHub: no verified PR, checks: unknown")
         }
+        if let issue = item.retirementIssue { parts.append(issue) }
         if let speed = item.speed { parts.append("requested speed: \(speed.rawValue)") }
         if let revision = reviewRevision(item, in: lead) { parts.append(revision) }
         return parts.joined(separator: " | ")
@@ -70,11 +71,13 @@ enum OrchestratorText {
             if let head = remote.head { lines.append("Remote head: \(head)") }
             if let agent = remote.agentID { lines.append("Remote thread: \(agent.rawValue)") }
         }
+        if let commit = item.verifiedCommit { lines.append("Verified commit: \(commit)") }
         if let branch = item.branch { lines.append("Branch: \(branch)") }
         if let url = item.pullRequest?.url { lines.append("Pull request: \(url)") }
         if let thread = item.threadID { lines.append("Thread: \(thread.rawValue)") }
         if item.reviewArchive != nil {
-            lines.append("Review reports: orchestrator_status(work: \(item.id), report: \(firstReport ?? 1)) to read from the beginning.")
+            let label = item.reportDigests == nil ? "Review reports" : "Reports"
+            lines.append("\(label): orchestrator_status(work: \(item.id), report: \(firstReport ?? 1)) to read from the beginning.")
         }
         if item.reviewStorageFailed == true { lines.append(OrchestratorReports.unavailable.description) }
         if item.reviewRounds > 0 { lines.append("Reviews: \(item.reviewRounds) of \(OrchestratorLead.reviewLimit)") }

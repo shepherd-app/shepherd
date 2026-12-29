@@ -17,6 +17,88 @@ import ShepherdCore
         return lead
     }
 
+    @Test func legacyPendingReportUsesOriginalTimeOnlyOnExactAcknowledgement() throws {
+        var lead = try fixture()
+        lead.work[0].reportedAt = nil
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        lead.pullRequestSeen(worker, .init(number: 1, url: "a", merged: true, head: "abc"), at: now.addingTimeInterval(50))
+        wake.acknowledgeNews(in: &lead)
+        #expect(lead[1]?.reportedAt == now)
+        #expect(lead[1]?.reportReceipt == wake.operation)
+        lead.work[0].reportedAt = nil
+        #expect(lead.retirableThreads.isEmpty)
+    }
+
+    @Test func legacyEmptyCompletionIsNotAReceipt() throws {
+        var lead = try fixture()
+        lead.updates[0].text = ""
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        lead.pullRequestSeen(worker, .init(number: 1, url: "a", merged: true, head: "abc"), at: now)
+        wake.acknowledgeNews(in: &lead)
+        #expect(lead[1]?.reportReceipt == nil)
+        #expect(lead[1]?.retirementIssue != nil)
+        #expect(lead.retirableThreads.isEmpty)
+    }
+
+    @Test func longChangesKeepProofOfTheMiddleAcrossRestart() throws {
+        func finished(_ middle: String) throws -> OrchestratorLead {
+            var lead = OrchestratorLead()
+            try lead.add(.init(title: "A", brief: "Make", spaceID: space), at: now)
+            _ = lead.claim(1, thread: worker, branch: "a", at: now)
+            _ = lead.started(1, thread: worker, model: nil)
+            let reply = "Summary\n" + middle + String(repeating: "x", count: OrchestratorUpdate.textLimit)
+            lead.turnEnded(worker, text: reply, pullRequest: nil, at: now)
+            return try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        }
+        let first = try finished("A"), second = try finished("B")
+        #expect(first.updates == second.updates)
+        #expect(first[1]?.reviewArchive != nil)
+        #expect(first[1]?.reportDigests?.count == 1)
+        #expect(first[1]?.reportDigests != second[1]?.reportDigests)
+    }
+
+    @Test func retirementNeedsAnExactReceiptAndReleasedDependencies() throws {
+        var lead = try fixture()
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        lead.pullRequestSeen(worker, .init(number: 1, url: "a", merged: true, head: "abc"), at: now)
+        #expect(lead.retirableThreads.isEmpty)
+        #expect(lead.updates == wake.news)
+        var stale = lead
+        stale.updates[0].deliveryID = UUID()
+        wake.acknowledgeNews(in: &stale)
+        #expect(stale[1]?.reportReceipt == nil && stale.retirableThreads.isEmpty)
+        wake.acknowledgeNews(in: &lead)
+        let next = try lead.add(.init(title: "Next", brief: "Read", spaceID: space, after: [1]), at: now)
+        #expect(lead.retirableThreads.isEmpty)
+        try lead.settle(next, .stopped, note: "Cancelled", at: now)
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(restored.retirableThreads == [worker])
+        #expect(restored[1]?.reportReceipt == wake.operation)
+        restored.stopped = true
+        #expect(restored.retirableThreads.isEmpty)
+        restored.stopped = false
+        restored.threadGone(worker, at: now)
+        #expect(restored.retirableThreads.isEmpty)
+        #expect(restored[1]?.pullRequest?.url == "a" && restored[1]?.reportReceipt == wake.operation)
+    }
+
+    @Test func supersessionRequiresTheSameVerifiedCommitOnAMergedChange() throws {
+        var lead = try fixture()
+        let commit = String(repeating: "a", count: 40)
+        lead.commitVerified(worker, commit: commit)
+        lead.pullRequestSeen(worker, .init(number: 1, url: "a", merged: false, head: commit, availability: .closed), at: now)
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: UUID()))
+        wake.acknowledgeNews(in: &lead)
+        try lead.settle(1, .stopped, note: "Superseded by W2", at: now)
+        #expect(lead.retirableThreads.isEmpty)
+        let replacement = AgentID()
+        let id = try lead.add(.init(title: "Replacement", brief: "Make", spaceID: space), at: now)
+        _ = lead.claim(id, thread: replacement, branch: "b", at: now)
+        _ = lead.started(id, thread: replacement, model: nil)
+        lead.pullRequestSeen(replacement, .init(number: 2, url: "b", merged: true, head: commit), at: now)
+        #expect(lead.retirableThreads == [worker])
+    }
+
     @Test func durableOperationsNeverAbsorbNewerNewsOrRevisions() throws {
         var lead = try fixture()
         let news = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
@@ -220,6 +302,44 @@ import ShepherdCore
         try reread.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "E")
         #expect(fm.fileExists(atPath: dir.appendingPathComponent("004-\(second).report").path))
         #expect(try reread.page(work: target, number: 4, offset: 0).text == "E")
+    }
+
+    @Test(arguments: ["gap", "unreadable", "changed", "missing", "legacy"])
+    func retirementRequiresEveryExpectedReviewByte(scenario: String) throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Fix", brief: "Build", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "target", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Built", pullRequest: nil, at: now)
+        let reader = AgentID()
+        let id = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(id, thread: reader, branch: "r", at: now)
+        var work = try #require(lead[id])
+        let store = OrchestratorReports(root: root, owner: worker, archive: try #require(work.reviewArchive))
+        let first = try store.append(reviewer: id, thread: reader, target: 1, head: nil, status: .finished,
+                                     body: String(repeating: "a", count: 9200))
+        try store.append(reviewer: 3, thread: AgentID(), target: 1, head: nil, status: .finished, body: "Other")
+        let last = try store.append(reviewer: id, thread: reader, target: 1, head: nil, status: .finished, body: "Last")
+        work.reviewEvidence?[first.number] = first.digest
+        work.reviewEvidence?[last.number] = last.digest
+        work = try JSONDecoder().decode(OrchestratorWork.self, from: JSONEncoder().encode(work))
+        try store.verifyRetainedFindings(work)
+        switch scenario {
+        case "gap": return
+        case "legacy": work.reviewEvidence = nil
+        case "missing": try fm.removeItem(at: store.directory.appendingPathComponent("003-\(id).report"))
+        default:
+            let url = store.directory.appendingPathComponent("001-\(id).report")
+            var bytes = try Data(contentsOf: url)
+            bytes[bytes.count - 1] = scenario == "unreadable" ? 255 : 98
+            try bytes.write(to: url)
+            #expect(try store.page(work: work, number: 1, offset: 0).nextOffset != nil)
+        }
+        #expect(throws: OrchestratorRefusal.self) { try store.verifyRetainedFindings(work) }
     }
 
     @Test func highestRemovedWithUnreadableCounterRefusesAppendButKeepsReads() throws {
