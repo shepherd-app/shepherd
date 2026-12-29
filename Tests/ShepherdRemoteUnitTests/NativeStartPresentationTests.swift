@@ -108,6 +108,14 @@ struct NativeStartPresentationTests {
         #expect(problem.advice(host: "orbit") == advice + " Retry on orbit.")
     }
 
+    @Test func aMissingConversationWithAHeldOpeningOffersOnlyRetry() {
+        let held = HeldOpening(sessionID: SessionID(rawValue: "session"), operationID: UUID())
+        let problem = NativeStartProblem(kind: .resumedAsNew, holdsMessage: true, heldOpening: held)
+        #expect(problem.actions(canRestart: true, canLocateFolder: true) == [.retry])
+        #expect(problem.actions(canRestart: true, canLocateFolder: false) == [.retry])
+        #expect(problem.actions(canRestart: false, canLocateFolder: false).isEmpty)
+    }
+
     @Test func aMissingFolderHasNoRetryOnAPhoneOnlyGuidanceForTheHost() {
         let problem = NativeStartProblem(kind: .folderMissing)
         #expect(problem.actions(canRestart: true, canLocateFolder: true) == [.locateFolder], "the Mac's Retry is Locate Folder…")
@@ -292,12 +300,15 @@ struct NativeStartRestartTests {
         #expect(sent.first?.capability == RemoteProtocol.agentRestartCapability)
     }
 
-    @Test func retryCarriesTheReviewedHeldOpening() async {
+    @Test(arguments: [NativeStartProblem.Kind.exited, .resumedAsNew])
+    func retryCarriesTheReviewedHeldOpening(kind: NativeStartProblem.Kind) async {
         let held = HeldOpening(sessionID: SessionID(rawValue: "session"), operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
                                revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!, operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])
-        let (store, _, task) = await stopped(NativeStartProblem(kind: .exited, holdsMessage: true, heldOpening: held))
+        let (store, _, task) = await stopped(NativeStartProblem(kind: kind, holdsMessage: true, heldOpening: held))
         defer { task.cancel() }
         var sent: [RemoteAgentAction] = []
+        await NativeStartRestart.perform(.startNewConversation, store: store, offered: true, connected: true) { sent.append($0) }
+        #expect(sent.isEmpty)
         await NativeStartRestart.perform(.retry, store: store, offered: true, connected: true) { sent.append($0) }
         #expect(sent == [.restartPi(newConversation: false, retry: held)])
     }
