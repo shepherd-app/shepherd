@@ -168,16 +168,24 @@ extension SessionServer {
         }
         // From its first push: lists never show it idle or at work before its harness is up.
         agent.startPhase = .starting
+        // Mark as provisioning on the server queue before publishing the agent so follow-up sends
+        // cannot be accepted while checkout/spawn can still fail and delete the provisional thread.
+        await enqueueValue { self.provisioningAgents.insert(id) }
         let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
         let stagesOpening = opening != nil && !config.isAutomation && config.coordinatorFor == nil && config.designID == nil
-        if stagesOpening, let opening {
-            // Every client's opening is staged before its agent exists: presence of the agent
-            // then proves the opening is recoverable.
-            try await addWithStagedOpening(agent, tab: tab, opening: opening, authorized: authorized)
-        } else if let authorized {
-            try await addAgent(agent, withTab: tab, authorized: authorized)
-        } else {
-            try await addAgent(agent, withTab: tab)
+        do {
+            if stagesOpening, let opening {
+                // Every client's opening is staged before its agent exists: presence of the agent
+                // then proves the opening is recoverable.
+                try await addWithStagedOpening(agent, tab: tab, opening: opening, authorized: authorized)
+            } else if let authorized {
+                try await addAgent(agent, withTab: tab, authorized: authorized)
+            } else {
+                try await addAgent(agent, withTab: tab)
+            }
+        } catch {
+            await enqueueValue { self.provisioningAgents.remove(id) }
+            throw error
         }
         StartTimeline.mark("thread.added", id.rawValue)
         var started: SessionID?
@@ -257,6 +265,7 @@ extension SessionServer {
             StartTimeline.mark("thread.bound", id.rawValue)
             return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false, fence: spawn.fence)
         } catch {
+            await enqueueValue { self.provisioningAgents.remove(id) }
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.
             if let started { killSession(started) }

@@ -2239,4 +2239,295 @@ struct AgentStartupTests {
         #expect(decoded.unreadOpenings == nil)
         #expect(decoded.paused == true)
     }
+
+    /// W500 F1: normal startup does not feed the fresh staged opening through both
+    /// `recoveryAtLaunch` and live submission — it delivers once with an unpaused empty queue.
+    @Test @MainActor func normalStartupSendsStagedOpeningOnceWithoutRecoveryDuplicate() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let log = host.dir.appendingPathComponent("input.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_LOG": log.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#, "STUB_PI_REPORTED_THINKING": "low"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 once")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let agent = try #require(host.server.state.agents.first { $0.id == receipt.agentID })
+        let pi = PiAgent(host: host, agent: agent, sessionID: receipt.sessionID, log: log)
+        try await eventuallyOnMain("the opening prompt") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 once" }
+        }
+        let settled = try await pi.snapshot("settled") { @Sendable in !$0.running && !$0.piSessionID.isEmpty }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 once" }.count == 1)
+        #expect(settled.queue == nil || settled.queue?.items.isEmpty == true)
+        #expect(settled.queue?.paused != true)
+        #expect(try await pi.thread { @Sendable in $0.recoveryAtLaunch == nil })
+    }
+
+    /// W500 F2: the write-ahead checkpoint for the first opening preserves all accepted staging
+    /// followers; a cold crash between the first dispatch commit and the second opening keeps
+    /// both in paused recovery without losing or auto-replaying either.
+    @Test @MainActor func crashBetweenTwoOpeningsPreservesFollowerWithoutAutoReplay() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let gate = host.dir.appendingPathComponent("boot")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": gate.lastPathComponent,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#, "STUB_PI_REPORTED_THINKING": "low"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        let opening = try #require(receipt.openingID)
+        let second = UUID()
+        guard case .accepted = try await host.server.nativeThread(agentID: id, request: .send(
+            expectedSessionID: "", generation: "", operationID: second,
+            text: "tools:0 second", delivery: .followUp)) else { Issue.record("second send not held"); return }
+        let agent = try #require(host.server.state.agents.first { $0.id == id })
+        let pi = PiAgent(host: host, agent: agent, sessionID: receipt.sessionID, log: host.dir.appendingPathComponent("input.log"))
+        // Hold `first` after its write-ahead checkpoint commits, before `second` can be dispatched.
+        let parked = Locked(false)
+        try await pi.thread { @Sendable in
+            $0.beforePrompt = { _ in parked.withValue { $0 = true } }
+        }
+        try Data().write(to: gate)
+        try await eventually("first opening parked after checkpoint commit") { @Sendable in parked.current }
+        try await eventually("first write-ahead checkpoint on disk") { @Sendable [dir = host.dir] in
+            guard let cp = try? AgentRecoveryStore(directory: dir.appendingPathComponent("agent-recovery")).checkpoint(for: id) else {
+                return false
+            }
+            return cp.pending.map(\.entry.id) == [opening, second] && cp.unreadOpenings == [second]
+        }
+        // Cold restart from that exact checkpoint: neither `first` nor `second` is lost or auto-replayed.
+        let copy = try makeScratchDirectory("f2")
+        for name in ["state.json", "agent-recovery"] {
+            try FileManager.default.copyItem(at: host.dir.appendingPathComponent(name), to: copy.appendingPathComponent(name))
+        }
+        let setup = PiSetup(engine: PiSetup.app.engine, home: copy.appendingPathComponent("pi"), userHome: copy.path)
+        let restarted = try ScratchServer(dir: copy, pi: setup)
+        defer { restarted.stop() }
+        let restartedLog = copy.appendingPathComponent("input.log")
+        var nextLaunch = AgentLaunchSettings()
+        nextLaunch.childEnvironment = ["STUB_PI_LOG": restartedLog.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#, "STUB_PI_REPORTED_THINKING": "low"]
+        let restartedAgent = try #require(restarted.server.state.agents.first { $0.id == id })
+        let spawn = AgentSpawn(agent: restartedAgent, cwd: copy.path, settings: nextLaunch)
+        let info = try #require(try await restarted.server.spawnAgent(spawn))
+        try await restarted.server.updatePaneSession(tabID: restartedAgent.tabID, paneID: try #require(restartedAgent.paneID), sessionID: info.id)
+        let nextPi = PiAgent(host: restarted, agent: restartedAgent, sessionID: info.id, log: restartedLog)
+        let restored = try await nextPi.snapshot("restored paused queue with both openings") { @Sendable in
+            $0.queue?.paused == true && $0.queue?.items.map(\.id) == [opening, second]
+        }
+        #expect(restored.queue?.items.map(\.text) == ["tools:0 first", "tools:0 second"])
+        let userPrompts = nextPi.stdin("prompt").compactMap { $0["message"] as? String }.filter { !$0.hasPrefix("/shepherd-goal ") }
+        #expect(userPrompts.isEmpty, "neither uncertain first nor unsent follower auto-replays")
+    }
+
+    /// W500 F3: live transport revocation drops a held remote send before Retry, and cold restart
+    /// never confers local authority on a held remote send — Retry moves it into #1617 local review.
+    @Test @MainActor func coldRestartNeverConfersAuthorityOnHeldRemoteSends() async throws {
+        // Part 1: live transport revocation before Retry drops the remote send.
+        do {
+            let host = try isolatedHost()
+            defer { host.stop() }
+            let space = Space(name: "scratch", path: host.dir.path)
+            try await host.server.addSpace(space)
+            let gate = host.dir.appendingPathComponent("boot")
+            let log = host.dir.appendingPathComponent("input.log")
+            var launch = AgentLaunchSettings()
+            launch.childEnvironment = ["STUB_PI_STARTUP_GATE": gate.lastPathComponent, "STUB_PI_LOG": log.path,
+                "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#, "STUB_PI_REPORTED_THINKING": "low"]
+            let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                        model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 local")
+            let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+            let id = receipt.agentID
+            let allowed = Locked(true)
+            let remoteOp = UUID()
+            let accepted = await withCheckedContinuation { continuation in
+                host.server.queue.async {
+                    guard let thread = host.server.rpcThread(forAgent: id) else {
+                        continuation.resume(returning: NativeThreadResult.failure(code: "missing", message: "no thread"))
+                        return
+                    }
+                    thread.handle(
+                        .send(expectedSessionID: "", generation: "", operationID: remoteOp,
+                              text: "tools:0 revoked-remote", delivery: .followUp),
+                        holdsSendsWhileStarting: true,
+                        transportAuthorization: { allowed.current },
+                        remoteHeld: true) { continuation.resume(returning: $0) }
+                }
+            }
+            guard case .accepted = accepted else { Issue.record("remote send not held: \(accepted)"); return }
+            host.server.killSession(receipt.sessionID)
+            let held = try #require(try await problem(host, id).heldOpening)
+            // Revoke transport permission before Retry.
+            allowed.withValue { $0 = false }
+            launch.childEnvironment["STUB_PI_STARTUP_GATE"] = nil
+            let retrySettings = launch
+            try await host.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: hosting { retrySettings })
+            try await eventuallyOnMain("started") { host.server.state.agents.first?.startPhase == nil }
+            let agent = try #require(host.server.state.agents.first { $0.id == id })
+            let session = try #require(host.server.state.tabs.first?.layout.leaves.first?.sessionID)
+            let pi = PiAgent(host: host, agent: agent, sessionID: session, log: log)
+            try await eventuallyOnMain("local opening sent") {
+                pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 local" }
+            }
+            _ = try await pi.snapshot("settled") { @Sendable in !$0.running }
+            #expect(!pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 revoked-remote" })
+        }
+
+        // Part 2: cold restart drops live grants, so held remote send fails closed into local review.
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 local")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        let remoteOp = UUID()
+        let accepted = await withCheckedContinuation { continuation in
+            host.server.queue.async {
+                guard let thread = host.server.rpcThread(forAgent: id) else {
+                    continuation.resume(returning: NativeThreadResult.failure(code: "missing", message: "no thread"))
+                    return
+                }
+                thread.handle(
+                    .send(expectedSessionID: "", generation: "", operationID: remoteOp,
+                          text: "tools:0 remote-needs-review", delivery: .followUp),
+                    holdsSendsWhileStarting: true,
+                    transportAuthorization: { true },
+                    remoteHeld: true) { continuation.resume(returning: $0) }
+            }
+        }
+        guard case .accepted = accepted else { Issue.record("remote send not held: \(accepted)"); return }
+        let copy = try makeScratchDirectory("f3")
+        for name in ["state.json", "agent-recovery"] {
+            try FileManager.default.copyItem(at: host.dir.appendingPathComponent(name), to: copy.appendingPathComponent(name))
+        }
+        let setup = PiSetup(engine: PiSetup.app.engine, home: copy.appendingPathComponent("pi"), userHome: copy.path)
+        let restarted = try ScratchServer(dir: copy, pi: setup)
+        defer { restarted.stop() }
+        let held = try #require(try await problem(restarted, id).heldOpening)
+        let log = copy.appendingPathComponent("input.log")
+        launch.childEnvironment["STUB_PI_STARTUP_GATE"] = nil
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-a"}"#
+        launch.childEnvironment["STUB_PI_REPORTED_THINKING"] = "low"
+        launch.childEnvironment["STUB_PI_LOG"] = log.path
+        let retrySettings = launch
+        try await restarted.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: hosting { retrySettings })
+        try await eventuallyOnMain("started") { restarted.server.state.agents.first?.startPhase == nil }
+        let agent = try #require(restarted.server.state.agents.first { $0.id == id })
+        let session = try #require(restarted.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: restarted, agent: agent, sessionID: session, log: log)
+        try await eventuallyOnMain("local opening sent") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 local" }
+        }
+        let paused = try await pi.snapshot("remote send held for local review") { @Sendable in
+            !$0.running && $0.queue?.paused == true && $0.queue?.items.map(\.id) == [remoteOp]
+        }
+        #expect(paused.queue?.notice == RPCThreadState.localReviewNotice)
+        #expect(paused.queue?.items.first?.localReviewToken != nil)
+        #expect(!pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 remote-needs-review" })
+    }
+
+    /// W500 F4: during checkout/staging, reusing an operation ID with a different payload is
+    /// rejected with `operation_conflict`, while an exact replay is accepted idempotently.
+    @Test @MainActor func checkoutRejectsConflictingPayloadUnderSameOperationAllowsExactReplay() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let enteredPrepare = Locked(false)
+        let (waitPrepare, releasePrepare) = AsyncStream<Void>.makeStream()
+        defer { releasePrepare.finish() }
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait"]
+        let id = AgentID()
+        let openingText = "tools:0 original"
+        var config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: openingText)
+        config.reservedAgentID = id
+        let creation = Task { @MainActor in
+            try? await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard, prepare: { _ in
+                enteredPrepare.withValue { $0 = true }
+                for await _ in waitPrepare { break }
+            })
+        }
+        defer { creation.cancel() }
+        try await eventuallyOnMain("prepare entered") { enteredPrepare.current }
+        let staged = try #require(try AgentRecoveryStore(directory: host.dir.appendingPathComponent("agent-recovery")).checkpoint(for: id))
+        let openingID = try #require(staged.unreadOpenings?.first)
+
+        // Different payload under the same operation ID during checkout -> operation_conflict.
+        let conflict = try await host.server.nativeThread(agentID: id, request: .send(
+            expectedSessionID: "", generation: "", operationID: openingID,
+            text: "tools:0 mutated", delivery: .followUp))
+        guard case .failure("operation_conflict", _) = conflict else {
+            Issue.record("expected operation_conflict, got \(conflict)")
+            return
+        }
+        // Exact replay of the same operation ID and payload -> accepted.
+        let replay = try await host.server.nativeThread(agentID: id, request: .send(
+            expectedSessionID: "", generation: "", operationID: openingID,
+            text: openingText, delivery: .followUp))
+        guard case .accepted(let acceptedID) = replay, acceptedID == openingID else {
+            Issue.record("expected accepted replay, got \(replay)")
+            return
+        }
+        releasePrepare.finish()
+    }
+
+    /// W500 F6: while checkout/preparation can still fail and delete the provisional agent,
+    /// new follow-up sends are refused before acceptance so a failed preparation never deletes
+    /// an already-accepted send.
+    @Test @MainActor func failedPreparationRefusesFollowUpBeforeAcceptance() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let enteredPrepare = Locked(false)
+        let (waitPrepare, releasePrepare) = AsyncStream<Void>.makeStream()
+        defer { releasePrepare.finish() }
+        let launch = AgentLaunchSettings()
+        let id = AgentID()
+        var config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 opening")
+        config.reservedAgentID = id
+        let creation = Task { @MainActor () -> Error? in
+            do {
+                _ = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard, prepare: { _ in
+                    enteredPrepare.withValue { $0 = true }
+                    for await _ in waitPrepare { break }
+                    throw AgentStartFailure(message: "checkout failed")
+                })
+                return nil
+            } catch {
+                return error
+            }
+        }
+        try await eventuallyOnMain("prepare entered") { enteredPrepare.current }
+        // A new follow-up send during preparation must be refused (not accepted and then deleted).
+        do {
+            let reply = try await host.server.nativeThread(agentID: id, request: .send(
+                expectedSessionID: "", generation: "", operationID: UUID(),
+                text: "tools:0 follow-up", delivery: .followUp))
+            Issue.record("expected native_starting refusal during prepare, got \(reply)")
+        } catch let error as RemoteHostClientError {
+            guard case .rejected(code: NativeThreadCode.starting, _) = error else {
+                Issue.record("unexpected error during prepare: \(error)")
+                return
+            }
+        }
+        releasePrepare.finish()
+        let failure = await creation.value
+        #expect(failure != nil)
+        #expect(!host.server.state.agents.contains { $0.id == id })
+    }
 }
