@@ -1001,13 +1001,14 @@ struct OrchestratorDeskTests {
         let work = try lead.add(.init(title: "Cut short", brief: "Make", spaceID: pi.agent.spaceID), at: Date())
         _ = lead.claim(work, thread: pi.agent.id, branch: "cut-short", at: Date())
         _ = lead.started(work, thread: pi.agent.id, model: nil)
+        let interruptedLead = lead
         let leadID = s.lead, workerID = pi.agent.id, conversation = ready.piSessionID
         try await s.h.server.commitStateOffQueue { state in
             guard let owner = state.agents.firstIndex(where: { $0.id == leadID }),
                   let worker = state.agents.firstIndex(where: { $0.id == workerID }) else {
                 throw SessionServerError.noSuchAgent(workerID)
             }
-            state.agents[owner].orchestrator = lead
+            state.agents[owner].orchestrator = interruptedLead
             state.agents[worker].piSessionID = conversation
         }
         try await s.updateHost(tookOver: false) {}
