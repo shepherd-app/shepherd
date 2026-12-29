@@ -776,7 +776,8 @@ struct AgentRecoveryTests {
         h.stop(keepFiles: true)
         let restarted = try ScratchServer(dir: crashDirectory)
         defer { restarted.stop() }
-        let restored = try await resume(pi, on: restarted)
+        let startGate = crashDirectory.appendingPathComponent("start")
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_GATE_START": startGate.path])
         let paused = try await restored.snapshot { $0.queue?.paused == true }
         #expect(paused.queue?.items.first?.text == "tools:0 hold-start")
         #expect(restored.stdin("prompt").isEmpty)
@@ -814,7 +815,7 @@ struct AgentRecoveryTests {
 
         _ = try await restored.queue(.setMode(mode: .all), from: paused)
         _ = try await restored.queue(.sendNow(ids: rows.map(\.id)), from: paused)
-        FileManager.default.createFile(atPath: crashDirectory.appendingPathComponent("start").path, contents: nil)
+        FileManager.default.createFile(atPath: startGate.path, contents: nil)
         let first = try #require(try await restored.waitForStdin("prompt")["message"] as? String)
         let parsed = try #require(BrowserElementFence.parse(first))
         #expect(parsed.elements == [element] && parsed.text == "tools:0 hold-start")

@@ -1001,7 +1001,13 @@ struct OrchestratorDeskTests {
                   let tab = s.h.server.state.tabs.first(where: { $0.id == agent.tabID }) else { return false }
             return tab.layout.leaf(withID: pane)?.sessionID != nil
         }
-        try await s.updateHost(tookOver: false) {}
+        try await s.updateHost(tookOver: false) {
+            let id = try #require(s.thread(1)?.id)
+            _ = try await s.h.server.nativeThread(agentID: id, request: .abort)
+            try await eventuallyOnMain("the worker turn to end while no desk is installed") {
+                s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id)?.running == false }
+            }
+        }
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
         let workerID = try #require(s.thread(1)?.id)
