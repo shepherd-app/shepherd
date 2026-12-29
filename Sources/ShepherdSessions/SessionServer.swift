@@ -1434,7 +1434,44 @@ public final class SessionServer: @unchecked Sendable {
         var retrying = false
         /// The owning thread survives pane rebinding and hand-off. nil only in old hand-offs.
         var agentID: AgentID?
+
+        func imageID(_ operation: UUID, _ index: Int) -> String {
+            "held|\(revision.uuidString)|\(operation.uuidString)|\(index)"
+        }
+
+        func image(_ id: String) -> (item: RPCThreadState.QueueItem, image: NativeImage)? {
+            for item in openingPrompts {
+                for index in item.images.indices where imageID(item.entry.id, index) == id {
+                    return (item, item.images[index])
+                }
+            }
+            return nil
+        }
+
+        static func offers(_ image: NativeImage) -> Bool {
+            NativeImage.threadMimeTypes.contains(image.mimeType) && !image.data.isEmpty && image.data.count <= NativeImage.maxBytes
+        }
     }
+
+    /// Server queue, at delivery time. A preview never consumes a sender's grant or
+    /// substitutes for the separate local queue review after a handoff.
+    private func previewableStart(_ identity: HeldOpening, agentID: AgentID, conversation: String,
+                                  authorized: () -> Bool, visible: () -> Bool) -> KeptStart? {
+        guard authorized(), visible(), currentHold(identity, agent: agentID),
+              let agent = store.state.agents.first(where: { $0.id == agentID }),
+              agent.effectivePiSessionID == conversation, agent.movedTo == nil,
+              let kept = keptStarts[identity.sessionID], kept.agentID == nil || kept.agentID == agentID,
+              !kept.retrying, kept.problem != nil else { return nil }
+        return kept
+    }
+
+    private func canPreview(_ item: RPCThreadState.QueueItem, agentID: AgentID) -> Bool {
+        guard item.reviewFingerprint == nil else { return false }
+        let key = WaitingForPiSendKey(agentID: agentID, operationID: item.entry.id)
+        guard let grant = waitingForPiAuthorizations[key] else { return true }
+        return grant.check() && grant.fingerprint == RPCThreadState.heldSendFingerprint(item)
+    }
+
     /// `generation` of the snapshot a kept start answers with.
     static let startProblemGeneration = HeldOpening.cardGeneration
     /// RPC sessions whose thread serves but that no agent's pane is bound to yet
@@ -4055,6 +4092,7 @@ public final class SessionServer: @unchecked Sendable {
         readsGoalReady: Bool = true,
         expectedTurnSequence: Int? = nil,
         readOnlyAssignment: Bool = false,
+        heldPreviewVisible: @escaping () -> Bool = { true },
         transportAuthorization: @escaping () -> Bool = { true },
         remoteHeld: Bool = false,
         localReviewRetry: Bool = false,
@@ -4121,6 +4159,17 @@ public final class SessionServer: @unchecked Sendable {
             unavailable("The agent has no thread.")
             return
         }
+        // Resolve held references before demand-start or ordinary transcript image handling.
+        if case .image(let expected, let id, let offset) = request, id.hasPrefix("held|") {
+            guard let sessionID = leaf.sessionID, let identity = heldIdentity(sessionID),
+                  let current = previewableStart(identity, agentID: agentID, conversation: expected,
+                                                 authorized: authorized, visible: heldPreviewVisible),
+                  let (item, image) = current.image(id), canPreview(item, agentID: agentID), KeptStart.offers(image),
+                  let chunk = ThreadImages.chunk(id, mimeType: image.mimeType, data: image.data, offset: offset) else {
+                return completion(.result(.failure(code: NativeImageCode.unknown, message: "Refresh the thread to view this attachment.")))
+            }
+            return completion(.result(.imageChunk(value: chunk)))
+        }
         // A stale preview must never start an idle agent.
         if case .questionPreview = request, leaf.sessionID.flatMap({ sessions[$0] })?.isAlive != true {
             unavailable("The question is no longer open.")
@@ -4150,6 +4199,7 @@ public final class SessionServer: @unchecked Sendable {
             if !kept.retrying, var problem = kept.problem {
                 // The card reviews what Retry would send: its identity goes back with the Retry.
                 problem.heldOpening = heldIdentity(sessionID)
+                let identity = problem.heldOpening
                 // A message to a thread that resumes on one starts it again, and waits for it as one sent to a
                 // thread not yet started does.
                 if problem.resumesOnSend == true, onNativeThreadDemand != nil, agent.movedTo == nil,
@@ -4163,13 +4213,38 @@ public final class SessionServer: @unchecked Sendable {
                     hopToMain { [weak self] in self?.onNativeThreadDemand?(agentID) }
                     completion(.result(result))
                 } else if case .snapshot = request {
+                    // File previews finish asynchronously. Resolve the hold and both
+                    // parties' authority again before adding any unsent content.
+                    let present: (NativeOutcome) -> Void = { [weak self] outcome in
+                        guard let identity, case .result(.snapshot(var snapshot)) = outcome else { return completion(outcome) }
+                        guard let self, let current = self.previewableStart(identity, agentID: agentID,
+                            conversation: snapshot.piSessionID, authorized: authorized, visible: heldPreviewVisible) else {
+                            return completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
+                        }
+                        for item in current.openingPrompts where self.canPreview(item, agentID: agentID) {
+                            let operation = item.entry.id
+                            guard !snapshot.messages.contains(where: { $0.operationID == operation }) else {
+                                return completion(.failure(code: "stale_session", message: "The conversation already contains this input."))
+                            }
+                            var row = NativeThreadMessage.pendingSend(operationID: operation, text: item.entry.text,
+                                                                      images: 0, timestamp: item.entry.sentAt)
+                            row.blocks += item.images.enumerated().map { index, image in
+                                guard KeptStart.offers(image) else { return NativeThreadBlock(kind: .unsupportedImage, text: "[Image]") }
+                                return NativeThreadBlock(kind: .unsupportedImage, text: "[Image]",
+                                    imageID: current.imageID(operation, index), mimeType: image.mimeType, byteCount: image.data.count)
+                            }
+                            snapshot.provisional.removeAll { $0.operationID == operation || $0.entryID == row.entryID }
+                            snapshot.provisional.append(row)
+                        }
+                        completion(.result(.snapshot(value: snapshot)))
+                    }
                     if previews {
                         // A viewer that reads session files gets the conversation under the problem, so a
                         // fresh store does not draw an empty thread.
                         servePreviewSnapshot(agent: agent, cwd: leaf.cwd, startProblem: problem, findsLevel: previewLevel,
-                                               completion: completion)
+                                               completion: present)
                     } else {
-                        completion(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
+                        present(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
                     }
                 } else {
                     unavailable(problem.kind == .stopped ? "The agent stopped. Retry to start it again." : "The agent stopped before it started.")
@@ -7795,6 +7870,10 @@ public final class SessionServer: @unchecked Sendable {
                              stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
                              readsGoalReady: client.clientCapabilities.contains(RemoteProtocol.nativeGoalReadyCapability),
                              readOnlyAssignment: isReadOnlyAssignmentThread(agentID, for: client),
+                             heldPreviewVisible: { [weak self, weak client] in
+                                 guard let self, let client else { return false }
+                                 return self.remoteState(self.store.state, for: client).agents.contains { $0.id == agentID }
+                             },
                              transportAuthorization: { [weak self, weak client] in
                                  guard let self, let client else { return false }
                                  guard client.authenticated && self.clients[client.fd] === client else { return false }
