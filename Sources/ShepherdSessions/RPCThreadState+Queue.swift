@@ -64,6 +64,9 @@ extension RPCThreadState {
         /// item so identity survives automation deletion, history rotation or recovery load.
         var isAutomationDelivery = false
         var workReportBatch: NativeWorkReportBatch?
+        /// Runtime-only authorities needed if this accepted message waits in the host queue.
+        /// The ids survive checkpoints; their closures do not survive a host handoff.
+        var authorizationIDs: [UUID]? = nil
         /// Editing keeps the queue row ID, not the sender's permission to retain its reply.
         var review: ReviewDispatch?
 
@@ -103,6 +106,7 @@ extension RPCThreadState {
         var fleetResultID: UUID?
         var isAutomationDelivery = false
         var workReportBatch: NativeWorkReportBatch?
+        var authorizationIDs: [UUID] = []
         /// The fence `text` starts with, if any.
         var context: String?
         /// The page elements a direct send carries, for its row if it goes back to the queue.
@@ -119,7 +123,9 @@ extension RPCThreadState {
             // It was a prompt of its own, so it stays one.
             return QueueItem(entry: entry, images: images, goesAlone: true, context: context,
                              designPayloads: designPayloads, fleetResultID: fleetResultID,
-                             isAutomationDelivery: isAutomationDelivery, workReportBatch: workReportBatch, review: review)
+                             isAutomationDelivery: isAutomationDelivery, workReportBatch: workReportBatch,
+                             authorizationIDs: Array(Set(authorizationIDs + items.flatMap { $0.authorizationIDs ?? [] })),
+                             review: review)
         }
     }
 
@@ -231,39 +237,104 @@ extension RPCThreadState {
         queueNotice = nil
     }
 
+    func queueAuthorization(_ queued: [QueueItem]) -> @Sendable () -> Bool {
+        let ids = Array(Set(queued.flatMap { $0.authorizationIDs ?? [] }))
+        return { [weak self] in
+            guard let self else { return false }
+            return ids.allSatisfy { self.queuedAuthorizations[$0]?() == true }
+        }
+    }
+
+    private func discardStaleAuthorizedItems() -> Bool {
+        let stale = Set(items.filter { item in
+            guard let ids = item.authorizationIDs, !ids.isEmpty else { return false }
+            return !queueAuthorization([item])()
+        }.map(\.entry.id))
+        guard !stale.isEmpty else { return false }
+        items.removeAll { stale.contains($0.entry.id) }
+        deleted.removeAll { stale.contains($0.item.entry.id) }
+        pruneQueuedAuthorizations()
+        parentInputWithdrawn()
+        return true
+    }
+
+    func pruneQueuedAuthorizations() {
+        var retainedIDs = items.flatMap { $0.authorizationIDs ?? [] }
+        retainedIDs.append(contentsOf: deleted.flatMap { $0.item.authorizationIDs ?? [] })
+        retainedIDs.append(contentsOf: dispatches.flatMap(\.authorizationIDs))
+        retainedIDs.append(contentsOf: preparingAuthorizations.values.flatMap { $0 })
+        let retained = Set(retainedIDs)
+        queuedAuthorizations = queuedAuthorizations.filter { retained.contains($0.key) }
+    }
+
+    private func finishPreparingAuthorization(_ operationID: UUID) {
+        preparingAuthorizations[operationID] = nil
+        pruneQueuedAuthorizations()
+    }
+
     /// A new message: to pi now when it is idle, else into the queue (or steered in). `alone`
     /// keeps a queued message from being joined with others (`QueueItem.goesAlone`). `context`
     /// is a fenced design view record that goes to pi ahead of the message (`QueueItem.context`).
     /// `fromPerson` is false for another agent's message, which never resumes a queue the person has waiting.
     func send(id: UUID, text: String, delivery: NativeThreadDelivery, images: [NativeImage], alone: Bool = false,
               context: String? = nil, designPayloads: [UUID] = [], elements: [BrowserElement] = [],
-              fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, fromPerson: Bool = true, review: ReviewDispatch? = nil, authorization: @escaping () -> Bool = { true },
+              fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, fromPerson: Bool = true,
+              authorizationID: UUID? = nil, review: ReviewDispatch? = nil,
+              authorization: @escaping @Sendable () -> Bool = { true },
               preparedItem: QueueItem? = nil, completion: @escaping (NativeThreadResult) -> Void) {
-        guard workAdmission(), authorization() else {
+        if preparedItem == nil, let authorizationID {
+            queuedAuthorizations[authorizationID] = authorization
+            preparingAuthorizations[id, default: []].append(authorizationID)
+        }
+        let itemAuthorization: (@Sendable () -> Bool)?
+        if let authorizationID {
+            let authorizationItem = QueueItem(
+                entry: NativeQueuedMessage(id: id, text: text, sentAt: 0), images: [], authorizationIDs: [authorizationID])
+            itemAuthorization = queueAuthorization([authorizationItem])
+        } else {
+            itemAuthorization = nil
+        }
+        let authorized: @Sendable () -> Bool = {
+            authorization() && (itemAuthorization?() ?? true)
+        }
+        guard workAdmission(), authorized() else {
+            finishPreparingAuthorization(id)
             completion(.failure(code: "host_updating", message: "Host update in progress."))
             return
         }
         if review == nil, dispatches.contains(where: { $0.id == id && $0.review != nil })
             || items.contains(where: { $0.entry.id == id && $0.review != nil }) {
+            finishPreparingAuthorization(id)
             completion(.failure(code: "operation_in_use", message: "A message already owns this operation."))
             return
         }
         // From here the copies are pi's (a prompt) or wait in the queue, which withholds them.
         sendingDesignPayloads.subtract(designPayloads)
-        if let failure = goalCommandFailure(text, context: context) { completion(failure); return }
+        if let failure = goalCommandFailure(text, context: context) {
+            finishPreparingAuthorization(id)
+            completion(failure)
+            return
+        }
         let automationSend = preparedItem?.isAutomationDelivery == true || isAutomation(id)
         guard automationPermitted(id, isAutomation: automationSend) else {
+            finishPreparingAuthorization(id)
             completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
             return
         }
         guard !restoringRecovery || recoveryAtLaunch == nil else {
+            finishPreparingAuthorization(id)
             completion(.failure(code: "native_starting", message: "Recovery is waiting for conversation history. Try again once it has loaded."))
             return
         }
         if images.isEmpty, context == nil, text == "/goal" || text.hasPrefix("/goal "),
            commands?.contains(where: { $0.name == "goal" }) == true {
-            if handOffBegan { completion(Self.goalWhileMoving); return }
+            if handOffBegan {
+                finishPreparingAuthorization(id)
+                completion(Self.goalWhileMoving)
+                return
+            }
             guard startup?.permits(id) != false, automationPermitted(id, isAutomation: automationSend) else {
+                finishPreparingAuthorization(id)
                 completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
                 return
             }
@@ -277,6 +348,7 @@ extension RPCThreadState {
             session.request(.prompt(message: text, streamingBehavior: .steer), timeout: Self.promptTimeout) { [weak self] result in
                 commandDone?()
                 let failure = Self.dispatchFailure(result)
+                self?.finishPreparingAuthorization(id)
                 if failure == nil {
                     self?.startup?.accepted(id, disposition: "handled")
                     endStop()
@@ -312,20 +384,26 @@ extension RPCThreadState {
             }
             dispatch(id: id, text: text, context: context, images: images, parts: nil, items: [], designPayloads: designPayloads,
                      elements: elements, fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
-                     workReportBatch: workReportBatch, review: review, authorization: authorization, completion: completion)
+                     workReportBatch: workReportBatch, authorizationIDs: authorizationID.map { [$0] } ?? [],
+                     review: review, authorization: authorized, completion: completion)
             return
         }
         var item = preparedItem ?? QueueItem(
             entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
                                        sentAt: Date().timeIntervalSince1970 * 1000, elements: elements),
             images: images, goesAlone: alone || automationSend, context: context, designPayloads: designPayloads,
-            fleetResultID: fleetResultID, isAutomationDelivery: automationSend, workReportBatch: workReportBatch, review: review)
+            fleetResultID: fleetResultID, isAutomationDelivery: automationSend, workReportBatch: workReportBatch,
+            authorizationIDs: authorizationID.map { [$0] }, review: review)
         item.direct = delivery == .interrupt
         if automationSend {
             item.goesAlone = true
             item.isAutomationDelivery = true
         }
-        guard admitsQueue(items + [item]) else { completion(queueFull); return }
+        guard admitsQueue(items + [item]) else {
+            finishPreparingAuthorization(id)
+            completion(queueFull)
+            return
+        }
         // A pause over an empty queue holds nothing back: after a Stop, what is queued during a Continue or a goal's run
         // goes as usual. Ahead of the checkpoint, so the pause isn't saved.
         if paused, items.isEmpty, !stopRequested {
@@ -339,12 +417,17 @@ extension RPCThreadState {
                 if canSteerNow { NativeQueueRules.steer([id], in: &candidate.items) }
                 else { NativeQueueRules.move(id, toQueuedIndex: waitingHeadIndex, in: &candidate.items) }
             }
-            prepareRecovery(candidate, operation: id, authorization: authorization) { [weak self] saved in
+            prepareRecovery(candidate, operation: id, authorization: authorized) { [weak self] saved in
                 guard let self else { return }
-                guard saved else { completion(Self.recoverySaveFailure); return }
+                guard saved else {
+                    self.finishPreparingAuthorization(id)
+                    completion(Self.recoverySaveFailure)
+                    return
+                }
                 self.send(id: id, text: text, delivery: delivery, images: images, alone: alone, context: context,
                           designPayloads: designPayloads, elements: elements, fleetResultID: fleetResultID, workReportBatch: workReportBatch, fromPerson: fromPerson,
-                          review: item.review, authorization: authorization, preparedItem: item, completion: completion)
+                          authorizationID: authorizationID, review: item.review, authorization: authorized,
+                          preparedItem: item, completion: completion)
             }
             return
         }
@@ -359,6 +442,7 @@ extension RPCThreadState {
         if delivery == .interrupt { interruptGoal() }
         let resumes = fromPerson || items.isEmpty
         items.append(item)
+        finishPreparingAuthorization(id)
         if resumesMoved { resumeForHandOff() }
         if delivery == .interrupt {
             // It is first in the queue for as long as pi takes to stop; the plan says how.
@@ -388,7 +472,7 @@ extension RPCThreadState {
         NativeQueueRules.steer([id], in: &items)
         commit()
         let generation = generation
-        steerDispatch(id, authorization: authorization) { [weak self] failure in
+        steerDispatch(id, authorization: authorized) { [weak self] failure in
             guard self?.generation == generation else { completion(.failure(code: "stale_session", message: "Refresh the thread before acting.")); return }
             // pi refused it: the message was never queued, and the draft stays with the client.
             if failure != nil {
@@ -771,6 +855,7 @@ extension RPCThreadState {
     /// The queue goes when pi is idle, not paused, holds no question, and no editor holds it.
     func drainIfReady() {
         guard workAdmission(), !heldForHandOff else { return }
+        if discardStaleAuthorizedItems() { commit() }
         guard startingQueueChild == nil, !items.contains(where: { unknownQueueChildren.contains($0.entry.id) }) else { return }
         releaseLapsedHolds()
         // A thread waiting on background work runs, and still takes what is queued.
@@ -870,7 +955,9 @@ extension RPCThreadState {
         dispatch(id: batch[0].entry.id, text: NativeQueueRules.joined(batch), context: context, images: batch.flatMap(\.images),
                  parts: parts, items: batch, delivery: delivery, expiresAt: expiresAt,
                  fleetResultID: batch.count == 1 ? batch[0].fleetResultID : nil,
-                 isAutomationDelivery: batchIsAutomation, workReportBatch: reports) { [weak self] result in
+                 isAutomationDelivery: batchIsAutomation, workReportBatch: reports,
+                 authorizationIDs: Array(Set(batch.flatMap { $0.authorizationIDs ?? [] })),
+                 authorization: queueAuthorization(batch)) { [weak self] result in
             defer { completion() }
             guard let self, self.generation == generation else { return }
             guard case .failure(let code, let message) = result, code != "outcome_unknown" else { self.drainSaveRefusals = 0; return }
@@ -915,21 +1002,30 @@ extension RPCThreadState {
     /// treats it as a plain prompt. A fenced design record (`context`) goes ahead of the text.
     func dispatch(id: UUID, text: String, context: String? = nil, images: [NativeImage], parts: [NativeQueuePart]?, items batch: [QueueItem],
                   designPayloads: [UUID] = [], elements: [BrowserElement] = [], delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
-                  fleetResultID: UUID? = nil, isAutomationDelivery: Bool = false, workReportBatch: NativeWorkReportBatch? = nil,
-                  review: ReviewDispatch? = nil, authorization: @escaping () -> Bool = { true }, preparedAt: Double? = nil,
+                  fleetResultID: UUID? = nil, isAutomationDelivery: Bool = false,
+                  workReportBatch: NativeWorkReportBatch? = nil, authorizationIDs: [UUID] = [],
+                  review: ReviewDispatch? = nil, authorization: @escaping @Sendable () -> Bool = { true },
+                  preparedAt: Double? = nil,
                   completion: @escaping (NativeThreadResult) -> Void) {
         let boundaryExpired = NativeThreadResult.failure(code: "boundary_expired", message: "Queue delivery timed out before the next turn. Resume the queue to try again.")
         guard expiresAt.map({ $0.isFinite && $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
+            finishPreparingAuthorization(id)
             completion(boundaryExpired); return
         }
         guard workAdmission(), authorization() else {
+            finishPreparingAuthorization(id)
             completion(.failure(code: "host_updating", message: "Host update in progress."))
             return
         }
         let prompt = Self.prompt(text, context: context)
-        if let failure = goalCommandFailure(prompt) { completion(failure); return }
+        if let failure = goalCommandFailure(prompt) {
+            finishPreparingAuthorization(id)
+            completion(failure)
+            return
+        }
         let automationSend = isAutomationDelivery || batch.contains(where: { isAutomation($0) }) || self.isAutomation(id)
         guard automationPermitted(id, isAutomation: automationSend) else {
+            finishPreparingAuthorization(id)
             completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
             return
         }
@@ -943,26 +1039,31 @@ extension RPCThreadState {
         let sentAt = preparedAt ?? Date().timeIntervalSince1970 * 1000
         let dispatched = Dispatch(id: id, text: prompt, review: batch.count == 1 ? batch[0].review : review, images: images, sentAt: sentAt,
                                   parts: parts, items: batch, expectsMessage: expectsMessage,
-                                  designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery, fleetResultID: fleetResultID,
-                                  isAutomationDelivery: automationSend, workReportBatch: workReportBatch, context: context, elements: elements)
+                                  designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery,
+                                  fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
+                                  workReportBatch: workReportBatch, authorizationIDs: authorizationIDs,
+                                  context: context, elements: elements)
         if expectsMessage, preparedAt == nil {
             var candidate = checkpointForInput(dispatched.queueItem, pending: true)
             candidate.items.removeAll { item in batch.contains { $0.entry.id == item.entry.id } }
             prepareRecovery(candidate, operation: id, expiresAt: expiresAt, authorization: authorization) { [weak self] saved in
                 guard let self else { return }
                 guard saved else {
+                    self.finishPreparingAuthorization(id)
                     completion(expiresAt.map { $0 <= Date().timeIntervalSince1970 * 1000 } == true ? boundaryExpired : Self.recoverySaveFailure)
                     return
                 }
                 self.dispatch(id: id, text: text, context: context, images: images, parts: parts, items: batch,
                               designPayloads: designPayloads, elements: elements, delivery: delivery, expiresAt: expiresAt,
-                              fleetResultID: fleetResultID, isAutomationDelivery: automationSend, workReportBatch: workReportBatch,
+                              fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
+                              workReportBatch: workReportBatch, authorizationIDs: authorizationIDs,
                               review: review, authorization: authorization, preparedAt: sentAt, completion: completion)
             }
             return
         }
         items.removeAll { item in batch.contains { $0.entry.id == item.entry.id } }
         dispatches.append(dispatched)
+        finishPreparingAuthorization(id)
         if expectsMessage {
             var row = NativeThreadMessage.pendingSend(operationID: id, text: text, images: images.count,
                                                       timestamp: Date().timeIntervalSince1970 * 1000)
@@ -1135,11 +1236,13 @@ extension RPCThreadState {
         }
         guard let item = items.first(where: { $0.entry.id == id }) else { done(nil); return }
         if let failure = goalCommandFailure(item.promptText) { done(failure); return }
+        let authorized = { authorization() && self.queueAuthorization([item])() }
         unboundSteers.append(id)
         steersInFlight += 1
         let commandDone = beginCommandWindow(for: item.promptText)
         let generation = generation
-        requestInput(prompt: item.promptText, images: item.images, delivery: .steer, workerReport: item.workReportBatch != nil, canSend: authorization) { [weak self] failure in
+        requestInput(prompt: item.promptText, images: item.images, delivery: .steer, workerReport: item.workReportBatch != nil,
+                     canSend: authorized) { [weak self] failure in
             commandDone?()
             guard let self else {
                 done(.failure(code: "send_cancelled", message: "The session was retired before the send completed.")); return
@@ -1342,7 +1445,8 @@ extension RPCThreadState {
             }
             for entry in restoring {
                 if let dispatch = entry.boundary {
-                    self.requestInput(prompt: entry.text, images: dispatch.images, delivery: .steer, workerReport: dispatch.workReportBatch != nil, canSend: authorized) { [weak self] failure in
+                    self.requestInput(prompt: entry.text, images: dispatch.images, delivery: .steer, workerReport: dispatch.workReportBatch != nil,
+                                      canSend: { authorized() && self.queueAuthorization(dispatch.items)() }) { [weak self] failure in
                         defer { admitted(failure) }
                         guard let self, self.generation == generation, case .failure(let code, let message) = failure, code != "outcome_unknown" else { return }
                         self.dropDispatch(dispatch.id)
@@ -1553,6 +1657,8 @@ extension RPCThreadState {
         paused = true
         queueNotice = nil
         stopRequested = true
+        queuedAuthorizations.removeAll()
+        preparingAuthorizations.removeAll()
         restartRequestID = nil
         recoveryResumePending = false
         recoveryDispatchID = nil
@@ -1853,7 +1959,9 @@ extension RPCThreadState.QueueItem {
         context = try c.decodeIfPresent(String.self, forKey: .context)
         designPayloads = try c.decodeIfPresent([UUID].self, forKey: .designPayloads) ?? []
         direct = try c.decodeIfPresent(Bool.self, forKey: .direct) ?? false
+        fleetResultID = try c.decodeIfPresent(UUID.self, forKey: .fleetResultID)
         isAutomationDelivery = try c.decodeIfPresent(Bool.self, forKey: .isAutomationDelivery) ?? false
         workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
+        authorizationIDs = try c.decodeIfPresent([UUID].self, forKey: .authorizationIDs)
     }
 }

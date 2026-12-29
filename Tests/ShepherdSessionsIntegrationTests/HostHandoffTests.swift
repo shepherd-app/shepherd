@@ -548,6 +548,38 @@ struct HostHandoffTests {
         }
     }
 
+    @Test func queuedOrchestratorContinuationDoesNotGainAuthorityInTheNextBuild() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                let old = try ScratchServer.fresh()
+                let pi = try await PiAgent.launch(on: old)
+                _ = try await pi.ready()
+                let authorizationID = UUID()
+                let messageID = UUID()
+                let text = "queued orchestrator continuation"
+                await old.server.enqueueValue {
+                    guard let thread = old.server.rpcThread(forAgent: pi.agent.id) else { return }
+                    thread.queuedAuthorizations[authorizationID] = { true }
+                    thread.items.append(RPCThreadState.QueueItem(
+                        entry: NativeQueuedMessage(id: messageID, text: text, sentAt: Date().timeIntervalSince1970 * 1000),
+                        images: [], authorizationIDs: [authorizationID]))
+                    thread.commit()
+                }
+                let next = try await HostHandoffTests.handOver(old)
+                defer { next.stop() }
+                let after = PiAgent(host: next, agent: pi.agent, sessionID: pi.sessionID, log: pi.log)
+                _ = try await after.ready()
+                await next.server.enqueueValue { next.server.rpcThread(forAgent: pi.agent.id)?.drainIfReady() }
+                let snapshot = try await after.snapshot()
+                #expect(!snapshot.messages.contains { message in
+                    message.blocks.contains { $0.text.contains(text) }
+                })
+                #expect(snapshot.queue?.items.contains { $0.id == messageID } == false,
+                        "checkpointed authorization IDs have no runtime authority after handoff")
+            }
+        }
+    }
+
     /// A deleted design is held in memory for Undo, so the host waits out that window instead of completing the deletion.
     @Test func aDeletedDesignHoldsTheUpdateBackUntilUndoCloses() async throws {
         let host = try ScratchServer.fresh()
