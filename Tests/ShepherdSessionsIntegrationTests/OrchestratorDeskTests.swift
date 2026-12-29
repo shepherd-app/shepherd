@@ -794,6 +794,95 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.verifiedCommit == h2, "ticks keep the recovered head")
     }
 
+    @Test(arguments: ["receipt", "missing", "paste", "wrong", "changed", "early"])
+    func legacyReportRecoveryLeavesLeadAsleep(proof: String) async throws {
+        let s = try await Setup(isolatedPi: true)
+        defer { s.stop() }
+        let server = s.h.server
+        let owner = try #require(server.state.agents.first { $0.id == s.lead })
+        let thread = AgentID()
+        let pane = LeafPane(cwd: s.repo.path, agentID: thread)
+        let tab = Tab(spaceID: owner.spaceID, order: 1, layout: .leaf(pane))
+        var worker = Agent(id: thread, name: "Read", spaceID: owner.spaceID, tabID: tab.id, paneID: pane.id)
+        worker.startedBy = StartedBy(agentID: owner.id, agentTitle: "lead", at: 1, depth: 1)
+        worker.startedBy?.orchestratorWork = 1
+        worker.completedAt = 1000
+        try await server.addAgent(worker, withTab: tab)
+        var lead = OrchestratorLead()
+        let now = Date(timeIntervalSince1970: 1)
+        try lead.add(.init(title: "Read", brief: "Read", kind: .research, spaceID: owner.spaceID), at: now)
+        _ = lead.claim(1, thread: thread, branch: nil, at: now)
+        _ = lead.started(1, thread: thread, model: nil)
+        lead.turnEnded(thread, text: "Done", pullRequest: nil, at: now)
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        let report = try #require(wake.report)
+        wake.acknowledgeNews(in: &lead)
+        lead.work[0].reportedAt = nil
+        if proof == "missing" { lead.work[0].reportReceipt = nil }
+        if proof == "wrong" { lead.work[0].reportReceipt = UUID() }
+
+        let session = owner.effectivePiSessionID, root = server.pi.sessionsRoot
+        PiSessionFile.seedIfMissing(sessionID: session, cwd: s.repo.path, sessionsRoot: root)
+        let file = try #require(PiSessionFile.file(sessionID: session, cwd: s.repo.path, sessionsRoot: root))
+        let stamp = proof == "early" ? 999 : 1001
+        let message: [String: Any] = ["role": "user", "timestamp": stamp, "content": report.text + (proof == "changed" ? "!" : "")]
+        let row: [String: Any] = ["type": "message", "id": "m1", "parentId": NSNull(), "message": message]
+        var data = try Data(contentsOf: file)
+        data.append(10)
+        data.append(try JSONSerialization.data(withJSONObject: row))
+        data.append(10)
+        try data.write(to: file)
+        if proof != "paste" {
+            try server.originStore.reports(session).record(report.batch, operationID: wake.operation, entryID: "user:\(stamp)")
+        }
+        let saved = lead
+        try await s.desk.change(owner.id) { current, _ in current = saved }
+        await s.desk.tick()
+        #expect(server.queue.sync { server.rpcThread(forAgent: owner.id) == nil })
+        if proof == "receipt" || proof == "missing" {
+            #expect(s.record[1]?.reportedAt == now)
+            #expect(s.record[1]?.reportReceipt == wake.operation)
+            #expect(s.thread(1) == nil)
+        } else {
+            #expect(s.record[1]?.reportedAt == nil)
+            #expect(s.thread(1)?.id == thread)
+            #expect(s.record[1]?.retirementIssue != nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func longResearchSurvivesRetirementOrKeepsWorker(removeArchive: Bool) async throws {
+        let s = try await Setup(isolatedPi: true)
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        let brief = "tools:0\nFindings\n" + String(repeating: "a", count: 9000) + "middle evidence 💡" + String(repeating: "z", count: 7000)
+        try await s.dispatch(.init(title: "Investigate", brief: brief, kind: .research))
+        try await s.finishes(1)
+        try await s.settled(1, .done)
+        let worker = try #require(s.thread(1))
+        #expect(s.record.updates.first?.text.contains("middle evidence") == false)
+        let archive = try #require(s.record[1]?.reviewArchive)
+        try await eventuallyOnMain("complete report available") {
+            let store = OrchestratorReports(root: s.h.server.store.url.deletingLastPathComponent(), owner: s.lead, archive: archive)
+            return s.record[1].flatMap { store.first(work: $0) } == 1
+        }
+        if removeArchive {
+            let store = OrchestratorReports(root: s.h.server.store.url.deletingLastPathComponent(), owner: s.lead, archive: archive)
+            try FileManager.default.removeItem(at: store.directory)
+        }
+        try await s.mailStatus(.done)
+        _ = try await s.news("W1")
+        if removeArchive {
+            try await eventuallyOnMain("missing archive flagged") { s.record[1]?.retirementIssue != nil }
+            #expect(s.thread(1)?.id == worker.id)
+            return
+        }
+        try await eventuallyOnMain("research retired") { s.record[1]?.threadID == nil }
+        try s.restart()
+        let middle = try await s.desk.perform(.status(work: 1, report: 1, offset: 8192), from: s.lead)
+        #expect(middle.contains("middle evidence 💡"))
+    }
+
     @Test func aSettledThreadIsClosedWithItsCheckout() async throws {
         let s = try await Setup()
         defer { s.stop() }

@@ -423,7 +423,7 @@ final class OrchestratorDesk {
         case .status(let work, let report, let offset):
             if let report {
                 guard let work, let item = current[work], let archive = item.reviewArchive,
-                      report > 0, (offset ?? 0) >= 0 else { throw OrchestratorRefusal("Specify work with retained reviews and a positive report number.") }
+                      report > 0, (offset ?? 0) >= 0 else { throw OrchestratorRefusal("Specify work with retained reports and a positive report number.") }
                 let store = OrchestratorReports(root: server.store.url.deletingLastPathComponent(), owner: id, archive: archive)
                 let page: OrchestratorReports.Page = try await withCheckedThrowingContinuation { done in
                     server.reportFiles.async {
@@ -1536,6 +1536,25 @@ final class OrchestratorDesk {
                 }
             }
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
+            if text.count > OrchestratorUpdate.textLimit, let work = lead(id)?.work(of: agent),
+               work.reviews == nil, let archive = work.reviewArchive, work.reportDigests != nil {
+                let store = OrchestratorReports(root: server.store.url.deletingLastPathComponent(), owner: id, archive: archive)
+                let saved = await withCheckedContinuation { done in
+                    server.reportFiles.async {
+                        do {
+                            try store.append(reviewer: work.id, thread: agent, target: work.id, head: nil, status: .finished, body: text)
+                            done.resume(returning: true)
+                        } catch { done.resume(returning: false) }
+                    }
+                }
+                if !saved {
+                    await note(id) { lead, _ in
+                        guard let index = lead.work.firstIndex(where: { $0.threadID == agent && $0.id == work.id }) else { return }
+                        lead.work[index].retirementIssue = OrchestratorReports.missingReport.description
+                    }
+                }
+                guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
+            }
             await markReportSeen(agent, lead: id, completedStamp: completion.completedAt)
         }
         guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
@@ -1996,24 +2015,29 @@ final class OrchestratorDesk {
     /// Only a host-authenticated report after that worker's last turn can fill the gap.
     private func reconcileRetirement(_ id: AgentID, recover: Bool = false) async {
         guard let current = lead(id), !current.stopped else { return }
-        let legacy = current.retirementCandidates.filter { $0.reportReceipt == nil && $0.reportedAt == nil }
-        if recover, !legacy.isEmpty {
-            let messages: [NativeThreadMessage]
-            if case .snapshot(let snapshot)? = try? await server.nativeThread(agentID: id, request: .snapshot()) {
-                messages = snapshot.messages.filter { $0.workReportBatch != nil }
-            } else { messages = [] }
+        let legacy = current.retirementCandidates.filter { $0.reportedAt == nil }
+        if recover, !legacy.isEmpty, let owner = server.state.agents.first(where: { $0.id == id }) {
+            let messages = await server.retirementReports(for: owner)
             for item in legacy {
                 guard let thread = item.threadID,
                       let worker = server.state.agents.first(where: { $0.id == thread }) else { continue }
                 let end = worker.completedAt
                 let receipt = messages.last(where: { row in
-                    guard let end, let time = row.timestamp, time >= end else { return false }
-                    return row.workReports.contains { $0.threadID == thread && $0.work == item.id && $0.status == .finished }
+                    guard let end, let time = row.timestamp, time >= end,
+                          let operation = row.workReportBatch?.id, row.operationID == operation,
+                          item.reportReceipt == nil || item.reportReceipt == operation else { return false }
+                    return row.workReports.contains {
+                        $0.threadID == thread && $0.work == item.id && $0.status == .finished
+                            && (item.reviews != nil || item.reportDigests != nil
+                                || ($0.clippedSummary == nil && $0.body.count < OrchestratorUpdate.textLimit))
+                    }
                 })?.workReportBatch?.id
                 let issue = "Thread kept: Could not verify the lead received the final report."
                 guard receipt != nil || item.retirementIssue != issue else { continue }
-                await note(id) { lead, _ in
-                    guard !lead.stopped, let index = lead.work.firstIndex(of: item) else { return }
+                _ = try? await changeState(id) { lead, state, _ in
+                    guard !lead.stopped, let index = lead.work.firstIndex(of: item),
+                          state.agents.first(where: { $0.id == id })?.effectivePiSessionID == owner.effectivePiSessionID,
+                          state.agents.first(where: { $0.id == thread })?.completedAt == end else { return }
                     if let receipt, let end {
                         lead.work[index].reportReceipt = receipt
                         lead.work[index].reportedAt = Date(timeIntervalSince1970: end / 1000)
@@ -2036,12 +2060,13 @@ final class OrchestratorDesk {
         var retirement = AutomaticRetirement(owner: id, work: work, agent: item)
         let issue: String?
         do {
-            if work.reviews != nil, let archive = work.reviewArchive {
+            if work.reviews != nil || work.reportDigests != nil {
+                guard let archive = work.reviewArchive else { throw OrchestratorReports.missingReport }
                 let store = OrchestratorReports(root: server.store.url.deletingLastPathComponent(), owner: id, archive: archive)
                 try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
                     server.reportFiles.async {
                         do { try store.verifyRetainedFindings(work); done.resume() }
-                        catch { done.resume(throwing: OrchestratorReports.unavailable) }
+                        catch { done.resume(throwing: work.reviews == nil ? OrchestratorReports.missingReport : OrchestratorReports.unavailable) }
                     }
                 }
             }

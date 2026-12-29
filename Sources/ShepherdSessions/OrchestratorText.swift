@@ -76,7 +76,8 @@ enum OrchestratorText {
         if let url = item.pullRequest?.url { lines.append("Pull request: \(url)") }
         if let thread = item.threadID { lines.append("Thread: \(thread.rawValue)") }
         if item.reviewArchive != nil {
-            lines.append("Review reports: orchestrator_status(work: \(item.id), report: \(firstReport ?? 1)) to read from the beginning.")
+            let label = item.reportDigests == nil ? "Review reports" : "Reports"
+            lines.append("\(label): orchestrator_status(work: \(item.id), report: \(firstReport ?? 1)) to read from the beginning.")
         }
         if item.reviewStorageFailed == true { lines.append(OrchestratorReports.unavailable.description) }
         if item.reviewRounds > 0 { lines.append("Reviews: \(item.reviewRounds) of \(OrchestratorLead.reviewLimit)") }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// An Orchestrator: an ordinary thread that dispatches work to other ordinary threads and lands what they make. This is what
@@ -786,7 +787,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     }
 
     public var retirableThreads: [AgentID] {
-        retirementCandidates.compactMap { $0.reportReceipt == nil ? nil : $0.threadID }
+        retirementCandidates.compactMap { $0.reportReceipt == nil || $0.reportedAt == nil ? nil : $0.threadID }
     }
 
     private func index(_ id: Int) -> Int? { work.firstIndex { $0.id == id } }
@@ -798,6 +799,18 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
         updates.removeAll { $0.work == id }
         let body = text.suffix(OrchestratorUpdate.textLimit)
+        // Reserve the archive and its proof in the same save as the clipped news.
+        // Even a crash before the host writes the body must keep the worker safe.
+        if kind == .finished, body.startIndex != text.startIndex, let i = index(id),
+           work[i].reviews == nil, let thread = work[i].threadID {
+            work[i].reviewArchive = work[i].reviewArchive ?? UUID(uuidString: thread.rawValue)
+            let digest = Data(SHA256.hash(data: Data(text.utf8)))
+            if let prior = work[i].reportDigests {
+                if !prior.isEmpty, !prior.contains(digest) { work[i].reportDigests?.append(digest) }
+            } else {
+                work[i].reportDigests = [digest]
+            }
+        }
         updates.append(OrchestratorUpdate(work: id, kind: kind, text: String(body), at: now,
                                           clippedSummary: body.startIndex == text.startIndex ? nil : OrchestratorWork.firstLine(text)))
     }
@@ -953,6 +966,9 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     /// Host receipt identifying the finished report in the lead transcript.
     public var reportReceipt: UUID?
     public var reportedAt: Date?
+    /// Exact bodies required in the lead's paged archive before retiring this worker.
+    /// Nil means no clipped replies. Empty means a legacy tail lacks a full-body proof.
+    public var reportDigests: [Data]?
     public var retirementIssue: String?
     public internal(set) var settledReview: OrchestratorReviewMark?
     var awaitingMergedTurn: Bool?
@@ -1072,7 +1088,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, baseBranch, verifiedCommit
         case reviews, reviewRounds
-        case reportReceipt, reportedAt, retirementIssue, settledReview, awaitingMergedTurn
+        case reportReceipt, reportedAt, reportDigests, retirementIssue, settledReview, awaitingMergedTurn
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, checksBeforeGap, reviewArchive, reviewStorageFailed
         case reviewSending, reviewOperations, reviewWrite, obsoleteReviewThrough
         case continuation
@@ -1109,6 +1125,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         obsoleteReviewThrough = try c.decodeIfPresent(Int.self, forKey: .obsoleteReviewThrough)
         reviewArchive = try c.decodeIfPresent(UUID.self, forKey: .reviewArchive)
         reportReceipt = try c.decodeIfPresent(UUID.self, forKey: .reportReceipt)
+        reportDigests = try c.decodeIfPresent([Data].self, forKey: .reportDigests)
         reportedAt = try c.decodeIfPresent(Date.self, forKey: .reportedAt)
         retirementIssue = try c.decodeIfPresent(String.self, forKey: .retirementIssue)
         settledReview = try c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .settledReview)

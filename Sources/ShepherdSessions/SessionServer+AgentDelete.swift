@@ -32,7 +32,8 @@ struct AutomaticRetirement: Sendable {
         } else if current.worktreeBranch != nil || current.worktreePath != nil { return false }
         if let owner, let work {
             guard let lead = state.agents.first(where: { $0.id == owner })?.orchestrator else { return false }
-            guard let reported = work.reportedAt, (current.completedAt ?? 0) <= reported.timeIntervalSince1970 * 1000 else { return false }
+            guard work.reportReceipt != nil, let reported = work.reportedAt,
+                  current.completedAt.map({ Date(timeIntervalSince1970: $0 / 1000) <= reported }) ?? true else { return false }
             return lead.work(of: current.id) == work && lead.retirableThreads.contains(current.id)
                 && current.startedBy?.agentID == owner && current.startedBy?.orchestratorWork == work.id
                 && current.orchestrator == nil && current.lastFailure == nil && current.startPhase == nil
