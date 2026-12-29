@@ -411,10 +411,10 @@ public struct RPCResponse: Decodable, Hashable, Sendable {
     }
 
     /// `get_available_thinking_levels`' levels, in pi's order; nil when it failed (a pi without
-    /// the command) or named none.
+    /// the command). An empty successful list explicitly says the model has no level control.
     public var thinkingLevels: [String]? {
-        guard success, let levels = data?["levels"]?.arrayValue?.compactMap(\.stringValue), !levels.isEmpty else { return nil }
-        return levels
+        guard success, let levels = data?["levels"]?.arrayValue else { return nil }
+        return levels.compactMap(\.stringValue)
     }
 
     enum CodingKeys: String, CodingKey { case id, command, success, data, error }
@@ -985,6 +985,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     case sessionStatsChanged
     case skillsWatchError(String)
     case turnStart
+    /// Muse completed a pass and will run queued input without ending the run.
+    case queuedTurnCompleted
     case turnEnd(message: RPCMessage?, toolResults: [RPCMessage])
     case messageStart(message: RPCMessage)
     /// pi's `usage` rides every delta; nothing reads it, and decoding it cost most of a delta's
@@ -1079,6 +1081,7 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
             self = .skillsWatchError(try c.decodeIfPresent(String.self, forKey: .error) ?? "Skill observation failed")
         case "turn_start":
             self = .turnStart
+        case "queued_turn_completed": self = .queuedTurnCompleted
         case "turn_end":
             self = .turnEnd(
                 message: try c.decodeIfPresent(RPCMessage.self, forKey: .message),

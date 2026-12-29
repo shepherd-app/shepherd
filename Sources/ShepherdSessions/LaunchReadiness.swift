@@ -327,12 +327,14 @@ struct LaunchSource: Sendable {
                 if plain.contains(id) {
                     levels = [.off]
                 } else if let names = listing.thinkingLevels?[id] {
-                    levels = names.compactMap(ThinkingLevel.init(rawValue:))
+                    let recognized = names.compactMap(ThinkingLevel.init(rawValue:))
+                    // Empty and wholly unrecognized lists are unknown; only the explicit plain-model list means Off.
+                    levels = recognized.isEmpty ? nil : recognized
                 } else {
                     // In particular, agy only reports the current model's levels.
                     levels = nil
                 }
-                return .init(engine: engine, model: id, levels: levels)
+                return .init(engine: engine, model: id, levels: levels, name: listing.name(of: id))
             }
             return rows.isEmpty ? .failure(.noModels) : .success(rows)
         } catch let problem as Problem {
@@ -592,10 +594,24 @@ extension SessionServer {
             }
             let choice = resolution.choice
             config.model = legacy && choice.engine == .pi ? bare : choice.model
-            config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
+            let preference = choice.engine.launchThinking(config.requestedThinking,
+                                                          inherited: config.thinking ?? config.inheritedThinking)
+            if let resolved = resolution.thinking {
+                config.thinking = resolved
+            } else {
+                switch choice.levels {
+                case .some(let levels) where levels.isEmpty:
+                    config.thinking = nil
+                case .some(let levels):
+                    config.thinking = preference.map { $0.clamped(to: levels) } ?? (levels == [.off] ? .off : nil)
+                case nil:
+                    config.thinking = preference
+                }
+            }
             guard let key = snapshot.keys[choice.engine] else { throw LaunchInventory.Problem.checking }
             return Admission(config: config, engine: choice.engine, key: key, resume: seedProof, kestrelResume: native)
         } catch let problem as LaunchInventory.Problem {
+            if config.isAutomation { throw AgentStartFailure.admission(problem, config: config) }
             guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription) }
             let name = harnessName(engine)
             switch problem {
@@ -619,8 +635,16 @@ extension SessionServer {
         let request = try LaunchInventory.request(model, engine: engine)
         let provider = String(request.model.prefix { $0 != "/" })
         let snapshot = try await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider)
-        let result = try snapshot.inventory.resolve(request.model, engine: request.engine, thinking: thinking,
+        let result: LaunchInventory.Resolution
+        do {
+            result = try snapshot.inventory.resolve(request.model, engine: request.engine, thinking: thinking,
                                                     preference: preference, parent: parent)
+        } catch .unavailable {
+            guard let engine = request.engine ?? preference, config?.isAutomation != true else {
+                throw LaunchInventory.Problem.unavailable
+            }
+            throw snapshot.inventory.modelRefusal(request.model, engine: engine, name: harnessName(engine))
+        }
         guard let key = snapshot.keys[result.choice.engine], key.current(on: harnessOffer) else {
             throw LaunchInventory.Problem.checking
         }
@@ -636,6 +660,25 @@ extension SessionServer {
         let provider = String(request.model.prefix { $0 != "/" })
         let inventory = try await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider).inventory
         return try inventory.resolve(request.model, engine: request.engine, thinking: thinking, preference: preference, parent: parent)
+    }
+}
+
+extension LaunchInventory {
+    /// Only after a successful listing. Keep untrusted IDs out of prose unless they are short, plain identifiers.
+    func modelRefusal(_ model: String, engine: AgentEngine, name: String) -> AgentStartFailure {
+        func printable(_ id: String) -> Bool {
+            id.utf8.count <= 160 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-/:".contains($0)) }
+        }
+        let requested = printable(model) ? model : nil
+        let provider = String(model.prefix { $0 != "/" }) + "/"
+        let offered = choices.filter { $0.engine == engine && printable($0.qualified) }
+        let relevant = offered.filter { $0.model.hasPrefix(provider) }
+        let examples = (relevant.isEmpty ? offered : relevant).sorted {
+            model.commonPrefix(with: $0.model).count > model.commonPrefix(with: $1.model).count
+        }.prefix(3).map(\.qualified)
+        var message = "\(name) doesn’t offer \(requested ?? "the requested model")."
+        if !examples.isEmpty { message += " Available IDs include \(examples.joined(separator: ", "))." }
+        return AgentStartFailure(message: message, cause: NativeStartCause(reason: .modelGone, harness: engine.rawValue, model: requested))
     }
 }
 

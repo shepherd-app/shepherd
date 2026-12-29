@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ShepherdCore
 import ShepherdProtocol
 
 @Suite("Native thread wire")
@@ -595,6 +596,11 @@ struct NativeThreadWireTests {
         NativeStartProblem(kind: .resumedAsNew), NativeStartProblem(kind: .exited, exitCode: 127, lines: []),
         NativeStartProblem(kind: .stopped, signal: 9, lines: ["FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"]),
         NativeStartProblem(kind: .exited, signal: 15),
+        NativeStartProblem(kind: .exited, exitCode: 1, lines: ["boom"], holdsMessage: true, heldOpening: HeldOpening(
+            sessionID: SessionID(rawValue: "session"),
+            operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
+            revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!,
+            operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])),
     ]
 
     @Test(arguments: startProblems)
@@ -627,6 +633,23 @@ struct NativeThreadWireTests {
         let encoded = try Wire.object(NativeStartProblem(kind: .stopped, exitCode: 3))
         #expect(encoded["signal"] == nil && encoded["exitCode"] as? Int == 3)
         #expect(try Wire.object(NativeStartProblem(kind: .stopped, signal: 6))["signal"] as? Int == 6)
+    }
+
+    /// An older host names no held opening, and a malformed one never fails the
+    /// snapshot; a host that holds nothing sends no key.
+    @Test func aHeldOpeningDecodesLeniently() throws {
+        let bare = try Self.snapshot(adding: ["startProblem": ["kind": "exited", "exitCode": 1, "holdsMessage": true]])
+        #expect(bare.startProblem?.heldOpening == nil)
+        let bad = try Self.snapshot(adding: ["startProblem": ["kind": "exited", "heldOpening": ["sessionID": 7]]]).startProblem
+        #expect(bad == NativeStartProblem(kind: .exited))
+        let held = HeldOpening(sessionID: SessionID(rawValue: "session"),
+                               operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
+                               revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!,
+                               operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])
+        let encoded = try Wire.object(NativeStartProblem(kind: .exited, exitCode: 1, holdsMessage: true, heldOpening: held))
+        #expect((encoded["heldOpening"] as? [String: Any])?["sessionID"] as? String == "session")
+        #expect(try Wire.object(NativeStartProblem(kind: .exited))["heldOpening"] == nil)
+        #expect(try Wire.roundTrip(held) == held)
     }
 
     @Test func startProblemSpellingsAreStable() {

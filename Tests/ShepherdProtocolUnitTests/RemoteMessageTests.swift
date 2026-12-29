@@ -7,6 +7,10 @@ enum RemoteSamples {
     static let op = UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!
     static let agent = AgentID(rawValue: "agent")
     static let session = SessionID(rawValue: "session")
+    static let held = HeldOpening(sessionID: SessionID(rawValue: "session"),
+                                  operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
+                                  revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!,
+                                  operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])
     static let space = SpaceID(rawValue: "space")
     static let pane = PaneID(rawValue: "pane")
     static let tab = TabID(rawValue: "tab")
@@ -298,6 +302,8 @@ enum RemoteSamples {
                                              enabled: false)
     static let automationRequests: [RemoteAutomationRequest] = [
         .setEnabled(enabled: true), .setEnabled(enabled: false), .run, .stop, .runs,
+        .reviewed(.init(action: .run, automation: Automation(id: automation, name: "Watch", prompt: "Check", cwd: "/r"),
+                        runs: [op], uncertainRuns: [op], cycles: [])),
         .create(draft: draft), .update(draft: draft), .delete,
         .create(draft: RemoteAutomationDraft(name: "loop", prompt: "p", cwd: "/r", enabled: true, settings: AutomationSettings(
             trigger: .github([GitHubTrigger(repo: "acme/app", events: [.issueLabeled, .pullRequestMerged], labels: ["shepherd"])]),
@@ -959,7 +965,9 @@ struct RemoteRequestTests {
         .rename(name: "x"), .move(spaceID: SpaceID(rawValue: "destination")), .deleteKeepingWorktree, .reorder(target: AgentID(rawValue: "b")),
         .renameTerminal(paneID: PaneID(rawValue: "p"), title: "logs"), .renameTerminal(paneID: PaneID(rawValue: "p"), title: nil),
         .killTerminalProcess(paneID: PaneID(rawValue: "p")), .startTerminal(paneID: PaneID(rawValue: "p")),
-        .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true), .restartPi(newConversation: false, model: "anthropic/claude-x"), .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
+        .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true), .restartPi(newConversation: false, model: "anthropic/claude-x"),
+        .restartPi(newConversation: false, model: "anthropic/claude-x", retry: S.held),
+        .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
         .moveToMac(FleetMoveRequest(moveID: S.op, agentID: AgentID(rawValue: "a"), host: "Mac mini", when: .whenDone)),
         .startSideChat(question: "why retry there?"),
         .setGroup(ThreadGroup(id: "launch", name: "Checkout launch")), .setGroup(nil),
@@ -1001,6 +1009,17 @@ struct RemoteRequestTests {
         let json = #"{"name":"pdf","summary":"PDFs.","isOn":true,"invocation":"automatic","updatedAt":1,"files":[]}"#
         let skill = try JSONDecoder().decode(InstalledSkill.self, from: Data(json.utf8))
         #expect(skill.copiedFrom == nil && skill.source == nil)
+    }
+
+    /// An older client's Retry names no held opening: it decodes as a bare one, and a
+    /// Retry that carries none sends the same bytes an older host reads.
+    @Test func restartPiWithoutRetryDecodesAsBare() throws {
+        let older = try JSONDecoder().decode(RemoteAgentAction.self, from: Data(#"{"restartPi":{"newConversation":false,"model":"anthropic/claude-x"}}"#.utf8))
+        #expect(older == .restartPi(newConversation: false, model: "anthropic/claude-x"))
+        let encoded = try Wire.object(RemoteAgentAction.restartPi(newConversation: false, model: "anthropic/claude-x"))
+        #expect((encoded["restartPi"] as? [String: Any])?["retry"] == nil)
+        #expect(try Wire.roundTrip(RemoteAgentAction.restartPi(newConversation: false, model: "anthropic/claude-x", retry: S.held))
+            == .restartPi(newConversation: false, model: "anthropic/claude-x", retry: S.held))
     }
 
     /// An older client's `changes*` reads name no folder: the agent's own.
@@ -1350,6 +1369,7 @@ struct RemoteReplyTests {
     static let additionalWireSamples: [RemoteReply] = {
         var samples = S.agentResults.map { RemoteReply.agentResult(id: 1, result: $0) }
         samples += S.automationResults.map { .automationResult(id: 1, result: $0) }
+        samples += ProjectAutomationWireTests.startupReplies
         samples += S.hooksResults.map { .hooks(id: 1, result: $0) }
         samples += S.skillsResults.map { .skills(id: 1, result: $0) }
         samples += S.inventoryResults.map { .hostInventory(id: 1, result: $0) }
@@ -1714,6 +1734,24 @@ struct RemoteReplyTests {
         #expect(listing.offeredThinkingLevels(model).map(\.rawValue) == expected)
     }
 
+    /// Launch keeps a present-but-empty entry unknown (nil), an explicitly plain model Off,
+    /// and a missing entry on the legacy preference; a configured entry clamps it.
+    @Test func launchThinkingKeepsUnknownEffortUnknownUnlessExplicitlyPlain() {
+        let listing = ModelListing(models: ["qa/plain", "qa/deep", "qa/empty", "qa/strange", "qa/max"], defaultModel: "qa/deep",
+                                   withoutThinking: ["qa/plain"],
+                                   thinkingLevels: ["qa/empty": [], "qa/strange": ["ultra"],
+                                                    "qa/max": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]])
+        #expect(listing.launchThinking(.medium, model: "qa/empty") == nil)
+        #expect(listing.launchThinking(.medium, model: "qa/strange") == nil)
+        #expect(listing.launchThinking(.medium, model: "qa/plain") == .off)
+        #expect(listing.launchThinking(.medium, model: "qa/deep") == .medium)
+        #expect(listing.launchThinking(.medium, model: "typed/other") == .medium)
+        #expect(listing.launchThinking(.medium, model: nil) == .medium)
+        #expect(listing.launchThinking(.low, model: "  ") == .low)
+        #expect(listing.launchThinking(.minimal, model: "qa/max") == .minimal)
+        #expect(listing.launchThinking(.max, model: "qa/deep") == .max)
+    }
+
     /// A host that does not know a level a newer client sends creates the agent at its default.
     @Test func aCreateAgentWithAnUnknownLevelDecodesWithoutOne() throws {
         let request = try Wire.decode(RemoteRequest.self, #"{"type":"createAgent","id":7,"spaceID":"space","thinking":"ultra"}"#)
@@ -1814,7 +1852,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.worktreeStorageCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
             RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability, RemoteProtocol.agentAutoRenameCapability,
-            RemoteProtocol.automationTriggersCapability, RemoteProtocol.forgeCapability, RemoteProtocol.forgeBrowseCapability,
+            RemoteProtocol.automationTriggersCapability, RemoteProtocol.automationDeliveryCapability, RemoteProtocol.forgeCapability, RemoteProtocol.forgeBrowseCapability,
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
@@ -1896,6 +1934,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.harnessesCapability == "harnesses.v1")
         #expect(RemoteProtocol.threadGroupsCapability == "threadGroups.v1")
         #expect(RemoteProtocol.agentAutoRenameCapability == "agent.autoRename.v1")
+        #expect(RemoteProtocol.automationDeliveryCapability == "automation.delivery.v1")
         #expect(RemoteProtocol.loopsCapability == "loops.v1")
         #expect(RemoteProtocol.loopsExperimentCapability == "experiments.loops.v1")
         #expect(HostSettingChange.loopsEnabled(true).capability == RemoteProtocol.loopsExperimentCapability)

@@ -5,7 +5,9 @@ import ShepherdCore
 /// The host binds the caller to its connection, so a request never names an Orchestrator.
 public enum OrchestratorCall: Codable, Hashable, Sendable {
     /// Everything in brief, or one piece of work with its thread's last message.
-    case status(work: Int?)
+    case status(work: Int?, report: Int? = nil, offset: Int? = nil)
+    /// One page of local worker launch choices, optionally restricted to one harness.
+    case models(harness: String? = nil, offset: Int? = nil)
     /// All of it or none.
     case dispatch(work: [Dispatch], callID: String? = nil)
     case send(work: Int, text: String)
@@ -36,6 +38,8 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
         public var after: [String]?
         public var host: String?
         public var reviews: Int?
+        /// An existing branch or ref to start from instead of the project's base. Never with `after`.
+        public var baseBranch: String?
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -45,11 +49,11 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
                           thinking: c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking),
                           speed: c.contains(.speed) ? c.decode(ServiceTier.self, forKey: .speed) : nil,
                           after: c.decodeIfPresent([String].self, forKey: .after), reviews: c.decodeIfPresent(Int.self, forKey: .reviews),
-                          host: c.decodeIfPresent(String.self, forKey: .host))
+                          host: c.decodeIfPresent(String.self, forKey: .host), baseBranch: c.decodeIfPresent(String.self, forKey: .baseBranch))
         }
 
         public init(title: String, brief: String, kind: OrchestratorWork.Kind? = nil, project: String? = nil, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [String]? = nil, reviews: Int? = nil, host: String? = nil) {
+                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [String]? = nil, reviews: Int? = nil, host: String? = nil, baseBranch: String? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
@@ -60,6 +64,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
             self.after = after
             self.host = host
             self.reviews = reviews
+            self.baseBranch = baseBranch
         }
     }
 }

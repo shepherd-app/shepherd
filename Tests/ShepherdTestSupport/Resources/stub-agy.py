@@ -45,16 +45,16 @@ def send(message):
 
 def options(model, level):
     orders = scenario()
-    choices = [{"value": name, "name": orders.get("name:" + name, name.title())} for name in ("gemini-pro", "gemini-flash")]
+    choices = [{"value": name, "name": orders.get("name:" + name, name.title())} for name in (orders.get("primaryModel", "gemini-pro"), "gemini-flash")]
     listed = [{"id": "model", "type": "select", "currentValue": model, "options": choices}]
-    if model == "gemini-pro":
+    if model == orders.get("primaryModel", "gemini-pro"):
         levels = [{"value": name, "name": name.title()} for name in ("low", "high")]
         listed.append({"id": "thought_level", "type": "select", "currentValue": level, "options": levels})
     return listed
 
 
 def acp(orders):
-    state = {"model": "gemini-pro", "level": "low"}
+    state = {"model": orders.get("primaryModel", "gemini-pro"), "level": "low"}
     sessions = os.path.join(HERE, "sessions")
     os.makedirs(sessions, exist_ok=True)
     waiting = None

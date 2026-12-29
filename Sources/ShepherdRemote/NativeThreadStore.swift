@@ -428,6 +428,8 @@ public final class NativeThreadStore {
     public let compactions = NativeCompactionExpansion()
     /// Which errors in the thread show their Details, and which folded ones were opened.
     public let errors = NativeTurnErrorExpansion()
+    /// Which reports from dispatched threads are open.
+    public let workReports = NativeWorkReportExpansion()
     public private(set) var supportedActions: Set<String> = [] { didSet { bothVersions() } }
     /// What the thread says about what its snapshot shortened or could not read; nil when nothing
     /// (`NativeClipNotice`).
@@ -1409,7 +1411,7 @@ public final class NativeThreadStore {
         let tier = speed.flatMap(ServiceTier.init(rawValue:)) ?? .standard
         if shownModel != model { model = shownModel }
         if shownThinking != thinking { thinking = shownThinking }
-        let levels = NativeThinkingLevel.levels(value?.thinkingLevels)
+        let levels = value?.thinkingLevels == [] ? [] : NativeThinkingLevel.levels(value?.thinkingLevels)
         if levels != thinkingLevels { thinkingLevels = levels }
         if tier != serviceTier { serviceTier = tier }
         let tiers = (value?.serviceTiers ?? []).compactMap(ServiceTier.init(rawValue:))
@@ -2888,6 +2890,16 @@ public final class NativeThreadStore {
             && snapshot?.continuationCheckpoint != nil && rows.last == row
     }
 
+    /// The failed reply's prompt can come back to the composer: nothing can continue from (the host refused only because the
+    /// context changed), and the person's own words for it would fill an empty draft. Never true where `canRetry` is: where a
+    /// checkpoint exists, Continue keeps its meaning. Offering this never sends: `retry` only fills the draft.
+    public func canRestorePrompt(_ row: NativeThreadRow, running: Bool, wakeups: Set<UUID> = []) -> Bool {
+        row.offersRetry && !running && supports("checkpointRecovery") && rows.last == row && !hasDraft
+            && snapshot?.continuationCheckpoint == nil
+            && snapshot?.checkpointRecovery?.refusal == "recovery_context_changed"
+            && restorablePrompt(of: row, wakeups: wakeups) != nil
+    }
+
     /// Reports a notification action's refusal in the same visible thread notice.
     public func reportActionNotice(_ message: String) { notice = message }
 
@@ -2907,12 +2919,18 @@ public final class NativeThreadStore {
     }
 
     /// Continue from the exact displayed checkpoint. Never fall back to sending a message. When the model, thinking or tools changed
-    /// since the failure, nothing can continue: the person's words come back to the composer to send again (never a Project's own
-    /// wake-up, named by `wakeups`).
-    public func retry(_ row: NativeThreadRow, wakeups: Set<UUID> = []) async {
+    /// since the failure, nothing can continue: the person's words and images come back to an empty composer to send again (never a
+    /// Project's own wake-up, named by `wakeups`, or what dispatched threads reported). `composer` is where the images go.
+    /// `restoreOnly` is the error card's Back to composer: it restores the draft and can never launch a Continue, even when a
+    /// checkpoint appears after the button did.
+    public func retry(_ row: NativeThreadRow, wakeups: Set<UUID> = [], composer: PromptComposer? = nil, restoreOnly: Bool = false) async {
         guard row.offersRetry, let entryID = row.retryEntryID else { return }
         guard rows.last == row else {
             notice = "That reply changed. Use Continue on the current interrupted reply."; return
+        }
+        if restoreOnly {
+            await restorePrompt(of: row, wakeups: wakeups, composer: composer)
+            return
         }
         guard supports("checkpointRecovery") else {
             notice = "This thread doesn’t support message-free checkpoint recovery."
@@ -2920,7 +2938,9 @@ public final class NativeThreadStore {
         }
         guard let displayed = snapshot, let checkpoint = displayed.continuationCheckpoint else {
             notice = snapshot?.checkpointRecovery?.refusalMessage ?? "No safe settled failure checkpoint is available."
-            if snapshot?.checkpointRecovery?.refusal == "recovery_context_changed" { restorePrompt(of: row, wakeups: wakeups) }
+            if snapshot?.checkpointRecovery?.refusal == "recovery_context_changed" {
+                await restorePrompt(of: row, wakeups: wakeups, composer: composer)
+            }
             return
         }
         guard await readyToAct(), let current = snapshot, current.piSessionID == displayed.piSessionID,
@@ -2934,14 +2954,91 @@ public final class NativeThreadStore {
                              entryID: entryID, checkpoint: checkpoint), operation: operation, current: current)
     }
 
-    /// The failed reply's prompt back in an empty composer, so a refused Continue costs no retyping.
-    private func restorePrompt(of row: NativeThreadRow, wakeups: Set<UUID>) {
-        guard draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let prompt = row.promptText, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let index = rows.firstIndex(of: row), index > 0, rows[index - 1].turn.isUser,
-              !rows[index - 1].turn.messages.contains(where: { ProjectWakeups.contains($0, operations: wakeups) }) else { return }
-        draft = prompt
-        notice = (notice.map { $0 + " " } ?? "") + "Your message is back in the composer to send again."
+    /// The client's side of the composer, which the store does not hold: its images.
+    public struct PromptComposer {
+        /// Nothing attached or being attached.
+        let isEmpty: @MainActor () -> Bool
+        let attach: @MainActor ([NativeImage]) -> Void
+
+        public init(isEmpty: @escaping @MainActor () -> Bool, attach: @escaping @MainActor ([NativeImage]) -> Void) {
+            self.isEmpty = isEmpty
+            self.attach = attach
+        }
+    }
+
+    /// The failed prompt's words and pictures, as the person sent them: the opener and every human steer since, in order. What
+    /// reached the agent beside them (threads' reports, a Project's wake-ups) stays out. Nil when nothing of theirs is there.
+    private func restorablePrompt(of row: NativeThreadRow, wakeups: Set<UUID>) -> (text: String, pictures: [NativeThreadBlock])? {
+        guard let index = rows.firstIndex(of: row), index > 0, rows[index - 1].turn.isUser else { return nil }
+        func persons(_ turn: NativeTurn) -> [NativeThreadMessage] {
+            turn.messages.filter { $0.role == "user" && $0.workReports.isEmpty && !ProjectWakeups.contains($0, operations: wakeups) }
+        }
+        let sent = persons(rows[index - 1].turn) + persons(row.turn)
+        let text = sent.map(Self.originalText).filter { !$0.isEmpty }.joined(separator: "\n")
+        let pictures = sent.flatMap(\.blocks).filter { $0.kind == .unsupportedImage }
+        guard !text.isEmpty || !pictures.isEmpty else { return nil }
+        return (text, pictures)
+    }
+
+    /// What the person sent for the failed reply back in an empty composer, so a refused Continue costs no retyping. At most one
+    /// send's images go back (`NativeImage.maxPerSend`, `maxBytesPerSend`); what doesn't fit or can't be read is named with what
+    /// to do, and nothing coming back says so. A composer that filled since says so instead of silently keeping the prompt.
+    private func restorePrompt(of row: NativeThreadRow, wakeups: Set<UUID>, composer: PromptComposer?) async {
+        func empty() -> Bool { !hasDraft && composer?.isEmpty() != false }
+        guard let session = snapshot?.piSessionID, let found = restorablePrompt(of: row, wakeups: wakeups) else { return }
+        guard empty() else {
+            notice = (notice.map { $0 + " " } ?? "") + "The composer isn’t empty, so the failed prompt stayed in the thread."
+            return
+        }
+        let text = found.text, pictures = found.pictures
+        var restored: [NativeImage] = []
+        if composer != nil {
+            for ref in pictures.compactMap(\.image) {
+                if case .image(let data) = await images.image(ref) { restored.append(NativeImage(mimeType: ref.mimeType, data: data)) }
+            }
+            // Reading them took a moment: a moved-on thread, another session, a started run, or words typed since, are left alone.
+            guard rows.last?.id == row.id, snapshot?.piSessionID == session, snapshot?.running != true, empty() else {
+                notice = (notice.map { $0 + " " } ?? "") + "The thread changed, so the failed prompt stayed in the thread."
+                return
+            }
+        }
+        // One send's worth, in order; the rest is named below, never silently dropped. Opener and steers were separate sends,
+        // so together they can hold more than the composer takes.
+        var kept: [NativeImage] = []
+        var keptBytes = 0
+        for image in restored {
+            guard kept.count < NativeImage.maxPerSend, keptBytes + image.data.count <= NativeImage.maxBytesPerSend else { break }
+            kept.append(image)
+            keptBytes += image.data.count
+        }
+        let attached = composer == nil ? [] : kept
+        let excess = composer == nil ? 0 : restored.count - kept.count
+        let missing = pictures.count - restored.count + (kept.count - attached.count)
+        guard !text.isEmpty || !attached.isEmpty else {
+            let count = missing + excess
+            let failed = count == 1
+                ? "The failed prompt's image didn't come back. Attach it again before sending."
+                : "The failed prompt's \(count) images didn't come back. Attach them again before sending."
+            notice = (notice.map { $0 + " " } ?? "") + failed
+            return
+        }
+        draft = text
+        if !attached.isEmpty { composer?.attach(attached) }
+        let back = text.isEmpty
+            ? (attached.count == 1 ? "1 image is back in the composer to send again."
+                : "\(attached.count) images are back in the composer to send again.")
+            : "Your message is back in the composer to send again."
+        let lost = missing == 0 ? "" : missing == 1 ? " Attach its image again." : " Attach its \(missing) images again."
+        let over = excess == 0 ? "" : excess == 1
+            ? " 1 more image didn't fit, so it stayed in the thread. Send it separately."
+            : " \(excess) more images didn't fit, so they stayed in the thread. Send them separately."
+        notice = (notice.map { $0 + " " } ?? "") + back + lost + over
+    }
+
+    /// A message as the person sent it: a command as typed, not what it was expanded to.
+    private static func originalText(_ message: NativeThreadMessage) -> String {
+        let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+        return (message.typedCommand ?? NativeSentCommand.parse(text, typed: nil)?.typed ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Send `text` as a new user message without touching the draft.

@@ -287,11 +287,14 @@ public final class PiModelCatalog: @unchecked Sendable {
         loading.lock()
         defer { loading.unlock() }
         guard available, ready() else { throw LaunchInventory.Problem.checking }
-        let key = changeKey
-        guard let output = ask(), let current = Self.availableEntries(output), key == changeKey else {
-            throw LaunchInventory.Problem.checking
+        // Another worker starting in this home can write settings during discovery.
+        // Discard that snapshot and probe once more; never admit from stale rows.
+        for _ in 0..<2 {
+            let key = changeKey
+            guard let output = ask(), let current = Self.availableEntries(output) else { break }
+            if key == changeKey { return ModelListing(entries: current, defaultModel: nil) }
         }
-        return ModelListing(entries: current, defaultModel: nil)
+        throw LaunchInventory.Problem.checking
     }
 
     /// The kept answer for these files. Called under `lock`.

@@ -86,7 +86,11 @@ final class TriggerFlowHost: @unchecked Sendable {
             switch (automation, command) {
             case (AutomationsFixtureData.prLoop, .pause): status.state = .paused
             case (AutomationsFixtureData.prLoop, .resume): status.state = .active
-            case (AutomationsFixtureData.prLoop, .runEvent(let event)), (AutomationsFixtureData.prLoop, .dismissEvent(let event)):
+            case (AutomationsFixtureData.prLoop, .reviewed(let scope)):
+                guard case .event(let event) = scope.action, scope.automation.id == automation,
+                      scope.runs == runs.map(\.id) else { return nil }
+                status.pending.removeAll { $0.id == event }
+            case (AutomationsFixtureData.prLoop, .dismissEvent(let event)):
                 status.pending.removeAll { $0.id == event }
             case (AutomationsFixtureData.prLoop, .markRead(let run)):
                 if let index = runs.firstIndex(where: { $0.id == run }) { runs[index].unread = false }
@@ -135,6 +139,9 @@ final class TriggerFlowHost: @unchecked Sendable {
         await press("Resume")
         await settled(2, "the trigger to resume") { store.details[loop]?.trigger?.state?.paused == false }
         let events = AutomationsFixtureData.loopPending(now: 0)
+        guard let reviewed = store.review(loop, .runEvent(eventID: events[0].id)) else {
+            return check(false, "the pending event has a current delivery scope")
+        }
         await press("Run now: \(events[0].summary)")
         await settled(3, "the first event to leave the inbox") { store.details[loop]?.trigger?.pending.count == 1 }
         await press("Dismiss: \(events[1].summary)")
@@ -179,7 +186,7 @@ final class TriggerFlowHost: @unchecked Sendable {
         let draft = RemoteAutomationDraft(name: row.name, prompt: row.prompt, cwd: row.cwd, enabled: row.enabled, settings: form.settings)
         let expected: [(AutomationID, RemoteAutomationRequest)] = [
             (loop.automation, .pause), (loop.automation, .resume),
-            (loop.automation, .runEvent(eventID: events[0].id)), (loop.automation, .dismissEvent(eventID: events[1].id)),
+            (loop.automation, reviewed.guardedRequest), (loop.automation, .dismissEvent(eventID: events[1].id)),
             (standup.automation, .update(draft: draft)), (loop.automation, .markRead(runID: unread.id)),
         ]
         let got = (host?.accepted ?? []).compactMap { request -> (AutomationID, RemoteAutomationRequest)? in

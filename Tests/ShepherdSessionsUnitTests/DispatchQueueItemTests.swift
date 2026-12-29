@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdSessions
 
@@ -46,5 +47,20 @@ struct DispatchQueueItemTests {
         let sent = Self.dispatch(id: batch[0].entry.id, text: "first\n\nsecond", items: batch)
         let item = sent.queueItem
         #expect(item.entry.id == sent.id && item.entry.text == "first\n\nsecond" && item.goesAlone)
+    }
+
+    @Test func authorizationIDsSurviveQueueCheckpointEncoding() throws {
+        let authorization = UUID()
+        let item = Item(entry: NativeQueuedMessage(id: UUID(), text: "private continuation", sentAt: 1),
+                        images: [], authorizationIDs: [authorization])
+        let encoded = try JSONEncoder().encode(item)
+        let restored = try JSONDecoder().decode(Item.self, from: encoded)
+        #expect(restored == item)
+        #expect(restored.authorizationIDs == [authorization])
+
+        var legacyObject = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacyObject.removeValue(forKey: "authorizationIDs")
+        let legacy = try JSONDecoder().decode(Item.self, from: JSONSerialization.data(withJSONObject: legacyObject))
+        #expect(legacy.authorizationIDs == nil, "older recovery checkpoints have no runtime authority token")
     }
 }

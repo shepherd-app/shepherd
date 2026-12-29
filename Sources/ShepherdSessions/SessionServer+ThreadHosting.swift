@@ -79,7 +79,16 @@ extension SessionServer {
             StartTimeline.mark("thread.request")
             Task { @MainActor in
                 guard let self else { return completion(.failure(RemoteCreateAgentError("host is shutting down"))) }
-                do { completion(.success(try await self.startRequestedAgent(request, hosting: hosting))) }
+                do {
+                    if let moved = request.moved {
+                        completion(.success(try await self.adoptMovedThread(request, moved, hosting: hosting)))
+                    } else {
+                        let receipt = try await self.startHostedThread(request, hosting: hosting, source: .client)
+                        self.stashStartupReceipt(receipt)
+                        completion(.success(receipt.agentID))
+                    }
+                }
+                catch let failure as AgentStartFailure { completion(.failure(RemoteCreateAgentError(failure))) }
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
         }
@@ -108,7 +117,13 @@ extension SessionServer {
         // An agent's agent_* tools: its peers are this host's threads.
         serveAgentPeers(AgentPeerHosting(
             defaults: hosting.defaults,
-            startAgent: { [unowned self] request in try await startRequestedAgent(request, hosting: hosting) },
+            startAgent: { [unowned self] request in
+                let receipt = try await startHostedThread(request, hosting: hosting, source: .peer)
+                if let parent = request.startedBy?.agentID {
+                    observePeerStartup(receipt, parent: parent, hosting: hosting)
+                }
+                return receipt.agentID
+            },
             deleteAgent: { [unowned self] id, done in
                 Task { @MainActor in
                     do { try await deleteAgent(id); done(nil) } catch { done(error) }
@@ -177,18 +192,24 @@ extension SessionServer {
     }
 
     /// Starts a thread's pi with the host's launch settings; a failure is logged.
-    @MainActor
+    @MainActor @discardableResult
     func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
-                       consultationTicket: UUID? = nil) async {
-        guard let agent = state.agents.first(where: { $0.id == agentID }) else { return }
+                       interrupted: InterruptedWork? = nil, consultationTicket: UUID? = nil) async -> SessionID? {
+        guard let agent = state.agents.first(where: { $0.id == agentID }), interrupted?.matches(state) != false else { return nil }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
         spawn.mcp = hosting.mcp
         spawn.checksResume = checksResume
         spawn.consultationTicket = consultationTicket
+        if let interrupted {
+            spawn.interrupted = interrupted
+            spawn.stillWanted = { [unowned self] in interrupted.matches(self.state) }
+        }
         if let model { spawn.takeModelOverride = { model } }
         do {
             try await checkRetry(agent, model: model)
-            _ = try await respawnAgent(spawn)
+            return try await respawnAgent(spawn)?.id
+        } catch is CancellationError where interrupted != nil {
+            return nil
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
         } catch is CancellationError {
@@ -196,6 +217,7 @@ extension SessionServer {
         } catch {
             ShepherdLog.warning("start of \(agentID) failed: \(error)")
         }
+        return nil
     }
 
     /// A sign-in landed in this process's own store (a client's, served by the host): every pi thread that stopped because
@@ -244,9 +266,34 @@ extension SessionServer {
     @MainActor
     func startRequestedAgent(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting) async throws -> AgentID {
         if let moved = request.moved { return try await adoptMovedThread(request, moved, hosting: hosting) }
+        return try await startHostedThread(request, hosting: hosting, source: .client).agentID
+    }
+
+    enum ThreadSource { case client, peer, worker }
+
+    @MainActor
+    func stashStartupReceipt(_ receipt: AgentStartupReceipt) {
+        startupReceipts.append((receipt.agentID, receipt))
+        if startupReceipts.count > 64 {
+            // Never evict a pending receipt under unrelated launches: only receipts for deleted agents go.
+            let live = Set(state.agents.map(\.id))
+            startupReceipts.removeAll { !live.contains($0.0) }
+        }
+        if startupReceipts.count > 1024 { startupReceipts.removeFirst(startupReceipts.count - 1024) }
+    }
+
+    @MainActor
+    func takeStartupReceipt(for agentID: AgentID) -> AgentStartupReceipt? {
+        guard let index = startupReceipts.firstIndex(where: { $0.0 == agentID }) else { return nil }
+        return startupReceipts.remove(at: index).1
+    }
+
+    /// The receipt-returning creation all hosted threads share. `source` names the caller for launch routing.
+    @MainActor
+    func startHostedThread(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting, source: ThreadSource) async throws -> AgentStartupReceipt {
         let defaults = hosting.defaults()
         var spaceID = request.spaceID, cwd = request.cwd
-        var makeCheckout: (@Sendable () async throws -> String)?
+        var makeCheckout: (@Sendable () async throws -> (display: String, startCommit: String?))?
         if request.standalone, let agentID = request.agentID {
             (spaceID, cwd) = try await standaloneThreadFolder(for: agentID)
         }
@@ -263,10 +310,13 @@ extension SessionServer {
             startupModel = defaults.model
         }
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd ?? space.path,
-                                    model: startupModel, thinking: request.thinking ?? defaults.thinking,
+                                    model: startupModel,
+                                    thinking: request.thinking,
+                                    inheritedThinking: defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
         config.requestedThinking = request.thinkingPicked ? request.thinking : nil
+        config.openingReview = request.openingReview
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
@@ -288,6 +338,7 @@ extension SessionServer {
             let chosen = trimmed?.isEmpty == false ? trimmed : nil
             let exists = request.worktreeBranchExists
             let reviewHead = request.requiredReviewHead
+            let required = request.requiredBaseCommit
             // An existing remote branch ("origin/x") is checked out as a local x tracking it (`addExisting`).
             let local = exists && branch.hasPrefix("origin/") ? String(branch.dropFirst("origin/".count)) : branch
             let path = GitWorktree.destination(repo: repo, branch: local)
@@ -297,8 +348,8 @@ extension SessionServer {
                 }
                 guard !FileManager.default.fileExists(atPath: path) else { throw GitWorktree.Failure(message: "\(path) already exists") }
             }.value
-            // Makes the checkout and returns its base as shown. The fetch and git worktree add take seconds in a real
-            // repository, so this runs once the thread shows.
+            // Makes the checkout and returns its base as shown, with the commit it actually started from. The fetch
+            // and git worktree add take seconds in a real repository, so this runs once the thread shows.
             makeCheckout = {
                 try await Task.detached {
                     let start: (point: String?, display: String)
@@ -317,9 +368,12 @@ extension SessionServer {
                         start = (resolution.startPoint, resolution.display)
                     }
                     if exists { _ = try GitWorktree.addExisting(repo: repo, branch: branch) }
-                    else { _ = try GitWorktree.add(repo: repo, branch: branch, from: start.point) }
+                    else { _ = try GitWorktree.add(repo: repo, branch: branch, from: start.point, requiring: required) }
                     if let reviewHead { try GitWorktree.verifyReviewHead(worktree: path, expected: reviewHead) }
-                    return start.display
+                    // The branch is new (or newly attached): its tip is what this checkout started from, read back
+                    // rather than trusted from the name, which may move. The thread does not exist yet, so nothing
+                    // could have committed to it first.
+                    return (start.display, GitWorktree.branchTip(repo: repo, branch: local))
                 }.value
             }
             config.workingDirectory = path
@@ -338,7 +392,7 @@ extension SessionServer {
         // so its checkout is made before the thread is.
         if let subdirectory = request.subdirectory, config.worktreePath != nil {
             if let made = makeCheckout {
-                config.worktreeBase = try await made()
+                config.worktreeBase = try await made().display
                 makeCheckout = nil
             }
             let folder = URL(fileURLWithPath: config.workingDirectory).appendingPathComponent(subdirectory).path
@@ -348,12 +402,14 @@ extension SessionServer {
         let picked = config.worktreeBase
         let prepare = makeCheckout.map { made in
             { @MainActor (id: AgentID) async throws in
-                let base = try await made()
-                if picked == nil { try await self.setAgentWorktree(id, base: base) }
+                let checkout = try await made()
+                if picked == nil || checkout.startCommit != nil {
+                    try await self.setAgentWorktree(id, base: picked == nil ? checkout.display : nil, baseCommit: checkout.startCommit)
+                }
             }
         }
-        return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                       prepare: prepare)
+        return try await startNewAgentWithReceipt(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                                 prepare: prepare, authorized: request.orchestratorCreationAuthorization)
     }
 
     /// A client's action on one of its threads.
@@ -389,11 +445,12 @@ extension SessionServer {
             let outcome = await handleTerminalRequest(.open(agentID: agentID, axis: .vertical, cwd: target, relativeTo: nil, command: command),
                                                       hosting: hosting)
             if case .failed(_, let message) = outcome { throw RemoteCreateAgentError(message) }
-        case .restartPi(let newConversation, let model):
+        case .restartPi(let newConversation, let model, let retry):
             let (_, thread) = try threadPane(of: agentID)
             if let session = thread.sessionID {
                 guard await sessionInfo(sessionID: session)?.isAlive != true else { return }
-                await retryStart(sessionID: session)
+                // Single-flight: another Retry owns the hold's start; this one is already answered.
+                guard try await authorizeAndBeginRetry(retry, sessionID: session, agentID: agentID, model: model) else { return }
             }
             await retryUnboundStart(agentID)
             await startThreadPi(agentID, hosting: hosting, checksResume: !newConversation, model: model)

@@ -168,6 +168,68 @@ struct RecoveryStagingTests {
         #expect(pi.stdin("prompt").compactMap { $0["message"] as? String } == ["tools:0 opening", "tools:0 later"])
     }
 
+    @Test func stopWithdrawsOpeningDuringRecoverySave() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        let gate = DispatchSemaphore(value: 0)
+        h.server.recoveryFiles.async { gate.wait() }
+        defer { gate.signal() }
+        let opening = UUID()
+        try await h.server.enqueue {
+            let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
+            thread.sendOpeningPrompt("tools:0 withdrawn", id: opening)
+            #expect(thread.recoveryPreparations.values.contains { $0.operation == opening })
+            thread.withdrawOpeningPrompt(id: opening)
+            thread.cancelPreparingPrompts()
+            #expect(!thread.awaitingSaveRetry && thread.items.isEmpty)
+        }
+        gate.signal()
+        try await eventually("checkpoint released") { try await h.server.enqueue { h.server.recoveryWritesInFlight == 0 } }
+        #expect(try await pi.thread { !$0.awaitingSaveRetry && $0.items.isEmpty && $0.unreadOpeningPrompts.isEmpty })
+        #expect(pi.stdin("prompt").isEmpty)
+    }
+
+    /// Stop with an opening already staged for a save retry: the staged opening never dispatches,
+    /// not even when the delayed save retry runs, while a fresh human prompt after Stop still goes.
+    /// Stop stays in force for what it held.
+    @Test func stopHoldsStagedOpeningAcrossSaveRetryButFreshHumanPromptGoes() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        // Occupy every recovery save slot so the staged opening waits for one.
+        try await h.server.enqueue { h.server.recoveryWritesInFlight += 8 }
+        let staged = UUID()
+        try await h.server.enqueue {
+            let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
+            thread.sendOpeningPrompt("tools:0 staged", id: staged)
+        }
+        try await eventually("the staged opening to wait for a save slot") { try await pi.thread { $0.awaitingSaveRetry } }
+        #expect(pi.stdin("prompt").isEmpty)
+
+        // Stop, then free the slots so the delayed save retry runs: it must not dispatch the staged opening.
+        let stopping = try await pi.snapshot()
+        #expect(try await pi.request(.abort(expectedSessionID: stopping.piSessionID, generation: stopping.generation, operationID: UUID())).wasAccepted)
+        try await h.server.enqueue { h.server.recoveryWritesInFlight -= 8 }
+        try await eventually("the delayed save retry to run out") { try await pi.thread { !$0.awaitingSaveRetry } }
+        #expect(pi.stdin("prompt").isEmpty)
+        let parked = try await pi.snapshot()
+        #expect(parked.queue?.items.map(\.id) == [staged] && parked.queue?.paused == true)
+
+        // A fresh human prompt after Stop still goes and resumes the parked human opening behind it,
+        // as a person's new message resumes a paused queue. Stop held the staged opening until then.
+        let fresh = UUID()
+        try await h.server.enqueue {
+            let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
+            thread.sendOpeningPrompt("tools:0 fresh", id: fresh)
+        }
+        _ = try await pi.waitForStdin("prompt", count: 2)
+        try await eventually("the resumed human queue to drain") { try await pi.thread { $0.items.isEmpty } }
+        #expect(pi.stdin("prompt").compactMap { $0["message"] as? String } == ["tools:0 fresh", "tools:0 staged"])
+    }
+
     @Test func everyHeldMessageGoesAheadOfASendMadeWhileTheFirstWaits() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

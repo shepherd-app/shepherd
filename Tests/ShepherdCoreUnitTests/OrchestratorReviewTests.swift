@@ -78,6 +78,123 @@ import Testing
         #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
     }
 
+    @Test func reviewerSendReservationFencesRefusalAndImmediateSettlement() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        let claimed = lead.claim(id, thread: reviewer, branch: "r", at: now)
+        let started = lead.started(id, thread: reviewer, model: nil)
+        #expect(claimed && started)
+        lead.turnEnded(reviewer, text: "Findings", pullRequest: nil, at: now)
+        let prior = lead, refused = UUID()
+        try lead.reserveReviewSend(reviewer, token: refused)
+        #expect(throws: OrchestratorRefusal.self) { try lead.reserveReviewSend(reviewer, token: UUID()) }
+        lead.resolveReviewSend(reviewer, token: refused, accepted: false, at: now)
+        #expect(lead == prior)
+        let sent = UUID()
+        try lead.reserveReviewSend(reviewer, token: sent)
+        lead.resolveReviewSend(reviewer, token: sent, accepted: true, at: now)
+        lead.turnEnded(reviewer, text: "Tests passed", pullRequest: nil, at: now)
+        lead.resolveReviewSend(reviewer, token: sent, accepted: true, at: now)
+        #expect(lead[id]?.state == .done)
+        #expect(lead.updates.last?.text == "Tests passed")
+    }
+
+    @Test func coldRestartRetiresOnlyPendingReviewsAndDoesNotResumeThem() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        let opening = UUID(), queued = UUID(), replacement = UUID()
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: opening, at: now)
+        _ = lead.started(id, thread: reviewer, model: nil)
+        try lead.reserveReviewSend(reviewer, token: queued)
+        lead.resolveReviewSend(reviewer, token: queued, accepted: true, at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(lead[id]?.reviewOperations == [opening, queued])
+        lead.recoverInterruptedReviews(at: now, existingThreads: [reviewer])
+        lead.workingAgain(reviewer, at: now)
+        #expect(lead[id]?.state == .needsYou && lead[id]?.reviewOperations == nil)
+        try lead.reserveReviewSend(reviewer, token: replacement)
+        lead.resolveReviewSend(reviewer, token: replacement, accepted: true, at: now)
+        lead.withdrawReview(reviewer, token: opening, at: now)
+        #expect(lead[id]?.reviewOperations == [replacement])
+        _ = lead.stop(at: now)
+        lead.recoverInterruptedReviews(at: now, existingThreads: [reviewer])
+        #expect(lead.stopped && lead[id]?.state == .stopped && lead[id]?.reviewOperations == nil)
+    }
+
+    @Test func preCreationClaimRequeuesOnceAfterReload() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        let opening = UUID()
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: opening, at: now)
+        // Persist/reload before creation: the thread never existed.
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let rounds = lead[1]?.reviewRounds
+        lead.recoverInterruptedReviews(at: now, existingThreads: [])
+        #expect(lead[id]?.state == .waiting && lead[id]?.threadID == nil)
+        #expect(lead[id]?.reviewOperations == nil && lead[id]?.brief != nil)
+        #expect(!lead.updates.contains { $0.work == id } && lead[1]?.reviewRounds == rounds)
+        lead.recoverInterruptedReviews(at: now, existingThreads: [])
+        #expect(lead[id]?.state == .waiting && !lead.updates.contains { $0.work == id })
+        // The requeued review starts normally with a stable archive and no new charge.
+        let archive = lead[id]?.reviewArchive
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
+        #expect(lead[id]?.reviewArchive == archive && lead[id]?.reviewOperations?.count == 1)
+        #expect(lead[1]?.reviewRounds == rounds)
+    }
+
+    @Test func createdButUnstartedThreadIsNeverAbandonedForADuplicate() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
+        // Crash between creation and started(): brief still held, but the thread record exists.
+        lead.recoverInterruptedReviews(at: now, existingThreads: [reviewer])
+        #expect(lead[id]?.state == .needsYou && lead[id]?.threadID == reviewer)
+        #expect(lead[id]?.reviewOperations == nil)
+        #expect(lead.updates.contains { $0.work == id })
+    }
+
+    @Test func ambiguousStartedSendStillFailsClosedBeforeCreation() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
+        try lead.reserveReviewSend(reviewer, token: UUID())
+        lead.recoverInterruptedReviews(at: now, existingThreads: [])
+        #expect(lead[id]?.reviewStorageFailed == true && lead[id]?.state == .needsYou)
+        #expect(lead.updates.contains { $0.work == id })
+    }
+
+    @Test func stoppedPreCreationClaimClearsQuietlyWithoutRequeue() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
+        _ = lead.stop(at: now)
+        lead.recoverInterruptedReviews(at: now, existingThreads: [])
+        #expect(lead[id]?.state == .stopped && lead[id]?.threadID == nil)
+        #expect(lead[id]?.reviewOperations == nil && lead.updates.isEmpty)
+    }
+
+    @Test func obsoleteWatermarkSurvivesReviewerEvictionBeforeHeadChange() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        let claimed = lead.claim(id, thread: reviewer, branch: "r", at: now)
+        let started = lead.started(id, thread: reviewer, model: nil)
+        #expect(claimed && started)
+        lead.turnEnded(reviewer, text: "Findings", pullRequest: nil, at: now)
+        lead.threadGone(reviewer, at: now)
+        for n in 0..<OrchestratorLead.settledLimit {
+            let later = try lead.add(.init(title: String(n), brief: "Work", spaceID: space), at: now)
+            try lead.settle(later, .done, note: "Done", at: now)
+        }
+        #expect(lead[id] == nil)
+        var changed = pull
+        changed.head = "new"
+        lead.pullRequestSeen(a, changed, at: now)
+        lead.pullRequestSeen(a, pull, at: now)
+        let restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect((restored[1]?.obsoleteReviewThrough ?? 0) >= id)
+        #expect(restored.reviewStage(for: 1, agents: []) == .awaitingReview)
+    }
+
     @Test func upgradeAddsBranchOnlyReviewsToTrimmedPinnedChargesExactlyOnce() throws {
         var lead = try fixture()
         lead.pullRequestAbsent(a)
@@ -224,6 +341,21 @@ import Testing
         lead.pullRequestSeen(a, next, at: now)
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+    }
+
+    @Test func offlineCompletionCannotCarryChecksFromThePreviousTurnIntoReview() throws {
+        var lead = try fixture()
+        try lead.resumed(1, at: now)
+        #expect(lead[1]?.pullRequest?.checks == .absent)
+        lead.lookupUnavailable(a)
+        lead.turnEnded(a, text: "Finished", pullRequest: nil, at: now)
+        #expect(lead[1]?.state == .inReview)
+        #expect(lead[1]?.pullRequest?.head == "abc")
+        #expect(lead[1]?.pullRequest?.checks == nil)
+        #expect(lead[1]?.checksBeforeGap == .absent, "the gap receipt survives for recovery")
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.markReview(1, head: "abc", action: .readyToMerge, evidence: "Old suite", proof: .local, at: now)
+        }
     }
 
     @Test func unknownIsNotAbsentAndSkippedIsNotProof() throws {

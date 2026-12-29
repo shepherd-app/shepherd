@@ -109,6 +109,8 @@ public struct SHTurnError: View {
     let content: Content
     let folded: Bool
     let retry: (() -> Void)?
+    /// No checkpoint to continue from: puts the failed prompt back in the composer.
+    let restore: (() -> Void)?
     /// The provider's login no longer works: opens its sign-in.
     let signIn: (() -> Void)?
     /// Where Details and unfolding are kept when the caller keeps them (a thread's store);
@@ -122,10 +124,12 @@ public struct SHTurnError: View {
 
     /// `detailsOpen` seeds Details when the card keeps its own state (previews, tests).
     public init(_ content: Content, folded: Bool = false, detailsOpen: Bool = false, details: Binding<Bool>? = nil,
-                unfolded: Binding<Bool>? = nil, retry: (() -> Void)? = nil, signIn: (() -> Void)? = nil) {
+                unfolded: Binding<Bool>? = nil, retry: (() -> Void)? = nil, restore: (() -> Void)? = nil,
+                signIn: (() -> Void)? = nil) {
         self.content = content
         self.folded = folded
         self.retry = retry
+        self.restore = restore
         self.signIn = signIn
         detailsState = details
         unfoldState = unfolded
@@ -301,6 +305,12 @@ public struct SHTurnError: View {
                     .shHelp("Continue this reply")
                     .shTransition(.content)
             }
+            if let restore {
+                Button(action: restore) { Text("Back to composer").font(.shSans(size, .medium)).foregroundStyle(sh.textPrimary).touchRow() }
+                    .buttonStyle(.plain)
+                    .shHelp("Put this prompt back in the composer to send again")
+                    .shTransition(.content)
+            }
             if let signIn {
                 Button(action: signIn) { Text("Sign in again").font(.shSans(size, .medium)).foregroundStyle(sh.textPrimary).touchRow() }
                     .buttonStyle(.plain)
@@ -321,7 +331,7 @@ public struct SHTurnError: View {
             Spacer(minLength: 0)
             detailsButton(size: size)
         }
-        .shAnimation(.content, value: retry != nil)
+        .shAnimation(.content, value: [retry != nil, restore != nil])
     }
 
     // MARK: Details

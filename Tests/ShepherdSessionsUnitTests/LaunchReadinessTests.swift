@@ -6,6 +6,29 @@ import ShepherdProtocol
 @testable import ShepherdSessions
 
 struct LaunchReadinessTests {
+    @Test func modelRefusalOnlyQuotesSafeRelevantIDs() {
+        let choices = ["other/a", "google/a", "google/b", "google/c", "google/neon", "google/neon?token=hidden"].map {
+            LaunchInventory.Choice(engine: .pi, model: $0, levels: nil)
+        }
+        let inventory = LaunchInventory(choices: choices + [.init(engine: .kestrel, model: "google/neon-high", levels: nil)])
+        let refusal = inventory.modelRefusal("google/neon-high", engine: .pi, name: "Pi")
+        #expect(refusal.message == "Pi doesn’t offer google/neon-high. Available IDs include pi:google/neon, pi:google/a, pi:google/b.")
+        #expect(refusal.cause?.reason == .modelGone)
+        let unsafe = inventory.modelRefusal("google/neon?token=hidden", engine: .pi, name: "Pi")
+        #expect(!unsafe.message.contains("hidden"))
+        #expect(unsafe.cause?.model == nil)
+    }
+
+    @Test func harnessThinkingDoesNotInheritHostDefaultsAndKeepsExplicitOff() {
+        for engine in [AgentEngine.codex, .muse, .claude] {
+            #expect(engine.launchThinking(nil, inherited: .high) == nil)
+            #expect(engine.launchThinking(.off, inherited: .high) == .off)
+            #expect(engine.launchThinking(.low, inherited: .high) == .low)
+        }
+        #expect(AgentEngine.pi.launchThinking(nil, inherited: .high) == .high)
+        #expect(AgentEngine.kestrel.launchThinking(nil, inherited: .medium) == .medium)
+    }
+
     @Test func providerAuthIsNotGuessed() throws {
         #expect(try CodexHarness.accountReady(["requiresOpenaiAuth": false]))
         #expect(try CodexHarness.accountReady(["account": ["type": "chatgpt"]]))
@@ -69,7 +92,30 @@ struct LaunchReadinessTests {
         let listing = ClaudeHarness.listing(ClaudeAccount.models(from: rows))
         let choices = try LaunchSource(engine: .claude, read: { listing }).probe().get()
         #expect(choices.map(\.model) == ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "anthropic/plain"])
-        #expect(choices.map(\.levels) == [[.off, .low], nil, [.off]])
+        #expect(choices.map(\.levels) == [[.low], nil, [.off]])
+    }
+
+    @Test func emptyOrUnrecognizedThinkingLevelsAreUnknownUnlessModelIsPlain() throws {
+        let choices = try LaunchSource(engine: .muse, read: {
+            ModelListing(models: ["muse/empty", "muse/future", "muse/plain", "muse/known"], defaultModel: nil,
+                         withoutThinking: ["muse/plain"],
+                         thinkingLevels: ["muse/empty": [], "muse/future": ["ultra"],
+                                          "muse/plain": [], "muse/known": ["high"]])
+        }).probe().get()
+        let inventory = LaunchInventory(choices: choices)
+
+        #expect(choices.map(\.levels) == [nil, nil, [.off], [.high]])
+        #expect(try inventory.resolve("muse/empty").thinking == nil)
+        #expect(throws: LaunchInventory.Problem.unknownThinking) {
+            try inventory.resolve("muse/future", thinking: .low)
+        }
+        #expect(try inventory.resolve("muse/plain", thinking: .off).thinking == .off)
+        #expect(throws: LaunchInventory.Problem.unsupportedThinking) {
+            try inventory.resolve("muse/plain", thinking: .low)
+        }
+        #expect(throws: LaunchInventory.Problem.unsupportedThinking) {
+            try inventory.resolve("muse/known", thinking: .off)
+        }
     }
 
     @Test func authoritativePiOnly() throws {

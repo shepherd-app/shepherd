@@ -86,6 +86,8 @@ public struct AgentSpawn {
     public var reserveCheckout: ((String) throws -> (() -> Void))?
     /// Read last, just before pi spawns: false when the pane no longer wants it.
     public var stillWanted: () -> Bool = { true }
+    /// A worker continuation must keep its assignment through process creation and pane binding.
+    var interrupted: InterruptedWork?
     /// The start a hand-off makes on the thread's new harness (`SessionServer+HarnessSwitch`): the only one while it moves.
     var handOff = false
     var startup: AgentStartup?
@@ -159,6 +161,8 @@ extension SessionServer {
         let started: SessionInfo?
         do {
             started = try await spawnAgent(spawn)
+        } catch is CancellationError where spawn.interrupted != nil {
+            return nil
         } catch let refused as AgentSpawnRefused {
             throw refused
         } catch {
@@ -170,7 +174,10 @@ extension SessionServer {
         }
         guard let info = started else { return nil }
         do {
-            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
+            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id, interrupted: spawn.interrupted)
+        } catch is CancellationError where spawn.interrupted != nil {
+            killSession(info.id)
+            return nil
         } catch {
             // The caller stops this engine: the thread says why it has none.
             if !spawn.handOff { await keepRefusedStart(agentID, error: error) }
@@ -284,7 +291,7 @@ extension SessionServer {
         return try await createAgentSession(agent: agent.id, ticket: spawn.consultationTicket,
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: environment, runtime: .rpc),
-            resuming: resuming, startup: spawn.startup, fence: spawn.fence)
+            resuming: resuming, startup: spawn.startup, fence: spawn.fence, interrupted: spawn.interrupted)
     }
 
     /// What an agent's pi is launched with for MCP (`AgentSpawn.mcp`), shared with its folder's parent space, scoped to
@@ -372,7 +379,8 @@ extension SessionServer {
                         return listing.defaultModel ?? listing.models.first
                     }.value
                 }
-                let thinking = spawn.takeThinkingOverride() ?? agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
+                let thinking = engine.launchThinking(spawn.takeThinkingOverride() ?? agent.thinkingLevel,
+                                                     inherited: inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:)))
                 var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
                                                 instructionsDirectory: instructions.directory)
                 launch.requiresFast = spawn.requiresFast
@@ -458,7 +466,8 @@ extension SessionServer {
         defer { releaseCheckout?() }
         guard let info = try await createAgentSession(agent: agent.id, ticket: spawn.consultationTicket,
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
-                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup, fence: spawn.fence) else { return nil }
+                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup,
+            fence: spawn.fence, interrupted: spawn.interrupted) else { return nil }
         if !unusable.isEmpty {
             await enqueueValue { [unusable] in
                 for line in unusable { self.rpcSession(info.id)?.1.recordHostNotice(line, level: .info) }
@@ -553,15 +562,18 @@ extension SessionServer {
 
     /// Server queue. A thread on a harness other than pi keeps its model and thinking level in its agent record, since
     /// only pi's session keeps them: what its engine now runs with is saved for its next start.
-    func rememberHarnessSetting(agentID: AgentID, model: String?, thinking: String?) {
+    func rememberHarnessSetting(agentID: AgentID, model: String?, thinking: RPCThreadState.ThinkingUpdate) {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
-        let level = thinking.flatMap(ThinkingLevel.init(rawValue:))
-        guard (model != nil && model != agent.model) || (level != nil && level != agent.thinkingLevel) else { return }
+        let level: ThinkingLevel? = switch thinking {
+        case .unchanged: agent.thinkingLevel
+        case .replace(let value): value
+        }
+        guard (model != nil && model != agent.model) || level != agent.thinkingLevel else { return }
         if agent.engine == .kestrel, let model, model != agent.model { kestrelModelChanged(agentID: agentID, model: model) }
         try? mutateState { state in
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
             if let model { state.agents[index].model = model }
-            if let level { state.agents[index].thinkingLevel = level }
+            state.agents[index].thinkingLevel = level
         }
     }
 

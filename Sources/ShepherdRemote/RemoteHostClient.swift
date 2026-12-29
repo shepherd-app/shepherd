@@ -1212,6 +1212,9 @@ public final class RemoteHostClient: @unchecked Sendable {
                 code: "update_required", message: "Update Shepherd on the host to manage its loops from here."
             )
         }
+        if case .reviewed = request, !supports(.automationDelivery) {
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to check delivery before starting.")
+        }
         if request.needsTriggers, !supports(.automationTriggers) {
             throw RemoteHostClientError.rejected(
                 code: "update_required", message: "Update Shepherd on the host to use loop triggers from here."
@@ -1225,7 +1228,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         // Run now spawns the run's agent on the host, which waits on its GUI, as creating one does.
         let timeout: TimeInterval
         switch request {
-        case .run, .runEvent: timeout = 120
+        case .run, .runEvent, .reviewed: timeout = 120
         default: timeout = RemoteHostClient.requestTimeout
         }
         let reply = try await self.request(timeout: timeout) { .automation(id: $0, automationID: automationID, request: request) }

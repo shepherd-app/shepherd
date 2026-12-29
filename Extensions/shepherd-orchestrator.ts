@@ -39,7 +39,7 @@ export default function orchestrator(pi: ExtensionAPI) {
       : " It may still have been done: read orchestrator_status before you repeat it."));
     const abort = () => finish(unknown("Cancelled."));
     const fast = call.dispatch?.work?.filter(item => item.speed === "fast").length ?? 0;
-    const timer = setTimeout(() => finish(unknown("Shepherd did not answer in time.")), worker ? 3605000 : Math.min(2147483647, TIMEOUT + fast * 90000));
+    const timer = setTimeout(() => finish(unknown("Shepherd did not answer in time.")), worker ? 3605000 : call.models ? 60000 : Math.min(2147483647, TIMEOUT + fast * 90000));
     timer.unref();
     signal?.addEventListener("abort", abort, { once: true });
     socket.on("error", () => finish(unknown("Shepherd disconnected.")));

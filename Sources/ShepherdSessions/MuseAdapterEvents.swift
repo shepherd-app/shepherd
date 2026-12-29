@@ -10,8 +10,7 @@ extension MuseBridge {
         case "session/modelChanged":
             if let id = params["modelId"] as? String { try changeContextModel(id) }
         case "session/reasoningEffortChanged":
-            let level = params["reasoningEffort"] as? String
-            thinking = level == "none" ? "off" : level
+            receiveEffort(params)
         case "usage/changed" where configuration.subscription:
             try? MuseUsage.record(params, home: configuration.home)
         case "session/contextUsage":
@@ -86,14 +85,16 @@ extension MuseBridge {
             turnEnded(completed: terminal == "completed", cancelled: terminal == "cancelled")
             // A subagent asks under its own turn, and still waits after this one.
             for key in dialogs.filter({ $0.value["turnId"] as? String ?? id == id }).keys { try settled(key, timedOut: nil) }
+            if started, terminal == "completed", !queued.isEmpty, gates.settle || (!stopSent && backgroundNames != nil) {
+                try host(["type": "queued_turn_completed"])
+                return
+            }
             if started, !stopSent, terminal != "cancelled", backgroundNames != nil {
                 // A queued message Muse Code runs next carries the run on by itself.
                 if queued.isEmpty { try wait(ending) }
                 return
             }
             guard gates.settle, started else { return try endRun(ending) }
-            // A queued message Muse Code runs next carries the same run on.
-            if terminal == "completed", !queued.isEmpty { return }
             try askSettle(stop: terminal == "completed" ? "stop" : terminal == "cancelled" ? "aborted" : "error", ending: ending)
         case "item/started", "item/updated", "item/completed":
             guard let item = params["item"] as? MuseFrame, let id = item["itemId"] as? String else { return }

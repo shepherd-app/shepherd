@@ -86,6 +86,158 @@ struct ThreadEventTests {
         }
     }
 
+    @Test(arguments: [false, true]) func delayedMuseLevelsPublishAfterStateArrivesFirst(pending: Bool) async throws {
+        let gate = "release-muse-levels"
+        var env = [
+            "STUB_PI_MODEL": #"{"provider":"muse","id":"opus"}"#,
+            "STUB_PI_THINKING_LEVELS": "off,low,high",
+            "STUB_PI_THINKING_LEVELS_GATE": gate,
+            "STUB_PI_LOG": "thinking-refresh.jsonl",
+        ]
+        if pending {
+            env["STUB_PI_STATE_THINKING_LEVELS"] = "[]"
+            env["STUB_PI_LEVELS_PENDING"] = "1"
+        }
+        let t = try Thread(bootstrap: false, env: env)
+        defer { t.stop() }
+
+        t.queue.async { t.state.refreshState(timeout: 20, acceptLateResponse: true) }
+        try await eventually("Muse get_state to arrive before its delayed levels") {
+            t.queue.sync { t.state.model == "muse/opus" && t.state.piSessionID == "stub-session" }
+        }
+        let afterState = t.queue.sync { (t.state.thinkingLevels, t.state.revision) }
+        #expect(afterState.0 == (pending ? [] : nil))
+        let input = try String(contentsOf: t.dir.appendingPathComponent("thinking-refresh.jsonl"), encoding: .utf8)
+            .split(separator: "\n").compactMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        #expect(input.prefix(2).compactMap { $0["type"] as? String } == ["get_available_thinking_levels", "get_state"])
+
+        FileManager.default.createFile(atPath: t.dir.appendingPathComponent(gate).path, contents: nil)
+        try await eventually("the delayed thinking-level reply to be sent") {
+            FileManager.default.fileExists(atPath: t.dir.appendingPathComponent(gate + ".replied").path)
+        }
+        let fence = await withCheckedContinuation { continuation in
+            t.queue.async { t.session.request(.getState) { continuation.resume(returning: $0) } }
+        }
+        #expect(try fence.get().success)
+        let afterLevels = t.queue.sync { (t.state.thinkingLevels, t.state.revision) }
+        #expect(afterLevels.0 == ["off", "low", "high"])
+        let picker = NativeThinkingLevel.live(NativeThinkingLevel.levels(afterLevels.0), engine: .muse,
+                                              catalog: ["off", "low", "high"])
+        #expect(picker.map(\.id) == ["off", "low", "high"])
+        #expect(afterLevels.1 > afterState.1, "a changed late response commits its published levels")
+    }
+
+    @Test(arguments: ["legacy-low", "low", "high", "empty", "failed"])
+    func delayedLevelsClearPersistedHighOnlyOnTheActiveModel(reply: String) async throws {
+        let host = try ScratchServer.fresh()
+        var restarted: ScratchServer?
+        defer { (restarted ?? host).stop() }
+        let gate = "release-levels"
+        var env = [
+            "STUB_PI_MODEL": #"{"provider":"meta","id":"first"}"#,
+            "STUB_PI_MODEL_APIS": #"{"meta/second":"muse-api"}"#,
+            "STUB_PI_THINKING_LEVELS_GATE_MODEL": "second",
+            "STUB_PI_THINKING_LEVELS_GATE": gate,
+        ]
+        let levels = reply == "high" ? ["high"] : reply.hasSuffix("low") ? ["low"] : []
+        let table = try JSONEncoder().encode(["first": ["high"], "second": levels])
+        env["STUB_PI_THINKING_LEVELS"] = String(decoding: table, as: UTF8.self)
+        if reply != "legacy-low" {
+            env["STUB_PI_STATE_THINKING_LEVELS"] = "[]"
+            env["STUB_PI_LEVELS_PENDING"] = "1"
+        }
+        if reply == "failed" { env["STUB_PI_LEVELS_FAILURE"] = "1" }
+        let thread = try await PiAgent.launch(on: host, env: env, engine: .muse)
+        let s = try await thread.ready()
+        let pick = try await thread.request(.setThinking(expectedSessionID: s.piSessionID, generation: s.generation,
+                                                        operationID: UUID(), level: "high"))
+        #expect(pick.failureCode == nil)
+        let change = try await thread.request(.setModel(expectedSessionID: s.piSessionID, generation: s.generation,
+                                                        operationID: UUID(), model: "meta/second"))
+        #expect(change.failureCode == nil)
+        let before = try #require(host.server.state.agents.first { $0.id == thread.agent.id })
+        #expect(before.model == "meta/second" && before.thinkingLevel == .high)
+        try Data().write(to: host.dir.appendingPathComponent(gate))
+        try await eventually("the delayed response") {
+            FileManager.default.fileExists(atPath: host.dir.appendingPathComponent(gate + ".replied").path)
+        }
+        let fenced = await withCheckedContinuation { continuation in
+            host.server.queue.async {
+                guard let active = host.server.rpcThread(forAgent: thread.agent.id) else { return continuation.resume(returning: false) }
+                active.session.request(.getState) { continuation.resume(returning: (try? $0.get().success) == true) }
+            }
+        }
+        #expect(fenced)
+        let expected: ThinkingLevel? = reply == "high" || reply == "failed" ? .high : nil
+        let updated = try await thread.snapshot("late effort reconciliation") { $0.thinkingLevels == levels }
+        #expect(updated.thinking == expected?.rawValue)
+        let after = try #require(host.server.state.agents.first { $0.id == thread.agent.id })
+        #expect(after.model == "meta/second" && after.thinkingLevel == expected)
+        host.stop(keepFiles: true)
+        restarted = try ScratchServer(dir: host.dir)
+        let restored = try #require(restarted?.server.state.agents.first { $0.id == thread.agent.id })
+        #expect(restored.model == "meta/second" && restored.thinkingLevel == expected)
+    }
+
+    @Test func modelSwitchRejectsStaleDelayedMuseLevels() async throws {
+        let gate = "release-stale-muse-levels"
+        let t = try Thread(bootstrap: false, env: [
+            "STUB_PI_MODEL": #"{"provider":"muse","id":"first"}"#,
+            "STUB_PI_MODEL_APIS": #"{"muse/second":"muse-api"}"#,
+            "STUB_PI_THINKING_LEVELS": #"{"first":["off","low"],"second":["off","high"]}"#,
+            "STUB_PI_THINKING_LEVELS_GATE": gate,
+        ])
+        defer { t.stop() }
+
+        t.queue.async { t.state.refreshState(timeout: 20, acceptLateResponse: true) }
+        try await eventually("the first Muse model state") {
+            t.queue.sync { t.state.model == "muse/first" && t.state.piSessionID == "stub-session" }
+        }
+        let switched = await withCheckedContinuation { continuation in
+            t.queue.async { t.session.request(.setModel(provider: "muse", modelId: "second")) { continuation.resume(returning: $0) } }
+        }
+        #expect(try switched.get().success)
+
+        t.queue.async { t.state.refreshState(timeout: 20, acceptLateResponse: true) }
+        try await eventually("the new Muse model and its own levels") {
+            t.queue.sync { t.state.model == "muse/second" && t.state.thinkingLevels == ["off", "high"] }
+        }
+        FileManager.default.createFile(atPath: t.dir.appendingPathComponent(gate).path, contents: nil)
+        try await eventually("the stale first-model levels reply to be sent") {
+            FileManager.default.fileExists(atPath: t.dir.appendingPathComponent(gate + ".replied").path)
+        }
+        let fence = await withCheckedContinuation { continuation in
+            t.queue.async { t.session.request(.getState) { continuation.resume(returning: $0) } }
+        }
+        #expect(try fence.get().success)
+        #expect(t.queue.sync { t.state.model == "muse/second" && t.state.thinkingLevels == ["off", "high"] })
+    }
+
+    @Test func embeddedThinkingLevelsWinOverLaterStandaloneReply() async throws {
+        let gate = "release-embedded-muse-levels"
+        let t = try Thread(bootstrap: false, env: [
+            "STUB_PI_MODEL": #"{"provider":"muse","id":"embedded"}"#,
+            "STUB_PI_THINKING_LEVELS": "off,low",
+            "STUB_PI_THINKING_LEVELS_GATE": gate,
+            "STUB_PI_STATE_THINKING_LEVELS": #"["off","high"]"#,
+        ])
+        defer { t.stop() }
+
+        t.queue.async { t.state.refreshState(timeout: 20, acceptLateResponse: true) }
+        try await eventually("embedded Muse thinking levels in get_state") {
+            t.queue.sync { t.state.model == "muse/embedded" && t.state.thinkingLevels == ["off", "high"] }
+        }
+        FileManager.default.createFile(atPath: t.dir.appendingPathComponent(gate).path, contents: nil)
+        try await eventually("the delayed standalone levels reply to be sent") {
+            FileManager.default.fileExists(atPath: t.dir.appendingPathComponent(gate + ".replied").path)
+        }
+        let fence = await withCheckedContinuation { continuation in
+            t.queue.async { t.session.request(.getState) { continuation.resume(returning: $0) } }
+        }
+        #expect(try fence.get().success)
+        #expect(t.queue.sync { t.state.thinkingLevels == ["off", "high"] })
+    }
+
     /// Antigravity talks on while a command runs, and saves the command when it ends: the thread shows the saved order at once.
     @Test func whatIsSaidDuringACallSavedAtItsEndShowsAboveIt() async throws {
         for savesAtEnd in [true, false] {

@@ -22,8 +22,10 @@ extension ShepherdTools {
                 let fast = (arguments["work"] as? [[String: Any]])?.filter { $0["speed"] as? String == "fast" }.count ?? 0
                 var fields = arguments
                 if tool.call == "dispatch" { fields["callID"] = ToolCallCancellation.current?.toolCallID }
+                // A cold harness discovery can outlast the usual 15-second socket timeout.
+                let timeout = tool.call == "models" ? 60 : HostSocket.requestTimeout + 90 * Double(fast)
                 return replyText(try host.request(["type": "orchestrator", "request": [tool.call: fields]],
-                                                  timeout: HostSocket.requestTimeout + 90 * Double(fast)))
+                                                  timeout: timeout))
             }
         }
     }

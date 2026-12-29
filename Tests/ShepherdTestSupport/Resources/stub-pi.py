@@ -76,6 +76,7 @@
   The cwd file `prompt-error` refuses ordinary prompts with its text until removed.
   "provider-error" a turn whose reply fails ("529 overloaded"), once the file `fail-turn`
            appears in the cwd
+  "recovered-quota-prose" a successful report whose first sentence quotes a quota notice before continuing
   "empty-reply" a turn whose reply has no text and no tool call, failed as pi fails it (the
            empty-completion error) and auto-retried up to 3 times 300 ms apart, each attempt as
            empty as the last; `abort_retry` during the wait cancels the retry and the turn fails
@@ -173,6 +174,9 @@ the agent's tier file holds at its start and before each prompt, as the extensio
 get_available_thinking_levels answers pi's reasoning set (off, minimal, low, medium, high),
 or $STUB_PI_THINKING_LEVELS: a comma list for every model, or a JSON object from model id to
 its list ("*" for the rest); "unsupported" answers as a pi without the command.
+$STUB_PI_THINKING_LEVELS_GATE holds the first levels reply while later RPCs keep running; once
+the gate file appears the reply is sent and `<gate>.replied` is written in the cwd.
+$STUB_PI_STATE_THINKING_LEVELS (a JSON list) embeds levels in get_state.
 A prompt carrying images also logs {"type": "stub-images", "count": N}.
 
 $STUB_PI_HISTORY_BYTES seeds that many bytes of prior history (see below).
@@ -355,6 +359,16 @@ def respond(cmd, command, success=True, data=None, error=None):
     if error is not None:
         r["error"] = error
     emit(r)
+
+
+def delayed_thinking_levels_reply(cmd, levels, gate):
+    wait_for_file(gate, timeout=60.0)
+    if os.environ.get("STUB_PI_LEVELS_FAILURE"):
+        respond(cmd, "get_available_thinking_levels", success=False, error="offline")
+    else:
+        respond(cmd, "get_available_thinking_levels", data={"levels": levels})
+    with open(gate + ".replied", "w") as marker:
+        marker.write("sent\n")
 
 
 STATE = {
@@ -668,8 +682,10 @@ def script_turn(prompt, script):
             emit({"type": "extension_ui_request", "id": "uuid-script", "method": "select", **item["ask"]})
             STATE["messageCount"] = len(MESSAGES)
             return
-        if "text" in item:
-            message = {"role": "assistant", "content": [{"type": "text", "text": item["text"]}], "stopReason": "stop", "timestamp": now_ms()}
+        if "text" in item or "turnError" in item:
+            message = {"role": "assistant", "content": [{"type": "text", "text": item.get("text", "")}], "stopReason": "stop", "timestamp": now_ms()}
+            if "turnError" in item:
+                message.update(stopReason="error", errorMessage=item["turnError"])
             emit({"type": "message_start", "message": dict(message, content=[])})
             message_end(message)
             new.append(message)
@@ -1053,7 +1069,7 @@ def user_message(text, images, timestamp):
     return {"role": "user", "content": content, "timestamp": timestamp}
 
 
-def gate(name):
+def wait_for_gate(name):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and not os.path.exists(name) and not RUN["abort"].is_set():
         time.sleep(0.02)
@@ -1084,7 +1100,7 @@ def native_queue_boundary():
     if config.get("abortAfterAck"):
         RUN["abort"].set()
     if config.get("gate"):
-        gate(config["gate"])
+        wait_for_gate(config["gate"])
     return RUN["abort"].is_set()
 
 
@@ -1106,8 +1122,8 @@ def agent_run(first):
         new.append(message)
 
     emit({"type": "agent_start"})
-    if "hold-start" in first[0]:
-        gate("start")
+    if "hold-start" in first[0] and os.environ.get("STUB_PI_SKIP_START_GATE") != "1":
+        wait_for_gate("start")
     emit({"type": "turn_start"})
     deliver(first)
     pending = take(steering)
@@ -1119,7 +1135,7 @@ def agent_run(first):
             for item in pending:
                 if os.path.exists("hold-steer-start"):
                     # Dequeued, but the host has not seen message_start yet.
-                    gate("release-steer-start")
+                    wait_for_gate("release-steer-start")
                 deliver(item)
                 done = 0
             pending = []
@@ -1142,7 +1158,7 @@ def agent_run(first):
                     "stopReason": "toolUse", "timestamp": now_ms()}
                 say(ask)
                 emit({"type": "tool_execution_start", "toolCallId": call, "toolName": "bash", "args": {"command": f"step {k}"}})
-                gate(f"tool-{k}")
+                wait_for_gate(f"tool-{k}")
                 failed = RUN["abort"].is_set()
                 output = "Command aborted" if failed else f"step {k} done\n"
                 emit({"type": "tool_execution_end", "toolCallId": call, "toolName": "bash",
@@ -1175,6 +1191,10 @@ def agent_run(first):
                     if RUN["abort"].is_set():
                         continue
                 answer = f"Reply to {text}"
+                if text.startswith("quota-text"):
+                    answer = "Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 1 hour."
+                if text.startswith("recovered-quota-prose"):
+                    answer = "Individual quota reached. I retried and the PR is up."
                 if (long := re.search(r"long:(\d+)", text)):
                     # A long answer: that many paragraphs, then a code block.
                     answer += "".join(f"\n\nParagraph {i} of a long answer, written to wrap onto a second line or two inside the thread's column." for i in range(int(long.group(1))))
@@ -1210,12 +1230,12 @@ def agent_run(first):
     if not aborted and "compact-hold" in text_of(new[0]):
         emit({"type": "compaction_start", "reason": "threshold"})
         COMPACTING.set()
-        gate("compact-done")
+        wait_for_gate("compact-done")
         COMPACTING.clear()
         emit({"type": "compaction_end", "reason": "threshold", "aborted": RUN["abort"].is_set(), "willRetry": False,
               "errorMessage": None if RUN["abort"].is_set() else "Compaction failed: stub"})
     if not aborted and "hold-settle" in text_of(new[0]):
-        gate("settle")
+        wait_for_gate("settle")
     STATE["messageCount"] = len(MESSAGES)
     if messages_file:
         with open(messages_file, "w") as f:
@@ -1265,12 +1285,12 @@ def toolcall_turn(prompt):
     for fragment in ['{"pa', 'th":"src/']:
         update({"type": "toolcall_delta", "contentIndex": 1, "delta": fragment})
     parsed = {"path": "src/"}
-    gate("continue-1")
+    wait_for_gate("continue-1")
     if not RUN["abort"].is_set():
         for fragment in ['big.txt","con', 'tent":"line one\\nline ']:
             update({"type": "toolcall_delta", "contentIndex": 1, "delta": fragment})
         parsed = {"path": "src/big.txt", "content": "line one\nline "}
-        gate("continue-2")
+        wait_for_gate("continue-2")
     reply = {"role": "assistant", "content": [{"type": "text", "text": words}], "timestamp": now_ms()}
     new = [user]
     if RUN["abort"].is_set():
@@ -1288,7 +1308,7 @@ def toolcall_turn(prompt):
         ask = dict(reply, content=reply["content"] + [made], stopReason="toolUse")
         message_end(ask)
         emit({"type": "tool_execution_start", "toolCallId": call["id"], "toolName": "write", "args": complete})
-        gate("continue-3")
+        wait_for_gate("continue-3")
         output = "Successfully wrote to src/big.txt"
         emit({"type": "tool_execution_end", "toolCallId": call["id"], "toolName": "write",
               "result": {"content": [{"type": "text", "text": output}]}, "isError": False})
@@ -1704,7 +1724,7 @@ def startup():
     if isinstance(config.get("children"), dict):
         threading.Thread(target=hold_children_connection, args=(config["children"],), daemon=True).start()
     delay = os.environ.get("STUB_PI_STARTUP_DELAY") or config.get("delay")
-    gate = os.environ.get("STUB_PI_STARTUP_GATE") or config.get("gate")
+    startup_gate_path = os.environ.get("STUB_PI_STARTUP_GATE") or config.get("gate")
     code = os.environ.get("STUB_PI_STARTUP_EXIT") or config.get("exit")
     new_session = os.environ.get("STUB_PI_STARTUP_NEW_SESSION") or config.get("newSession")
     message = os.environ.get("STUB_PI_STARTUP_STDERR") or config.get("stderr") or "stub-pi: failed to start"
@@ -1713,14 +1733,14 @@ def startup():
               "options": ["Yes", "No"]})
     if delay:
         time.sleep(float(delay))
-    if gate and os.environ.get("STUB_PI_STARTUP_BUSY"):
+    if startup_gate_path and os.environ.get("STUB_PI_STARTUP_BUSY"):
         deadline = time.monotonic() + 60.0
-        while time.monotonic() < deadline and not os.path.exists(gate):
+        while time.monotonic() < deadline and not os.path.exists(startup_gate_path):
             spun = time.monotonic() + 0.02
             while time.monotonic() < spun:
                 pass
-    elif gate:
-        wait_for_file(gate, timeout=60.0)
+    elif startup_gate_path:
+        wait_for_file(startup_gate_path, timeout=60.0)
     if new_session:
         args = sys.argv[1:]
         session_id = args[args.index("--session-id") + 1] if "--session-id" in args[:-1] else "stub-session"
@@ -1763,9 +1783,11 @@ turn_aborted = False
 stale_history = None
 held_history_request = None
 fail_switched_history = False
+history_failures_remaining = max(0, int(os.environ.get("STUB_PI_HISTORY_FAILURES", "0")))
 
 skill_refresh_reply_lost = False
 skill_commands_failed = False
+thinking_levels_gate_used = False
 history_gate_watching = False
 for raw in sys.stdin.buffer:
     line = raw.rstrip(b"\n").rstrip(b"\r")
@@ -1788,7 +1810,13 @@ for raw in sys.stdin.buffer:
         with QUEUE_LOCK:
             pending_count = len(steering) + len(follow_up)
         recovery = {} if os.environ.get("STUB_PI_RECOVERY_UNSUPPORTED") else {"checkpointRecovery": recovery_checkpoint(streaming)}
-        respond(cmd, t, data=dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery))
+        state = dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery)
+        embedded_levels = os.environ.get("STUB_PI_STATE_THINKING_LEVELS")
+        if embedded_levels is not None:
+            state["thinkingLevels"] = json.loads(embedded_levels)
+        if os.environ.get("STUB_PI_LEVELS_PENDING"):
+            state["thinkingLevelsPending"] = True
+        respond(cmd, t, data=state)
         if held_history_request is not None:
             respond(held_history_request, "get_messages", data={"messages": stale_history})
             held_history_request = None
@@ -1811,8 +1839,6 @@ for raw in sys.stdin.buffer:
         respond(cmd, t, data={"cancelled": False})
         emit({"type": "agent_settled"})
     elif t == "get_messages":
-        if os.environ.get("STUB_PI_HISTORY_GATE"):
-            wait_for_file(os.environ["STUB_PI_HISTORY_GATE"], timeout=60.0)
         history_gate = os.environ.get("STUB_PI_HISTORY_FAILURE_GATE")
         if history_gate and not os.path.exists(history_gate):
             respond(cmd, t, success=False, error="History temporarily unavailable")
@@ -1822,6 +1848,21 @@ for raw in sys.stdin.buffer:
                     wait_for_file(path)
                     emit({"type": "agent_end", "messages": [], "willRetry": False})
                 threading.Thread(target=history_ready, daemon=True).start()
+        elif history_failures_remaining > 0:
+            history_failures_remaining -= 1
+            respond(cmd, t, success=False, error="History temporarily unavailable")
+        elif os.environ.get("STUB_PI_HISTORY_GATE"):
+            wait_for_file(os.environ["STUB_PI_HISTORY_GATE"], timeout=60.0)
+            if isinstance(cmd.get("maxBytes"), int):
+                with out_lock:
+                    page = history_page(cmd.get("after"), cmd["maxBytes"], image_refs if cmd.get("images") == "refs" else (lambda m: m))
+                    if page is None:
+                        respond(cmd, t, success=False, error="history_changed")
+                    else:
+                        respond(cmd, t, data=page)
+            else:
+                with out_lock:
+                    respond(cmd, t, data={"messages": image_refs(MESSAGES) if cmd.get("images") == "refs" else MESSAGES})
         elif stale_history is not None:
             held_history_request = cmd
         elif fail_switched_history:
@@ -1848,8 +1889,8 @@ for raw in sys.stdin.buffer:
                  "fence": os.environ.get("STUB_PI_RESTART_FENCE", "b" * 64), "leafID": "stub-leaf"}}
         if reason := os.environ.get("STUB_PI_RESTART_REFUSAL"):
             state = {"version": 1, "refusal": reason}
-        if gate := os.environ.get("STUB_PI_RESTART_CHECK_GATE"):
-            def delayed_restart_check(command=cmd, data=state, filename=gate):
+        if restart_gate_path := os.environ.get("STUB_PI_RESTART_CHECK_GATE"):
+            def delayed_restart_check(command=cmd, data=state, filename=restart_gate_path):
                 wait_for_file(filename)
                 respond(command, "get_restart_recovery", data=data)
             threading.Thread(target=delayed_restart_check, daemon=True).start()
@@ -1954,7 +1995,13 @@ for raw in sys.stdin.buffer:
                 levels = table.get(STATE["model"]["id"], table.get("*", []))
             else:
                 levels = [level for level in spec.split(",") if level]
-            respond(cmd, t, data={"levels": levels})
+            thinking_levels_gate_path = os.environ.get("STUB_PI_THINKING_LEVELS_GATE")
+            gated_model = os.environ.get("STUB_PI_THINKING_LEVELS_GATE_MODEL")
+            if thinking_levels_gate_path and not thinking_levels_gate_used and (not gated_model or STATE["model"]["id"] == gated_model):
+                thinking_levels_gate_used = True
+                threading.Thread(target=delayed_thinking_levels_reply, args=(cmd, levels, thinking_levels_gate_path), daemon=True).start()
+            else:
+                respond(cmd, t, data={"levels": levels})
     elif t == "set_thinking_level":
         STATE["thinkingLevel"] = cmd.get("level")
         if os.path.exists("ignore-thinking-response-once"):
@@ -2082,7 +2129,8 @@ for raw in sys.stdin.buffer:
             sys.stderr.write("stub-pi: dying\n")
             sys.stderr.flush()
             sys.exit(3)
-        if "refuse" in message or os.path.exists("prompt-error"):
+        # A bare word: failure news quotes the stub's own "refused by the stub" and must not be refused itself.
+        if re.search(r"\brefuse\b", message) or os.path.exists("prompt-error"):
             error = "refused by the stub"
             if os.path.exists("prompt-error"):
                 with open("prompt-error") as f: error = f.read()
@@ -2157,16 +2205,14 @@ for raw in sys.stdin.buffer:
             respond(cmd, t)
             ui("notify", message="Continue requires message-free checkpoint recovery support.", notifyType="warning")
             continue
-        if re.search(r"tools:\d+", message):
+        if re.search(r"tools:\d+", message) or message.startswith(("quota-text", "recovered-quota-prose")):
             RUN["active"] = True
             respond(cmd, t)
             RUN["thread"] = threading.Thread(target=agent_run, args=((message, cmd.get("images") or [], now_ms()),), daemon=True)
             RUN["thread"].start()
             continue
-        # An Orchestrator's worker gets its brief with how to finish under it.
-        if message.startswith("stall\n"):
-            message = "stall"
-        if message in ("toolcall", "stall"):
+        # Preserve the full opening for receipt checks while recognizing reviewer stall briefs.
+        if message in ("toolcall", "stall") or message.startswith("stall\n") or "stall-review-pass" in message:
             RUN["active"] = True
             respond(cmd, t)
             RUN["thread"] = threading.Thread(target=toolcall_turn if message == "toolcall" else stall_turn, args=(message,), daemon=True)
@@ -2257,7 +2303,7 @@ for raw in sys.stdin.buffer:
             if "escaped-abort-hold" in message:
                 RUN.update(active=True, thread=turn_thread)
             turn_thread.start()
-        elif message == "provider-error":
+        elif message.startswith("provider-error"):
             turn_aborted = False
             turn_thread = threading.Thread(target=failed_turn, args=(message,), daemon=True)
             turn_thread.start()

@@ -281,3 +281,53 @@ actor WorktreeStorage {
         return inventory
     }
 }
+
+// A loop can lose admission or be stopped between worktree add and binding.
+// This rollback is only for an add we just completed, not a general delete.
+extension WorktreeStorage {
+    struct LoopCheckout: Sendable {
+        let path: String
+        fileprivate let repo: String
+        fileprivate let branch: String
+        fileprivate let commit: String
+        fileprivate let identity: String?
+    }
+
+    private func loopIdentity(_ path: String) -> String? {
+        var root = stat(), link = stat()
+        guard lstat(path, &root) == 0, root.st_mode & S_IFMT == S_IFDIR,
+              lstat(path + "/.git", &link) == 0, link.st_mode & S_IFMT == S_IFREG else { return nil }
+        return "\(root.st_dev):\(root.st_ino):\(root.st_birthtimespec):\(link.st_ino):\(link.st_ctimespec)"
+    }
+
+    func addLoopCheckout(repo: String, branch: String, from base: String?) throws -> LoopCheckout {
+        // Capture the intended commit before checkout hooks get a chance to change HEAD.
+        let ref = base ?? "HEAD"
+        let commit = try git(repo, ["rev-parse", "--verify", "--end-of-options", "\(ref)^{commit}"]).trimmingCharacters(in: .newlines)
+        let path = try GitWorktree.add(repo: repo, branch: branch, from: commit)
+        return LoopCheckout(path: path, repo: repo, branch: branch, commit: commit, identity: loopIdentity(path))
+    }
+
+    func rollbackLoopCheckout(_ checkout: LoopCheckout, state: @Sendable () -> ShepherdState) throws {
+        let path = PiHome.canonical(checkout.path)
+        guard let identity = checkout.identity, loopIdentity(checkout.path) == identity,
+              try GitWorktree.containsCheckout(repo: checkout.repo, checkout: path),
+              !inUse(path, state()), let open = openPaths(), !contains(open, under: path) else { throw unavailable }
+        try GitWorktree.verifyIdentity(worktree: path, repo: checkout.repo, branch: checkout.branch)
+        let admin = try git(path, ["rev-parse", "--absolute-git-dir"]).trimmingCharacters(in: .newlines)
+        guard !contains(open, under: admin),
+              try git(path, ["rev-parse", "HEAD"]).trimmingCharacters(in: .newlines) == checkout.commit,
+              try git(path, ["status", "--porcelain=v1", "--ignored=matching", "--untracked-files=all",
+                             "--ignore-submodules=none", "-z"]).isEmpty,
+              loopIdentity(path) == identity, !inUse(path, state()) else { throw unavailable }
+        // branch -d checks the primary HEAD (--no-track). If the fetched base
+        // is ahead, keep the registered pair for inspection rather than strand
+        // an unmerged branch. Git still checks at deletion time.
+        _ = try git(checkout.repo, ["merge-base", "--is-ancestor", checkout.commit, "HEAD"])
+        _ = try git(checkout.repo, ["worktree", "remove", "--", path])
+        if try git(checkout.repo, ["rev-parse", "--verify", "refs/heads/" + checkout.branch])
+            .trimmingCharacters(in: .newlines) == checkout.commit {
+            _ = try git(checkout.repo, ["branch", "-d", "--", checkout.branch])
+        }
+    }
+}

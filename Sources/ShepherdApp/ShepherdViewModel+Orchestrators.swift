@@ -1,8 +1,9 @@
-import Foundation
+import AppKit
 import ShepherdSidebar
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // Orchestrators stand where Projects were. Whether they exist is the local host's to say: it advertises `.orchestrators` only
 // while its own switch is on (`.orchestratorsExperiment` says it has the switch), and nothing here is a local preference. An
@@ -93,6 +94,14 @@ extension ShepherdViewModel {
                 case .design, .remoteDesign, .dispatch: return
                 }
             } catch { remoteActionError = "Couldn’t clear past work: \(error)" }
+        }
+    }
+
+    /// Opens the pull request a report of `row`'s names, while its work list still has it. It reads the workspace only as an open card asks.
+    func workReportPullRequests(_ row: SidebarRowID) -> WorkReportPullRequests {
+        WorkReportPullRequests(key: row) { [weak self] work, number in
+            guard let pull = self?.orchestrator(row)?[work]?.pullRequest, pull.number == number, let url = URL(string: pull.url) else { return nil }
+            return { NSWorkspace.shared.open(url) }
         }
     }
 

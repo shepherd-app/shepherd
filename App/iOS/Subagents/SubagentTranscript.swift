@@ -269,6 +269,8 @@ private struct SubagentTurnItem: View {
         case .steer(_, let text, let sentAt, _, _):
             SHUserBubble(text, timestamp: sentAt.map { nativeClockText($0, meridiem: false) }, note: "from parent", origin: .steered)
                 .frame(maxWidth: .infinity, alignment: .trailing)
+        case .workReports(_, let reports, let sentAt):
+            WorkReportCard<SHCodeBlock>(reports: reports, at: sentAt).equatable()
         case .compaction(let row):
             CompactionItem(row: row)
         case .question(let row):

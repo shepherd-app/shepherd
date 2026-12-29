@@ -24,6 +24,7 @@ import ShepherdCore
         let other = AgentID()
         try lead.add(.init(title: "B", brief: "Make", spaceID: space), at: now)
         _ = lead.claim(2, thread: other, branch: "b", at: now)
+        _ = lead.started(2, thread: other, model: nil)
         lead.turnFailed(other, "Failed", at: now)
         var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         let replay = try #require(OrchestratorWake.reserve(&restored, reconcile: true, newID: UUID()))
@@ -50,6 +51,289 @@ import ShepherdCore
         #expect(rebooted[1]?.reminderID == nil)
         _ = rebooted.stop(at: now)
         #expect(OrchestratorWake.reserve(&rebooted, reconcile: true, newID: UUID()) == nil)
+    }
+
+    @Test func interruptedWorkKeepsItsOperationAndRejectsChangedAssignments() throws {
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Change", brief: "Make", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "change", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.work[0].pullRequest = .init(number: 7, url: "pr", merged: false, head: nil, checks: .pending, availability: .open)
+
+        let pane = LeafPane(cwd: "/", agentID: worker)
+        let tab = Tab(spaceID: space, order: 0, layout: .leaf(pane))
+        var owner = Agent(id: AgentID(), name: "Owner", spaceID: space, tabID: TabID(), paneID: PaneID())
+        owner.orchestrator = lead
+        var agent = Agent(id: worker, name: "Worker", spaceID: space, tabID: tab.id, paneID: pane.id)
+        agent.piSessionID = "conversation"
+        var state = ShepherdState(tabs: [tab], agents: [owner, agent])
+        let item = try #require(lead[1])
+        var attempt = try #require(InterruptedWork(leadID: owner.id, item: item, state: state))
+
+        let operation = UUID()
+        let reserved = try #require(attempt.reserve(in: &lead, operation: operation))
+        attempt.item = reserved
+        state.agents[0].orchestrator = lead
+        let wake = try #require(OrchestratorWake.continuation(attempt))
+        #expect(wake.operation == operation)
+        let restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(restored[1]?.continuation?.operation == operation)
+
+        var checksOnly = restored
+        _ = checksOnly.pullRequestSeen(worker, .init(number: 7, url: "pr", merged: false, head: nil, checks: .passed, availability: .open), at: now)
+        #expect(attempt.matches(checksOnly), "A checks refresh does not replace the worker assignment.")
+
+        var firstHead = restored
+        _ = firstHead.pullRequestSeen(worker, .init(number: 7, url: "pr", merged: false, head: "abc", availability: .open), at: now)
+        #expect(attempt.matches(firstHead), "Learning the first head for the same legacy PR preserves its send fence.")
+        #expect(firstHead[1]?.continuation?.operation == operation)
+
+        var staleHead = firstHead
+        _ = staleHead.pullRequestSeen(worker, .init(number: 7, url: "pr", merged: false, head: "def", availability: .open), at: now)
+        #expect(!attempt.matches(staleHead))
+        var closed = firstHead
+        _ = closed.pullRequestSeen(worker, .init(number: 7, url: "pr", merged: false, head: "abc", availability: .closed), at: now)
+        #expect(!attempt.matches(closed))
+
+        var moved = state
+        moved.agents[1].spaceID = SpaceID()
+        #expect(!attempt.matches(moved))
+        var newConversation = state
+        newConversation.agents[1].piSessionID = "replacement"
+        #expect(!attempt.matches(newConversation))
+
+        var stopped = restored
+        _ = stopped.stop(at: now)
+        #expect(!attempt.matches(stopped))
+        _ = stopped.resume(at: now)
+        #expect(!attempt.matches(stopped))
+    }
+
+    @Test func abandonedReportsAreBudgetedAndOnlyOwnedFilesAreSwept() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let store = OrchestratorReports(root: root, owner: worker, archive: UUID())
+        func append() throws {
+            try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "findings")
+        }
+        try append()
+        let dir = store.directory
+        let report = dir.appendingPathComponent("001-2.report")
+        func temp() -> URL { dir.appendingPathComponent(UUID().uuidString) }
+        let orphan = temp(), unknown = temp(), linked = temp(), symlink = temp(), unsafe = temp()
+        let arbitrary = dir.appendingPathComponent("personal.report")
+        try fm.copyItem(at: report, to: orphan)
+        try fm.copyItem(at: report, to: unsafe)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unsafe.path)
+        let external = root.appendingPathComponent("external")
+        try fm.copyItem(at: report, to: external)
+        try fm.linkItem(at: external, to: linked)
+        try fm.createSymbolicLink(at: symlink, withDestinationURL: external)
+        for url in [unknown, arbitrary] {
+            try Data("unrelated".utf8).write(to: url)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        try OrchestratorReports.prune(root: root, keeping: [dir.lastPathComponent])
+        #expect(!fm.fileExists(atPath: orphan.path))
+        #expect(fm.fileExists(atPath: report.path))
+        try OrchestratorReports.prune(root: root, keeping: [])
+        #expect(!fm.fileExists(atPath: report.path))
+        for url in [external, linked, symlink, unknown, arbitrary, unsafe] { #expect(fm.fileExists(atPath: url.path)) }
+        try fm.removeItem(at: symlink)
+        for _ in 0..<4 {
+            let reserved = temp()
+            try Data("partial".utf8).write(to: reserved)
+            let handle = try FileHandle(forWritingTo: reserved)
+            try handle.truncate(atOffset: 8 * 1024 * 1024)
+            try handle.close()
+        }
+        #expect(throws: OrchestratorRefusal.self) { try append() }
+    }
+
+    @Test func removedFirstAndLastKeepStableNumbersForTargetAndReviewer() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Fix", brief: "Build", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "target", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Built", pullRequest: nil, at: now)
+        let second = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        let reader = AgentID()
+        _ = lead.claim(second, thread: reader, branch: "r2", at: now)
+        lead.turnEnded(reader, text: "Read", pullRequest: nil, at: now)
+        // The second admission stands in for a later head's reviewer: same archive, own row.
+        let third = try lead.add(.init(title: "Recheck", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(third, thread: AgentID(), branch: "r3", at: now)
+        let archive = try #require(lead[second]?.reviewArchive)
+        let store = OrchestratorReports(root: root, owner: worker, archive: archive)
+        try store.append(reviewer: second, thread: worker, target: 1, head: "a", status: .finished, body: "A")
+        try store.append(reviewer: second, thread: worker, target: 1, head: "a", status: .finished, body: "B")
+        try store.append(reviewer: third, thread: worker, target: 1, head: "a", status: .finished, body: "C")
+        try fm.removeItem(at: store.directory.appendingPathComponent("001-\(second).report"))
+        try fm.removeItem(at: store.directory.appendingPathComponent("003-\(third).report"))
+        let target = try #require(lead[1])
+        let page = try store.page(work: target, number: 2, offset: 0)
+        #expect(page.text == "B" && page.count == 1)
+        #expect(!page.render(in: lead).contains("Next:"))
+        #expect(throws: OrchestratorRefusal.self) { try store.page(work: target, number: 1, offset: 0) }
+        #expect(throws: OrchestratorRefusal.self) { try store.page(work: target, number: 3, offset: 0) }
+        let reviewer = try #require(lead[second])
+        #expect(try store.page(work: reviewer, number: 2, offset: 0).text == "B")
+        #expect(throws: OrchestratorRefusal.self) { try store.page(work: reviewer, number: 1, offset: 0) }
+        let other = try #require(lead[third])
+        #expect(throws: OrchestratorRefusal.self) { try store.page(work: other, number: 3, offset: 0) }
+    }
+
+    @Test func nextWriteAfterGapNeverReusesOrCollides() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Fix", brief: "Build", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "target", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Built", pullRequest: nil, at: now)
+        let second = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(second, thread: AgentID(), branch: "r", at: now)
+        let archive = try #require(lead[second]?.reviewArchive)
+        let store = OrchestratorReports(root: root, owner: worker, archive: archive)
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "A")
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "B")
+        try fm.removeItem(at: store.directory.appendingPathComponent("001-\(second).report"))
+        try fm.removeItem(at: store.directory.appendingPathComponent("002-\(second).report"))
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "D")
+        let dir = store.directory
+        #expect(!fm.fileExists(atPath: dir.appendingPathComponent("001-\(second).report").path))
+        #expect(!fm.fileExists(atPath: dir.appendingPathComponent("002-\(second).report").path))
+        #expect(fm.fileExists(atPath: dir.appendingPathComponent("003-\(second).report").path))
+        let target = try #require(lead[1])
+        #expect(try store.page(work: target, number: 3, offset: 0).text == "D")
+        #expect(throws: OrchestratorRefusal.self) { try store.page(work: target, number: 1, offset: 0) }
+        #expect(throws: OrchestratorRefusal.self) { try store.page(work: target, number: 2, offset: 0) }
+        let reread = OrchestratorReports(root: root, owner: worker, archive: archive)
+        try reread.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "E")
+        #expect(fm.fileExists(atPath: dir.appendingPathComponent("004-\(second).report").path))
+        #expect(try reread.page(work: target, number: 4, offset: 0).text == "E")
+    }
+
+    @Test func highestRemovedWithUnreadableCounterRefusesAppendButKeepsReads() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Fix", brief: "Build", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "target", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Built", pullRequest: nil, at: now)
+        let second = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(second, thread: AgentID(), branch: "r", at: now)
+        let archive = try #require(lead[second]?.reviewArchive)
+        let store = OrchestratorReports(root: root, owner: worker, archive: archive)
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "A")
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "B")
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "C")
+        let dir = store.directory
+        try fm.removeItem(at: dir.appendingPathComponent("003-\(second).report"))
+        try fm.removeItem(at: dir.appendingPathComponent("next"))
+        let target = try #require(lead[1])
+        #expect(throws: OrchestratorRefusal.self) {
+            try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "D")
+        }
+        #expect(!fm.fileExists(atPath: dir.appendingPathComponent("003-\(second).report").path))
+        #expect(try store.page(work: target, number: 1, offset: 0).text == "A")
+        #expect(try store.page(work: target, number: 2, offset: 0).text == "B")
+    }
+
+    @Test func tamperedLowCounterRefusesAppend() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let store = OrchestratorReports(root: root, owner: worker, archive: UUID())
+        try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "A")
+        try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "B")
+        try Data("1\n".utf8).write(to: store.directory.appendingPathComponent("next"))
+        #expect(throws: OrchestratorRefusal.self) {
+            try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "C")
+        }
+        #expect(fm.fileExists(atPath: store.directory.appendingPathComponent("002-2.report").path))
+    }
+
+    @Test func freshDirectoryStartsAtOneWithoutCounter() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let store = OrchestratorReports(root: root, owner: worker, archive: UUID())
+        try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "A")
+        #expect(fm.fileExists(atPath: store.directory.appendingPathComponent("001-2.report").path))
+        #expect(fm.fileExists(atPath: store.directory.appendingPathComponent("next").path))
+        let reread = OrchestratorReports(root: root, owner: worker, archive: store.archive)
+        try reread.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "B")
+        #expect(fm.fileExists(atPath: store.directory.appendingPathComponent("002-2.report").path))
+    }
+
+    @Test func pagedNavigationSkipsGaps() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Fix", brief: "Build", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "target", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Built", pullRequest: nil, at: now)
+        let second = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(second, thread: AgentID(), branch: "r", at: now)
+        let archive = try #require(lead[second]?.reviewArchive)
+        let store = OrchestratorReports(root: root, owner: worker, archive: archive)
+        for body in ["A", "B", "C", "D"] {
+            try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: body)
+        }
+        try fm.removeItem(at: store.directory.appendingPathComponent("001-\(second).report"))
+        try fm.removeItem(at: store.directory.appendingPathComponent("003-\(second).report"))
+        let target = try #require(lead[1])
+        let page = try store.page(work: target, number: 2, offset: 0)
+        #expect(page.text == "B" && page.count == 2)
+        #expect(page.render(in: lead).contains("Next: report 4, offset 0."))
+        let last = try store.page(work: target, number: 4, offset: 0)
+        #expect(last.text == "D" && !last.render(in: lead).contains("Next:"))
+    }
+
+    @Test func firstAccessibleReportRespectsViewAndGaps() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Fix", brief: "Build", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "target", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Built", pullRequest: nil, at: now)
+        let second = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        let reader = AgentID()
+        _ = lead.claim(second, thread: reader, branch: "r2", at: now)
+        lead.turnEnded(reader, text: "Read", pullRequest: nil, at: now)
+        let third = try lead.add(.init(title: "Recheck", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(third, thread: AgentID(), branch: "r3", at: now)
+        let archive = try #require(lead[second]?.reviewArchive)
+        let store = OrchestratorReports(root: root, owner: worker, archive: archive)
+        #expect(store.first(work: try #require(lead[1])) == nil)
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "A")
+        try store.append(reviewer: third, thread: worker, target: 1, head: nil, status: .finished, body: "C")
+        try fm.removeItem(at: store.directory.appendingPathComponent("001-\(second).report"))
+        #expect(store.first(work: try #require(lead[1])) == 2)
+        #expect(store.first(work: try #require(lead[second])) == nil)
+        #expect(store.first(work: try #require(lead[third])) == 2)
+        let foreign = OrchestratorReports(root: root, owner: worker, archive: UUID())
+        #expect(foreign.first(work: try #require(lead[1])) == nil)
     }
 
     @Test func exhaustedReminderNamesHumanDecisionInsteadOfStrandedReviewer() throws {

@@ -548,6 +548,40 @@ struct HostHandoffTests {
         }
     }
 
+    @Test func queuedOrchestratorContinuationDoesNotGainAuthorityInTheNextBuild() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                let old = try ScratchServer.fresh()
+                let pi = try await PiAgent.launch(on: old)
+                _ = try await pi.ready()
+                let authorizationID = UUID()
+                let messageID = UUID()
+                let text = "queued orchestrator continuation"
+                await old.server.enqueueValue {
+                    guard let thread = old.server.rpcThread(forAgent: pi.agent.id) else { return }
+                    thread.queuedAuthorizations[authorizationID] = { true }
+                    thread.items.append(RPCThreadState.QueueItem(
+                        entry: NativeQueuedMessage(id: messageID, text: text, sentAt: Date().timeIntervalSince1970 * 1000),
+                        images: [], authorizationIDs: [authorizationID]))
+                    thread.commit()
+                }
+                let next = try await HostHandoffTests.handOver(old)
+                defer { next.stop() }
+                let after = PiAgent(host: next, agent: pi.agent, sessionID: pi.sessionID, log: pi.log)
+                _ = try await after.ready()
+                await next.server.enqueueValue { next.server.rpcThread(forAgent: pi.agent.id)?.drainIfReady() }
+                let snapshot = try await after.snapshot()
+                #expect(!snapshot.messages.contains { message in
+                    message.blocks.contains { $0.text.contains(text) }
+                })
+                #expect(snapshot.queue?.items.contains { $0.id == messageID } == true,
+                        "uncertain authorization stays queued for a person to inspect")
+                #expect(snapshot.queue?.paused == true)
+                #expect(snapshot.queue?.notice?.localizedCaseInsensitiveContains("authorization") == true)
+            }
+        }
+    }
+
     /// A deleted design is held in memory for Undo, so the host waits out that window instead of completing the deletion.
     @Test func aDeletedDesignHoldsTheUpdateBackUntilUndoCloses() async throws {
         let host = try ScratchServer.fresh()
@@ -582,5 +616,175 @@ struct HostHandoffTests {
         #expect(HostHandoff.accepts(bundle))
         info([HostHandoff.acceptsKey: HostHandoff.version + 1])
         #expect(!HostHandoff.accepts(bundle))
+    }
+
+    /// A staged pick crosses an update with the hold it reviewed: the reviewed Retry still
+    /// authorizes and sends once on the picked harness. A build that hands over less still
+    /// runs the choice the agent record carries, with the pre-update identity stale.
+    @Test func aStagedPickAndItsHoldCrossAnUpdate() async throws {
+        // In processes of their own: a server frozen for good would hold up the tests beside it.
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                try await HostHandoffTests.stagedPickCrosses(editing: { _ in }, oldBuild: false)
+            }
+        }
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                try await HostHandoffTests.stagedPickCrosses(editing: {
+                    $0.held.stagedPicks = nil
+                    for index in $0.held.kept.indices { $0.held.kept[index].revision = nil }
+                }, oldBuild: true)
+            }
+        }
+    }
+
+    @MainActor
+    private static func stagedPickCrosses(editing edit: @Sendable (inout HostHandoff) -> Void, oldBuild: Bool) async throws {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("handoff-staged")
+        let setup = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let old = try ScratchServer(dir: dir, pi: setup)
+        let log = dir.appendingPathComponent("input.log")
+        old.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
+            "STUB_PI_LOG": log.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+        old.server.setHarnesses(["kestrel": true])
+        let space = Space(name: "scratch", path: dir.path)
+        try await old.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await old.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        try await eventuallyOnMain("can't start") { old.server.state.agents.first { $0.id == id }?.startPhase == .cantStart }
+        guard case .snapshot(let failed) = try await old.server.nativeThread(agentID: id, request: .snapshot()),
+              let held = failed.startProblem?.heldOpening else {
+            Issue.record("no held opening before the update"); return
+        }
+        let staged = try await old.server.nativeThread(agentID: id, request: .setModel(expectedSessionID: "",
+            generation: "", operationID: UUID(), model: "kestrel:fixture/fixture"))
+        guard case .accepted = staged else { Issue.record("pick not staged: \(staged)"); return }
+
+        let next = try await HostHandoffTests.handOver(old, configure: { server in
+            server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
+                "STUB_PI_LOG": log.path,
+                "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            server.setHarnesses(["kestrel": true])
+        }, edit: edit)
+        defer { next.stop() }
+        #expect(next.server.state.agents.first { $0.id == id }?.engine == .kestrel)
+        guard case .snapshot(let snapshot) = try await next.server.nativeThread(agentID: id, request: .snapshot()),
+              let crossed = snapshot.startProblem?.heldOpening else {
+            Issue.record("no held opening after the update"); return
+        }
+        #expect(crossed == held || oldBuild, "the hold keeps its identity across the update")
+        let threads = ThreadHosting(defaults: {
+            .init(model: nil, thinking: .low, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: {
+            var retry = AgentLaunchSettings()
+            retry.childEnvironment = ["STUB_PI_LOG": log.path]
+            return retry
+        }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        if oldBuild {
+            do {
+                try await next.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: threads)
+                Issue.record("pre-update retry went without its revision")
+            } catch let error as RemoteCreateAgentError {
+                #expect(error.message.contains("stale"))
+            }
+        }
+        try await next.server.perform(.restartPi(newConversation: false, retry: oldBuild ? nil : held), on: id, hosting: threads)
+        try await eventuallyOnMain("started") { next.server.state.agents.first?.startPhase == nil }
+        let agent = try #require(next.server.state.agents.first)
+        #expect(agent.engine == .kestrel)
+        let session = try #require(next.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: next, agent: agent, sessionID: session, log: log)
+        try await eventuallyOnMain("the held message") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 first" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 first" }.count == 1)
+    }
+
+    /// Operation answers cross an update too: replaying a superseded stage after one
+    /// answers as it did instead of replacing the newer choice, which Retry then runs.
+    @Test func aSupersededStageReplayedAfterAnUpdateCannotReplaceTheNewerChoice() async throws {
+        // In a process of its own: a server frozen for good would hold up the tests beside it.
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                try await HostHandoffTests.supersededReplayAfterHandoff()
+            }
+        }
+    }
+
+    @MainActor
+    private static func supersededReplayAfterHandoff() async throws {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("handoff-replay")
+        let setup = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let old = try ScratchServer(dir: dir, pi: setup)
+        let log = dir.appendingPathComponent("input.log")
+        old.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
+            "STUB_PI_LOG": log.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+        old.server.setHarnesses(["kestrel": true])
+        let space = Space(name: "scratch", path: dir.path)
+        try await old.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await old.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        try await eventuallyOnMain("can't start") { old.server.state.agents.first { $0.id == id }?.startPhase == .cantStart }
+        guard case .snapshot(let failed) = try await old.server.nativeThread(agentID: id, request: .snapshot()),
+              let held = failed.startProblem?.heldOpening else {
+            Issue.record("no held opening before the update"); return
+        }
+        let first = UUID(), second = UUID()
+        guard case .accepted = try await old.server.nativeThread(agentID: id, request: .setModel(
+            expectedSessionID: "", generation: "", operationID: first, model: "stub/model-b")) else {
+            Issue.record("first pick not staged"); return
+        }
+        guard case .accepted = try await old.server.nativeThread(agentID: id, request: .setModel(
+            expectedSessionID: "", generation: "", operationID: second, model: "kestrel:fixture/fixture")) else {
+            Issue.record("second pick not staged"); return
+        }
+
+        let next = try await HostHandoffTests.handOver(old, configure: { server in
+            server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
+                "STUB_PI_LOG": log.path,
+                "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+            server.setHarnesses(["kestrel": true])
+        })
+        defer { next.stop() }
+        // The superseded operation replays its answer; the newer choice stands.
+        let replayed = try await next.server.nativeThread(agentID: id, request: .setModel(
+            expectedSessionID: "", generation: "", operationID: first, model: "stub/model-b"))
+        guard case .accepted(let answered) = replayed, answered == first else {
+            Issue.record("superseded replay answered differently: \(replayed)"); return
+        }
+        #expect(next.server.state.agents.first { $0.id == id }?.engine == .kestrel)
+        #expect(next.server.state.agents.first { $0.id == id }?.model == "fixture/fixture")
+        guard case .snapshot(let snapshot) = try await next.server.nativeThread(agentID: id, request: .snapshot()),
+              let crossed = snapshot.startProblem?.heldOpening, crossed == held else {
+            Issue.record("the hold changed across the update"); return
+        }
+        let threads = ThreadHosting(defaults: {
+            .init(model: nil, thinking: .low, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: {
+            var retry = AgentLaunchSettings()
+            retry.childEnvironment = ["STUB_PI_LOG": log.path]
+            return retry
+        }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        try await next.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: threads)
+        try await eventuallyOnMain("started") { next.server.state.agents.first?.startPhase == nil }
+        let agent = try #require(next.server.state.agents.first)
+        let session = try #require(next.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: next, agent: agent, sessionID: session, log: log)
+        try await eventuallyOnMain("the held message") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 first" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 first" }.count == 1)
     }
 }

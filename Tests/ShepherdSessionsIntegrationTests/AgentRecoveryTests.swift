@@ -17,12 +17,18 @@ struct AgentRecoveryTests {
         AgentRecoveryStore(directory: host.dir.appendingPathComponent("agent-recovery"))
     }
 
-    /// Copies only the durable files, before any shutdown: the snapshot gets no graceful-quit callbacks.
+    /// Copies durable state, recovery, and transcript-origin files before shutdown, with no graceful-quit callbacks.
     private func crashCopy(of h: ScratchServer) throws -> URL {
         let directory = try makeScratchDirectory("recover")
         try FileManager.default.copyItem(at: h.stateURL, to: directory.appendingPathComponent("state.json"))
-        try FileManager.default.copyItem(at: h.dir.appendingPathComponent("agent-recovery"),
-                                        to: directory.appendingPathComponent("agent-recovery"))
+        let recovery = h.dir.appendingPathComponent("agent-recovery")
+        if FileManager.default.fileExists(atPath: recovery.path) {
+            try FileManager.default.copyItem(at: recovery, to: directory.appendingPathComponent("agent-recovery"))
+        }
+        let origins = h.dir.appendingPathComponent("thread-origins")
+        if FileManager.default.fileExists(atPath: origins.path) {
+            try FileManager.default.copyItem(at: origins, to: directory.appendingPathComponent("thread-origins"))
+        }
         return directory
     }
 
@@ -216,12 +222,13 @@ struct AgentRecoveryTests {
             #expect(latest.queue?.items.map(\.id) == [operation])
             #expect(latest.queue?.items.first?.workReports == [report])
             #expect(try await restored.thread { wake.survived(in: $0) })
-            // Even a byte-identical human edit strips the worker proof despite keeping the operation ID.
-            #expect(try await restored.queue(.edit(id: operation, text: body), from: latest).failureCode == nil)
-            let edited = try await restored.snapshot { $0.queue?.items.first?.workReportBatch == nil }
-            #expect(edited.queue?.items.map(\.id) == [operation])
-            #expect(try await restored.thread { !wake.survived(in: $0) })
-            #expect(try await restored.queue(.delete(id: operation), from: edited).failureCode == nil)
+            // Report cards are read-only: an edit can't turn worker words into human input or transfer their proof.
+            #expect(try await restored.queue(.edit(id: operation, text: body), from: latest).failureCode == "read_only")
+            let unchanged = try await restored.snapshot { $0.queue?.items.first?.workReportBatch == batch }
+            #expect(unchanged.queue?.items.map(\.id) == [operation])
+            #expect(unchanged.queue?.items.first?.workReportBatch == batch)
+            #expect(try await restored.thread { wake.survived(in: $0) })
+            #expect(try await restored.queue(.delete(id: operation), from: unchanged).failureCode == nil)
             if !evicted {
                 #expect(try await restored.thread { $0.origins["user:1000"]?.operationID == operation })
                 // Same bare ID still suffices for an ordinary continuation, not a report.
@@ -266,6 +273,313 @@ struct AgentRecoveryTests {
             state.agents[index].orchestrator = candidate
             return wake
         }
+    }
+
+    private func reserveInterruptedWork(on pi: PiAgent, operation: UUID) async throws -> (owner: AgentID, wake: OrchestratorWake) {
+        try await pi.bindPane()
+        let ready = try await pi.ready()
+        let worker = pi.agent.id
+        let owner = Fixture.agent(in: try #require(pi.server.state.spaces.first { $0.id == pi.agent.spaceID }), name: "Lead")
+        var lead = OrchestratorLead()
+        let work = try lead.add(.init(title: "Change", brief: "Make", spaceID: pi.agent.spaceID), at: Date())
+        _ = lead.claim(work, thread: worker, branch: "change", at: Date())
+        _ = lead.started(work, thread: worker, model: nil)
+        lead.work[0].continuation = .init(operation: operation, conversation: ready.piSessionID)
+        var ownerAgent = owner.agent
+        ownerAgent.orchestrator = lead
+        try await pi.server.addAgent(ownerAgent, withTab: owner.tab)
+        try await pi.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == worker }) else { throw SessionServerError.noSuchAgent(worker) }
+            state.agents[index].piSessionID = ready.piSessionID
+        }
+        let state = pi.server.state
+        let row = try #require(state.agents.first { $0.id == ownerAgent.id }?.orchestrator?[work])
+        var attempt = try #require(InterruptedWork(leadID: ownerAgent.id, item: row, state: state))
+        attempt.generation = ready.generation
+        return (ownerAgent.id, try #require(OrchestratorWake.continuation(attempt)))
+    }
+
+    @Test(arguments: [false, true])
+    func interruptedContinuationReusesItsOperationAcrossCrash(afterSend: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let messages = h.dir.appendingPathComponent("saved.json")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": messages.path], engine: .kestrel)
+        _ = try await pi.ready()
+        let operation = UUID()
+        let (owner, original) = try await reserveInterruptedWork(on: pi, operation: operation)
+        if afterSend {
+            #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: OrchestratorText.interrupted, wake: original))
+            _ = try await pi.snapshot("the interrupted continuation to reach the transcript") {
+                !$0.running && $0.messages.contains { $0.operationID == operation }
+            }
+            #expect(pi.stdin("prompt").count == 1)
+            let queued = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: operation, text: OrchestratorText.interrupted,
+                                                                               sentAt: Date().timeIntervalSince1970 * 1000), images: [])
+            try store(h).save(.init(sessionID: "stub-session", active: false, items: [queued], pending: [], paused: true,
+                                    mode: .oneAtATime), for: pi.agent.id)
+        }
+        h.server.originStore.flush()
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: directory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path])
+        let ready = try await restored.ready()
+        try await restored.historySettled()
+        let expectedSession = restored.sessionID, expectedConversation = ready.piSessionID
+        let receiptState = try await restored.thread { thread in
+            (thread.session.id == expectedSession, thread.session.isAlive, thread.isServable, !thread.historyUnread,
+             thread.piSessionID == expectedConversation,
+             thread.items.contains { $0.entry.id == operation }, thread.operationsByEntry.values.contains(operation),
+             thread.origins.values.contains { $0.operationID == operation }, thread.history.contains { $0.operationID == operation })
+        }
+        if afterSend {
+            #expect(receiptState.0 && receiptState.1 && receiptState.2 && receiptState.3 && receiptState.4,
+                    "The restarted worker must have a readable live session before receipt reconciliation: \(receiptState)")
+            #expect(receiptState.6 || receiptState.7 || receiptState.8,
+                    "A consumed operation receipt must survive in the operation map, transcript, or origin mapping: \(receiptState)")
+        }
+        let hosting = ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        await MainActor.run {
+            restarted.server.serveThreads(hosting)
+            restarted.server.serveOrchestrators(hosting)
+        }
+        await restarted.server.orchestratorDesk?.continueInterrupted(after: 0)
+        if afterSend {
+            #expect(restored.stdin("prompt").isEmpty, "A saved receipt must suppress a duplicate after restart.")
+            let work = try #require(restarted.server.state.agents.first { $0.id == owner }?.orchestrator?[1])
+            #expect(work.state == .working, "Confirmed transcript delivery must not become a needs-you interruption.")
+            let saved = try #require(try store(restarted).checkpoint(for: pi.agent.id))
+            #expect(saved.paused && saved.items.map(\.entry.id) == [operation], "The paused queue remains intact.")
+        } else {
+            let delivered = try await restored.snapshot("the continuation receipt after restart") {
+                !$0.running && $0.messages.contains { $0.operationID == operation }
+            }
+            #expect(delivered.messages.filter { $0.operationID == operation }.count == 1)
+        }
+        await restarted.server.orchestratorDesk?.continueInterrupted(after: 0)
+        #expect(restored.stdin("prompt").count == (afterSend ? 0 : 1))
+    }
+
+    @Test func interruptedRecoveryRetriesAfterTransientUnreadStartupHistory() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let messages = h.dir.appendingPathComponent("saved.json")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": messages.path], engine: .kestrel)
+        _ = try await pi.ready()
+        let operation = UUID()
+        let (owner, _) = try await reserveInterruptedWork(on: pi, operation: operation)
+        let historyGate = h.dir.appendingPathComponent("history-gate")
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: directory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: [
+            "STUB_PI_MESSAGES_FILE": messages.path,
+            "STUB_PI_HISTORY_GATE": historyGate.path,
+            "STUB_PI_HISTORY_FAILURES": "1"
+        ])
+        _ = try await restored.snapshot("startup history to fail once") { $0.clips?.history == true }
+        let hosting = ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        await MainActor.run {
+            restarted.server.serveThreads(hosting)
+            restarted.server.serveOrchestrators(hosting)
+        }
+        let recovery = Task { await restarted.server.orchestratorDesk?.continueInterrupted(after: 0) }
+        try await eventually("recovery to begin its bounded history read") {
+            try await restored.thread { $0.historyWorkPending }
+        }
+        try Data().write(to: historyGate)
+        await recovery.value
+
+        let delivered = try await restored.snapshot("the continuation after history becomes readable") {
+            !$0.running && $0.messages.filter { $0.operationID == operation }.count == 1
+        }
+        #expect(delivered.messages.filter { $0.operationID == operation }.count == 1)
+        #expect(restored.stdin("prompt").count == 1)
+        #expect(restarted.server.state.agents.first { $0.id == owner }?.orchestrator?[1]?.state == .working)
+    }
+
+    @Test func pausedQueuedContinuationNeedsThePersonWithoutReplayingAfterRestart() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: .kestrel)
+        _ = try await pi.ready()
+        let operation = UUID()
+        let (owner, _) = try await reserveInterruptedWork(on: pi, operation: operation)
+        let queued = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: operation, text: OrchestratorText.interrupted,
+                                                                           sentAt: Date().timeIntervalSince1970 * 1000), images: [],
+                                               authorizationIDs: [UUID()])
+        try store(h).save(.init(sessionID: "stub-session", active: false, items: [queued], pending: [], paused: true,
+                                mode: .oneAtATime), for: pi.agent.id)
+        h.server.originStore.flush()
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: directory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let held = try await restored.snapshot("paused continuation restored as queued") {
+            $0.queue?.paused == true && $0.queue?.items.map(\.id) == [operation]
+        }
+        try await restored.historySettled()
+        #expect(held.queue?.items.map(\.id) == [operation])
+        #expect(restored.stdin("prompt").isEmpty && restored.stdin("resume_session").isEmpty)
+
+        let hosting = ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        await MainActor.run {
+            restarted.server.serveThreads(hosting)
+            restarted.server.serveOrchestrators(hosting)
+        }
+        await restarted.server.orchestratorDesk?.continueInterrupted(after: 0)
+
+        let work = try #require(restarted.server.state.agents.first { $0.id == owner }?.orchestrator?[1])
+        #expect(work.state == .needsYou && work.continuation == nil)
+        #expect(restarted.server.state.agents.first { $0.id == owner }?.orchestrator?.updates.contains { $0.work == 1 && $0.kind == .needsYou } == true)
+        #expect(restored.stdin("prompt").isEmpty && restored.stdin("resume_session").isEmpty,
+                "An uncertain paused operation is never replayed.")
+        let saved = try #require(try store(restarted).checkpoint(for: pi.agent.id))
+        #expect(saved.paused && saved.items.map(\.entry.id) == [operation], "The user's queue is preserved.")
+        await restarted.server.orchestratorDesk?.continueInterrupted(after: 0)
+        #expect(restored.stdin("prompt").isEmpty)
+    }
+
+    @Test func pausedDurableLeadWakeRebindsAndDrainsOnceAfterRestart() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let messages = h.dir.appendingPathComponent("lead-messages.json")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": messages.path], engine: .kestrel)
+        let ready = try await pi.ready()
+        let wake = try await reserveReview(on: pi, target: AgentID())
+        let report = try #require(wake.report)
+        let authorizationID = UUID()
+        let row = RPCThreadState.QueueItem(
+            entry: NativeQueuedMessage(id: wake.operation, text: report.text,
+                                       sentAt: Date().timeIntervalSince1970 * 1000),
+            images: [], workReportBatch: report.batch, authorizationIDs: [authorizationID])
+        try store(h).save(.init(sessionID: ready.piSessionID, active: false, items: [row], pending: [], paused: true,
+                               mode: .oneAtATime), for: pi.agent.id)
+        h.server.originStore.flush()
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: directory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path])
+        let paused = try await restored.snapshot("the durable lead wake to restore paused") {
+            $0.queue?.paused == true && $0.queue?.items.map(\.id) == [wake.operation]
+        }
+        let fence = OrchestratorDeliveryFence()
+        let permit = try #require(fence.permit(for: pi.agent.id))
+        let authorization = fence.authorization(for: permit)
+
+        #expect(!(await restarted.server.pushMessage(toAgent: pi.agent.id, text: report.text, wake: wake,
+                                                      authorizedBy: pi.agent.id, authorization: authorization)),
+                "Restoring queue authority does not acknowledge an unconsumed paused send.")
+        #expect(try await restored.thread { $0.queueAuthorization($0.items)() },
+                "The exact wake receives a fresh scoped runtime authority after restart.")
+        #expect(try await restored.thread { wake.survived(in: $0) })
+        #expect(restarted.server.state.agents.first { $0.id == pi.agent.id }?.orchestrator?.updates.contains { $0.deliveryID == wake.operation } == true)
+        #expect(restored.stdin("prompt").isEmpty)
+
+        #expect(try await restored.queue(.sendNow(ids: [wake.operation]), from: paused).failureCode == nil)
+        let delivered = try await restored.snapshot("the reauthorized lead wake to drain once") {
+            !$0.running && $0.queue?.items.isEmpty == true && $0.messages.contains { $0.operationID == wake.operation }
+        }
+        #expect(delivered.messages.filter { $0.operationID == wake.operation }.count == 1)
+        #expect(await restarted.server.pushMessage(toAgent: pi.agent.id, text: report.text, wake: wake,
+                                                   authorizedBy: pi.agent.id, authorization: authorization),
+                "The consumed receipt is safe to acknowledge after the queue drains.")
+        let acknowledged = try await restarted.server.commitStateOffQueue { state -> Bool in
+            guard let index = state.agents.firstIndex(where: { $0.id == pi.agent.id }),
+                  var lead = state.agents[index].orchestrator else { return false }
+            wake.acknowledgeNews(in: &lead)
+            state.agents[index].orchestrator = lead
+            return !lead.updates.contains { $0.deliveryID == wake.operation }
+        }
+        #expect(acknowledged)
+        #expect(restored.stdin("prompt").count == 1)
+    }
+
+    @Test func missingPausedAuthorizationSurfacesUncertaintyInsteadOfSending() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: .kestrel)
+        let ready = try await pi.ready()
+        let operation = UUID()
+        let row = RPCThreadState.QueueItem(
+            entry: NativeQueuedMessage(id: operation, text: "protected input", sentAt: Date().timeIntervalSince1970 * 1000),
+            images: [], authorizationIDs: [UUID()])
+        try store(h).save(.init(sessionID: ready.piSessionID, active: false, items: [row], pending: [], paused: true,
+                               mode: .oneAtATime), for: pi.agent.id)
+        h.server.originStore.flush()
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: directory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let paused = try await restored.snapshot("the protected input to restore paused") {
+            $0.queue?.paused == true && $0.queue?.items.map(\.id) == [operation]
+        }
+        _ = try await restored.queue(.sendNow(ids: [operation]), from: paused)
+        let held = try await restored.snapshot("an input without its old authority to stay held") {
+            $0.queue?.paused == true && $0.queue?.items.map(\.id) == [operation]
+                && $0.queue?.notice?.localizedCaseInsensitiveContains("restart") == true
+        }
+        #expect(held.queue?.notice?.localizedCaseInsensitiveContains("authorization") == true)
+        #expect(restored.stdin("prompt").isEmpty)
+    }
+
+    @Test func stopThenResumeCannotRebindARevokedQueuedWakeAuthorization() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: .kestrel)
+        let ready = try await pi.ready()
+        let wake = try await reserveReview(on: pi, target: AgentID())
+        let report = try #require(wake.report)
+        let authorizationID = UUID()
+        let row = RPCThreadState.QueueItem(
+            entry: NativeQueuedMessage(id: wake.operation, text: report.text,
+                                       sentAt: Date().timeIntervalSince1970 * 1000),
+            images: [], workReportBatch: report.batch, authorizationIDs: [authorizationID])
+        let fence = OrchestratorDeliveryFence()
+        let originalPermit = try #require(fence.permit(for: pi.agent.id))
+        let revokedAuthorization = fence.authorization(for: originalPermit)
+        try await h.server.enqueue { @Sendable in
+            guard let thread = h.server.rpcThread(forAgent: pi.agent.id) else { throw SessionServerError.noSuchAgent(pi.agent.id) }
+            thread.items = [row]
+            thread.paused = true
+            thread.queuedAuthorizations[authorizationID] = revokedAuthorization
+            thread.commit()
+        }
+        fence.stop(pi.agent.id)
+        fence.resume(pi.agent.id)
+        let resumedPermit = try #require(fence.permit(for: pi.agent.id))
+        let freshAuthorization = fence.authorization(for: resumedPermit)
+
+        #expect(!(await h.server.pushMessage(toAgent: pi.agent.id, text: report.text, wake: wake,
+                                              authorizedBy: pi.agent.id, authorization: freshAuthorization)),
+                "A new permit cannot replace an existing revoked closure on the durable row.")
+        let state = try await h.server.enqueue { @Sendable in
+            guard let thread = h.server.rpcThread(forAgent: pi.agent.id) else { throw SessionServerError.noSuchAgent(pi.agent.id) }
+            return (thread.queuedAuthorizations[authorizationID]?() == false,
+                    thread.items.map(\.entry.id), thread.paused)
+        }
+        #expect(state.0 && state.1 == [wake.operation] && state.2)
+        #expect(pi.stdin("prompt").isEmpty)
     }
 
     @Test func consumedBatchSurvivesLatePullAndLegacyReviewUpgrade() async throws {
@@ -660,7 +974,9 @@ struct AgentRecoveryTests {
         h.stop(keepFiles: true)
         let restarted = try ScratchServer(dir: crashDirectory)
         defer { restarted.stop() }
-        let restored = try await resume(pi, on: restarted)
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_SKIP_START_GATE": "1"])
+        _ = try await restored.ready()
+        try await restored.historySettled()
         let paused = try await restored.snapshot { $0.queue?.paused == true && $0.queue?.items.count == 2 }
         let rows = try #require(paused.queue?.items)
         #expect(rows.map(\.text) == ["tools:0 hold-start", "then the docs"])
@@ -668,11 +984,20 @@ struct AgentRecoveryTests {
 
         _ = try await restored.queue(.setMode(mode: .all), from: paused)
         _ = try await restored.queue(.sendNow(ids: rows.map(\.id)), from: paused)
-        FileManager.default.createFile(atPath: crashDirectory.appendingPathComponent("start").path, contents: nil)
         let first = try #require(try await restored.waitForStdin("prompt")["message"] as? String)
         let parsed = try #require(BrowserElementFence.parse(first))
         #expect(parsed.elements == [element] && parsed.text == "tools:0 hold-start")
-        let second = try await restored.waitForStdin("prompt", count: 2)
+        let second: [String: Any]
+        do {
+            second = try await restored.waitForStdin("prompt", count: 2)
+        } catch {
+            let state = try await restored.thread { thread in
+                (thread.running, thread.paused, thread.stopRequested,
+                 thread.items.map(\.entry.text), thread.dispatches.map(\.id))
+            }
+            Issue.record("Second dispatch state: running=\(state.0), paused=\(state.1), stopped=\(state.2), queued=\(state.3), dispatches=\(state.4), stdin=\(restored.stdin("prompt").count)")
+            throw error
+        }
         #expect(second["message"] as? String == "then the docs")
     }
 

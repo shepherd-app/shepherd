@@ -57,9 +57,15 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var text: String
         var delivery: AgentMessageDelivery
         var fleetResultID: UUID?
+        var automationDelivery: UUID?
+        var scope: AutomationDeliveryScope?
         var workReportBatch: NativeWorkReportBatch?
         var received: Bool
         var dispatched: Bool
+        var expectedPiSessionID: String? = nil
+        var expectedGeneration: String? = nil
+        var expectedEngine: AgentEngine? = nil
+        var expectedModel: String? = nil
     }
 
     /// An agent whose engine stopped, with the messages it never read: they go to the engine Retry starts.
@@ -67,6 +73,9 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var session: SessionID
         var problem: NativeStartProblem?
         var openingPrompts: [RPCThreadState.QueueItem]
+        /// The held set's identity revision. Nil from a build that hands none over: the hold
+        /// reads as new, and Retries reviewed before the update read as stale.
+        var revision: UUID?
     }
 
     /// A move to another harness that waits for its run's next boundary.
@@ -85,6 +94,12 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var assignment: MCPRefreshAssignmentFence?
     }
 
+    /// A hand-off's answer by its operation.
+    struct SwitchResult: Codable {
+        var id: UUID
+        var result: NativeThreadResult
+    }
+
     /// What the server itself holds for its agents, beside their threads.
     struct Held: Codable {
         var deliveries: [Delivery] = []
@@ -98,6 +113,13 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var continueOnSwitchedAccount: Set<AgentID> = []
         /// Optional so a host built before MCP refresh handoff can still be adopted.
         var mcpRefreshes: [MCPRefresh]?
+        var automationDeliveryScopes: [UUID: AutomationDeliveryScope]? = nil
+        /// A stopped card's staged model picks, by agent. Nil from a build that hands
+        /// none over: the agent record still carries the choice, without its operation.
+        var stagedPicks: [AgentID: StagedModelPick]?
+        /// A hand-off's answer by its operation, so a replay after the update answers the
+        /// same instead of moving or staging again. Nil from a build that hands none over.
+        var completedSwitches: [SwitchResult]?
     }
 
     var version = HostHandoff.version

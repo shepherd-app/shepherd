@@ -150,6 +150,10 @@ extension ShepherdViewModel {
         do {
             _ = try await loopRequest(key, request)
         } catch RemoteHostClientError.rejected(RemoteAutomationRequest.staleRevisionCode, _) {
+            if case .reviewed = request {
+                if key.host == PageHost.localID { await loadLocalAutomationRuns() }
+                else { await loadRemoteAutomationRuns(key) }
+            }
             throw AgentStartFailure(message: "The cycle moved on while you looked. It shows where it stands now.")
         } catch {
             throw AgentStartFailure(message: AutomationsModel.failureText(request, error))
@@ -159,6 +163,11 @@ extension ShepherdViewModel {
     /// A control from a page (Explore, Dismiss, Retry step, Stop cycle, journal edits, Read now): a
     /// refusal shows the failed-action dialog.
     func performLoopControl(_ key: AutomationKey, _ request: RemoteAutomationRequest) {
+        if case .retryStep = request { requestDelivery(key, request) }
+        else { sendReviewedLoopControl(key, request) }
+    }
+
+    func sendReviewedLoopControl(_ key: AutomationKey, _ request: RemoteAutomationRequest) {
         Task { @MainActor in
             do { try await loopControl(key, request) } catch { remoteActionError = String(describing: error) }
         }

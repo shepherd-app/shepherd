@@ -692,7 +692,26 @@ struct OrchestratorFleetTests {
         let message = try #require(await parent.nextMessage())
         #expect(message.text.contains("v5 verified") && !message.text.contains("conflict"))
         try await Fleet.wait("v5 consumed") { a.sent().first?.state == .done && desk.lead(owner)?.updates.isEmpty == true }
+        // A lost acknowledgement leaves the receiver retrying the same delivering
+        // revision after the sender consumed it. Only that exact receipt can converge.
+        let settled = desk.lead(owner)
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            let before = engine.outbound[remote.dispatchID]
+            let repeated = engine.changed(success, from: remote.hostID)
+            #expect(repeated)
+            var stale = success
+            stale.workerRevision = 4
+            let acceptedStale = engine.changed(stale, from: remote.hostID)
+            #expect(!acceptedStale)
+            var forged = success
+            forged.resultText = "different result"
+            let acceptedConflict = engine.changed(forged, from: remote.hostID)
+            #expect(!acceptedConflict)
+            #expect(engine.outbound[remote.dispatchID] == before)
+        }
         await desk.workerChanged(owner, remote.dispatchID)
+        #expect(desk.lead(owner) == settled)
         let duplicate = await parent.nextMessage(timeout: .milliseconds(200))
         #expect(duplicate == nil)
 

@@ -79,12 +79,27 @@ test('a call reaches the host in the shape it decodes', async t => {
   const item = tools.get('orchestrator_dispatch').parameters.properties.work.items;
   assert.deepEqual(item.properties.speed.enum, ['standard', 'fast']);
   assert.ok(!item.required.includes('speed'));
+  assert.equal(item.properties.host.type, 'string');
+  assert.ok(!item.required.includes('host'));
   const work = [{ title: 'Fix', brief: 'Do it', host: 'Studio', after: ['W1'], thinking: 'high', speed: 'standard' },
     { title: 'Check', brief: 'Review', reviews: 1, speed: 'fast' }];
   const result = await tools.get('orchestrator_dispatch').execute('c1', { work });
   assert.deepEqual(result.content, [{ type: 'text', text: 'ok' }]);
   await tools.get('orchestrator_status').execute('c2', {});
-  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work, callID: 'c1' } }], ['lead', { status: {} }]]);
+  const page = { work: 51, report: 1, offset: 8192 };
+  await tools.get('orchestrator_status').execute('c3', page);
+  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [
+    ['lead', { dispatch: { work, callID: 'c1' } }], ['lead', { status: {} }], ['lead', { status: page }],
+  ]);
+});
+
+test('model discovery sends only the optional harness and offset', async t => {
+  const { calls, tools } = await launch(t, '1');
+  const models = tools.get('orchestrator_models');
+  await models.execute('c1', {});
+  const query = { harness: 'antigravity', offset: 50 };
+  await models.execute('c2', query);
+  assert.deepEqual(calls.map(call => call.request), [{ models: {} }, { models: query }]);
 });
 
 test('review decisions carry the observed head and evidence', async t => {

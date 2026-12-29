@@ -110,6 +110,7 @@ public enum RemoteProtocol {
     /// Automation triggers: schedules and GitHub events, settings on the draft, status, pause,
     /// pending events and unread runs (`RemoteAutomationRequest.status` and after).
     public static let automationTriggersCapability = Capability.automationTriggers.rawValue
+    public static let automationDeliveryCapability = Capability.automationDelivery.rawValue
     /// The host serves `RemoteRequest.forge`: GitHub issues and pull requests through its `gh`
     /// (lists, details, diffs, comments, reviews, merges, pins). Older hosts have no Issues & PRs.
     public static let forgeCapability = Capability.forge.rawValue
@@ -351,8 +352,6 @@ public enum RemoteProtocol {
     public static let fleetWorkerAffinityCapability = Capability.fleetWorkerAffinity.rawValue
     public static let fleetDispatchOrchestratorCapability = Capability.fleetDispatchOrchestrator.rawValue
     public static let fleetDispatchLoopCapability = Capability.fleetDispatchLoop.rawValue
-    public static let fleetWorkerAffinityCapability = Capability.fleetWorkerAffinity.rawValue
-    public static let fleetDispatchOrchestratorCapability = Capability.fleetDispatchOrchestrator.rawValue
     /// Macs in a fleet push what they hold of each repository to each other as manifests (`fleetRepoManifest`,
     /// `FleetSnapshotWire.swift`). Offered with `fleet.v1`, so to members only.
     public static let fleetSnapshotCapability = Capability.fleetSnapshot.rawValue
@@ -485,7 +484,7 @@ public enum RemoteProtocol {
         projectSummariesCapability, projectsExperimentCapability,
     ]
 
-    public static let capabilities = [stateDeltaCapability, nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, spaceIconCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, projectSummariesCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeThreadStalledCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, agentChildrenCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostSettingsPromptSuggestionsCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, nativeReplyImagesCapability, nativeQuestionPreviewCapability, nativeBackgroundTasksCapability, createAgentServiceTierCapability, createAgentIDCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, orchestratorsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, threadGroupsExperimentCapability, harnessesCapability, harnessAccountsCapability, threadGroupsCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, worktreeStorageCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, agentAutoRenameCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, hostSettingsHarnessOptionsCapability, fleetCapability, fleetSyncCapability, fleetSyncCompactCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetMoveHarnessCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, fleetDispatchLoopCapability, fleetDispatchOrchestratorCapability, fleetWorkerAffinityCapability, fleetWorkerCapability, workerFactsCapability, workerViewerProbeCapability, orchestratorsCapability, workerViewCapability, orchestratorClearPastWorkCapability, usageDashboardCapability, nativeThreadDeltaCapability]
+    public static let capabilities = [stateDeltaCapability, nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, spaceIconCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, projectSummariesCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeThreadStalledCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, agentChildrenCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, automationDeliveryCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostSettingsPromptSuggestionsCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, nativeReplyImagesCapability, nativeQuestionPreviewCapability, nativeBackgroundTasksCapability, createAgentServiceTierCapability, createAgentIDCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, orchestratorsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, threadGroupsExperimentCapability, harnessesCapability, harnessAccountsCapability, threadGroupsCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, worktreeStorageCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, agentAutoRenameCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, hostSettingsHarnessOptionsCapability, fleetCapability, fleetSyncCapability, fleetSyncCompactCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetMoveHarnessCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, fleetDispatchLoopCapability, fleetDispatchOrchestratorCapability, fleetWorkerAffinityCapability, fleetWorkerCapability, workerFactsCapability, workerViewerProbeCapability, orchestratorsCapability, workerViewCapability, orchestratorClearPastWorkCapability, usageDashboardCapability, nativeThreadDeltaCapability]
 
     public static func composedInput(text: String, submit: Bool) -> Data {
         var payload = Data("\u{1B}[200~".utf8)
@@ -562,7 +561,9 @@ public struct ModelListing: Codable, Hashable, Sendable {
     public var withoutThinking: [String]?
     /// The levels a model takes where pi's configuration says (a models.json
     /// `thinkingLevelMap`), as pi spells them. A reasoning model not listed takes the standard
-    /// set (`ThinkingLevel.supported`); nil from a host that does not say.
+    /// set (`ThinkingLevel.supported`); nil from a host that does not say. A present empty
+    /// list suppresses that fallback: no recognized effort, not permission to send Off.
+    /// Only `withoutThinking` explicitly identifies non-reasoning models.
     public var thinkingLevels: [String: [String]]?
     /// The host's offered tiers per model, using the running composer's support rules.
     public var serviceTiers: [String: [String]]?
@@ -717,10 +718,19 @@ public struct ModelListing: Codable, Hashable, Sendable {
         guard takesThinking(model) else { return [] }
         let trimmed = model?.trimmingCharacters(in: .whitespaces) ?? ""
         if let id = trimmed.isEmpty ? defaultModel : trimmed, let levels = thinkingLevels?[id] {
-            let known = levels.compactMap(ThinkingLevel.init(rawValue:))
-            if !known.isEmpty { return known }
+            return levels.compactMap(ThinkingLevel.init(rawValue:))
         }
         return ThinkingLevel.supported(reasoning: true)
+    }
+
+    /// A picker preference isn't a request when the harness reports no usable levels.
+    /// Keep the legacy preference for listings that omit the per-model entry.
+    public func launchThinking(_ preference: ThinkingLevel, model: String?) -> ThinkingLevel? {
+        if !takesThinking(model) { return .off }
+        let trimmed = model?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard let id = trimmed.isEmpty ? defaultModel : trimmed, thinkingLevels?[id] != nil else { return preference }
+        let offered = offeredThinkingLevels(id)
+        return offered.isEmpty ? nil : preference.clamped(to: offered)
     }
 
     /// Whether `model` (blank: the default) takes a thinking level. A model the listing does not
@@ -753,9 +763,10 @@ public enum RemoteAgentAction: Codable, Hashable, Sendable {
     case openTerminal(cwd: String, command: String)
     /// Starts the thread's stopped pi again, as its Can't start banner's Retry does; a pi that
     /// runs is left alone. `newConversation` starts without looking for the conversation it was
-    /// resuming; `model` starts it on another model, once ("Use another model")
-    /// (`agentRestartCapability`).
-    case restartPi(newConversation: Bool, model: String? = nil)
+    /// resuming; `model` starts it on another model, once ("Use another model"); `retry` carries
+    /// the held opening the card reviewed, which the host verifies before it sends anything held
+    /// (`agentRestartCapability`). Absent from older clients, which the host treats as a bare Retry.
+    case restartPi(newConversation: Bool, model: String? = nil, retry: HeldOpening? = nil)
     /// The person opened the thread's completion `upTo` (its `Agent.completedAt`): it leaves Done
     /// on every device. Never lowers what was seen (`completionSeenCapability`).
     case markSeen(upTo: Double)

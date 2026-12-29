@@ -29,9 +29,13 @@ public struct AgentStartupReceipt: Sendable {
 /// Passed through both spawn paths, before the session starts reading the child's pipes.
 struct AgentStartup: Sendable {
     let opening: OpeningPrompt?
+    var review: ReviewDispatch?
     let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
     var timeout: TimeInterval = 60
     var waitsForBinding = false
+    var withdrawFailedOpening = false
+    /// Checked on the owning queue immediately before a reviewed prompt goes out.
+    var permitsOpening: (@Sendable () -> Bool)?
     /// The old session still owns this prompt until the new pane binding commits.
     var transferredOpeningID: UUID?
 }
@@ -43,6 +47,9 @@ extension RPCThreadState {
         let openingID: UUID?
         private let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
         private let timeout: TimeInterval
+        private let withdrawFailedOpening: Bool
+        private let permitsOpening: (@Sendable () -> Bool)?
+        private let startingTurnSequence: Int
         private var deadline = UUID()
         private var waiting = false
         private var served = false
@@ -53,6 +60,9 @@ extension RPCThreadState {
             openingID = launch.opening?.operationID ?? launch.transferredOpeningID
             events = launch.events
             timeout = launch.timeout
+            withdrawFailedOpening = launch.withdrawFailedOpening
+            permitsOpening = launch.permitsOpening
+            startingTurnSequence = thread.turnSequence
             self.thread = thread
             events.yield(.pending)
             arm()
@@ -81,6 +91,10 @@ extension RPCThreadState {
             if openingID == nil { finish(.ready) } else { arm() }
         }
 
+        func permits(_ operation: UUID) -> Bool {
+            operation != openingID || permitsOpening?() != false
+        }
+
         func dispatching(_ operation: UUID, prompt: String) {
             guard operation == openingID, prompt.hasPrefix("/") else { return }
             command = String(prompt.dropFirst().prefix { !$0.isWhitespace })
@@ -105,6 +119,7 @@ extension RPCThreadState {
         func retired(_ operation: UUID) {
             guard operation == openingID else { return }
             if command != nil { finish(.handled) }
+            else if let thread, thread.turnSequence > startingTurnSequence { finish(.working) }
             else { finish(.failed("The harness accepted the opening message but did not confirm a turn.")) }
         }
 
@@ -121,6 +136,16 @@ extension RPCThreadState {
         func finish(_ status: AgentStartupReceipt.Status) {
             guard let thread, thread.startup === self else { return }
             thread.startup = nil
+            // Make the withdrawal atomic with failure or cancellation. A queue
+            // resume or bootstrap completion can race the receipt observer; only
+            // the originating unattended message is ours.
+            if withdrawFailedOpening, let openingID {
+                switch status {
+                case .failed, .cancelled:
+                    thread.withdrawOpeningPrompt(id: openingID)
+                default: break
+                }
+            }
             thread.onStartupEnded?(status)
             events.yield(status)
             events.finish()

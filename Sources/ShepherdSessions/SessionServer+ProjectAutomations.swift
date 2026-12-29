@@ -9,10 +9,19 @@ extension SessionServer {
     /// `title` and `prompt` are the run's assignment: the automation's prompt with what fired it.
     public func runProjectAutomation(projectID: ProjectID, expectedRevision: UInt64,
                                      automationID: AutomationID, title: String = "", prompt: String = "") async throws -> ProjectTaskID {
+        try await runProjectAutomation(projectID: projectID, expectedRevision: expectedRevision,
+                                       automationID: automationID, title: title, prompt: prompt, stopFence: nil)
+    }
+
+    /// Triggered Project runs carry the claim-time stop fence into Project admission.
+    func runProjectAutomation(projectID: ProjectID, expectedRevision: UInt64,
+                              automationID: AutomationID, title: String, prompt: String,
+                              stopFence: AutomationStopFence?) async throws -> ProjectTaskID {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
                     try self.requireStarted()
+                    if let stopFence { try self.checkStopFence(stopFence) }
                     try self.requireProjectsEnabled()
                     guard let project = self.store.state.projects.first(where: { $0.id == projectID }) else {
                         throw LogicalProjectsError("no_such_project", "Project no longer exists.")
