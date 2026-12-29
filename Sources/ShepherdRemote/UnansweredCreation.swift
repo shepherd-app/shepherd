@@ -5,10 +5,12 @@ import ShepherdCore
 import ShepherdProtocol
 
 extension RemoteHostClientError {
-    /// The host may have done what was asked: its answer was lost, not a refusal.
+    /// The host may have done what was asked: its answer was lost, or the creation is still
+    /// provisional on the host (`native_starting`), not a final refusal.
     public var leavesOutcomeUnknown: Bool {
         switch self {
         case .disconnected, .timeout, .outcomeUnknown, .system: true
+        case .rejected(let code, _) where code == NativeThreadCode.starting: true
         case .resolveFailed, .rejected: false
         }
     }
@@ -116,7 +118,7 @@ public enum UnansweredCreation {
             switch look() {
             case .running: return true
             case .unverified: return false
-            case .hostGone: return seen
+            case .hostGone: return false
             case .absent:
                 if seen { return false }
                 absent += interval
@@ -124,12 +126,12 @@ public enum UnansweredCreation {
             case .starting:
                 seen = true
                 starting += interval
-                if starting >= startingLimit { return true }
+                if starting >= startingLimit { return false }
             case .away(let counts):
                 if counts { away += interval }
-                if away >= awayLimit { return seen }
+                if away >= awayLimit { return false }
             }
-            do { try await pause(interval) } catch { return seen }
+            do { try await pause(interval) } catch { return false }
         }
     }
 }

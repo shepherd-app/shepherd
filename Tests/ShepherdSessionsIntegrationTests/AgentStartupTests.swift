@@ -3018,21 +3018,22 @@ struct AgentStartupTests {
             }
             guard case .accepted = accepted else { Issue.record("remote send not held: \(accepted)"); return }
             host.server.killSession(receipt.sessionID)
-            let held = try #require(try await problem(host, id).heldOpening)
-            // Revoke transport permission before Retry.
+            let preRevokeHeld = try #require(try await problem(host, id).heldOpening)
+            // Revoke transport permission before Retry: pre-revocation identity is stale (#1623),
+            // refreshed identity omits the revoked send, and Retry refuses while the unpreviewable
+            // revoked send cannot be reviewed — nothing reaches pi.
             allowed.withValue { $0 = false }
             launch.childEnvironment["STUB_PI_STARTUP_GATE"] = nil
             let retrySettings = launch
-            try await host.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: hosting { retrySettings })
-            try await eventuallyOnMain("started") { host.server.state.agents.first?.startPhase == nil }
-            let agent = try #require(host.server.state.agents.first { $0.id == id })
-            let session = try #require(host.server.state.tabs.first?.layout.leaves.first?.sessionID)
-            let pi = PiAgent(host: host, agent: agent, sessionID: session, log: log)
-            try await eventuallyOnMain("local opening sent") {
-                pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 local" }
+            await #expect(throws: RemoteCreateAgentError.self) {
+                try await host.server.perform(.restartPi(newConversation: false, retry: preRevokeHeld), on: id, hosting: hosting { retrySettings })
             }
-            _ = try await pi.snapshot("settled") { @Sendable in !$0.running }
-            #expect(!pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 revoked-remote" })
+            let refreshed = try #require(try await problem(host, id).heldOpening)
+            #expect(refreshed.operations == [receipt.openingID].compactMap { $0 })
+            await #expect(throws: RemoteCreateAgentError.self) {
+                try await host.server.perform(.restartPi(newConversation: false, retry: refreshed), on: id, hosting: hosting { retrySettings })
+            }
+            #expect(!FileManager.default.fileExists(atPath: log.path), "revoked remote send never reaches pi")
         }
 
         // Part 2: cold restart drops live grants, so held remote send fails closed into local review.
@@ -3184,5 +3185,166 @@ struct AgentStartupTests {
         let failure = await creation.value
         #expect(failure != nil)
         #expect(!host.server.state.agents.contains { $0.id == id })
+    }
+
+    /// W507 F6: provisioning guard stays active through rollback (including failed `deleteAgent`),
+    /// and a stale attempt never clears a replacement attempt's guard.
+    @Test @MainActor func followUpRefusedDuringRollbackAndStaleCleanupPreservesReplacement() async throws {
+        let host = try isolatedHost()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: host.dir.path)
+            host.stop()
+        }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let enteredPrepare = Locked(false)
+        let (waitPrepare, releasePrepare) = AsyncStream<Void>.makeStream()
+        defer { releasePrepare.finish() }
+        let launch = AgentLaunchSettings()
+        let id = AgentID()
+        var config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 opening")
+        config.reservedAgentID = id
+        let creation = Task { @MainActor () -> Error? in
+            do {
+                _ = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard, prepare: { _ in
+                    enteredPrepare.withValue { $0 = true }
+                    for await _ in waitPrepare { break }
+                    throw AgentStartFailure(message: "checkout failed")
+                })
+                return nil
+            } catch {
+                return error
+            }
+        }
+        try await eventuallyOnMain("prepare entered") { enteredPrepare.current }
+        let capturedToken1 = await host.server.enqueueValue { @Sendable [server = host.server] in server.provisioningAgents[id] }
+        let token1 = try #require(capturedToken1)
+        // Make state persistence fail during rollback so `deleteAgent` throws while the agent row remains.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: host.dir.path)
+        releasePrepare.finish()
+        let failure = await creation.value
+        #expect(failure != nil)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: host.dir.path)
+        // Guard remained active after failed rollback deletion: follow-up sends are still refused.
+        let afterFailedDelete = await host.server.enqueueValue { @Sendable [server = host.server] in server.provisioningAgents[id] }
+        #expect(afterFailedDelete == token1)
+        do {
+            let reply = try await host.server.nativeThread(agentID: id, request: .send(
+                expectedSessionID: "", generation: "", operationID: UUID(),
+                text: "tools:0 after-failed-delete", delivery: .followUp))
+            Issue.record("expected native_starting refusal after failed rollback, got \(reply)")
+        } catch let error as RemoteHostClientError {
+            guard case .rejected(code: NativeThreadCode.starting, _) = error else {
+                Issue.record("unexpected error after failed rollback: \(error)")
+                return
+            }
+        }
+        // A newer replacement attempt's token is never cleared by stale token1 cleanup.
+        let token2 = UUID()
+        await host.server.enqueueValue { @Sendable [server = host.server] in
+            server.provisioningAgents[id] = token2
+            if server.provisioningAgents[id] == token1 { server.provisioningAgents[id] = nil }
+        }
+        let afterStaleCleanup = await host.server.enqueueValue { @Sendable [server = host.server] in server.provisioningAgents[id] }
+        #expect(afterStaleCleanup == token2)
+    }
+
+    /// W507 F8: identical createAgent / startThread retries during provisioning return retryable
+    /// `native_starting` (never `agentCreated`), fail cleanly if provisioning fails, and return
+    /// `agentCreated` once after commit. A provisional row with `leaf.sessionID == nil` after
+    /// restart also refuses `agentCreated`.
+    @Test @MainActor func identicalRetryDuringProvisioningDoesNotReturnSuccessThenSucceedsOnceCommitted() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1"]
+        let settings = launch
+        host.server.serveThreads(hosting { settings })
+        let path = host.dir.appendingPathComponent("h.sock").path
+        let tokenURL = host.dir.appendingPathComponent("remote-token")
+        try host.server.startLocalListener(path: path, tokenURL: tokenURL)
+        let client = RemoteHostClient(localSocket: path)
+        defer { client.disconnect() }
+        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+
+        // Part 1: identical retry while provisioning returns `native_starting`, then rollback removes the thread.
+        let provisionalID = AgentID()
+        let enteredPrepare = Locked(false)
+        let (waitPrepare, releasePrepare) = AsyncStream<Void>.makeStream()
+        defer { releasePrepare.finish() }
+        let req = RemoteRequest.startThread(id: 0, thread: RemoteThreadStart(
+            spaceID: space.id, cwd: space.path, model: "pi:stub/model-a", thinking: .low,
+            initialPrompt: "tools:0 provisional", agentID: provisionalID))
+        let digest = try #require(CreationProof.digest(req))
+        var failingConfig = NewAgentConfig(spaceID: space.id, workingDirectory: space.path,
+                                           model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 provisional")
+        failingConfig.reservedAgentID = provisionalID
+        failingConfig.creationReceipt = Agent.CreationReceipt(caller: "local", digest: digest, spaceID: space.id)
+        let failingTask = Task { @MainActor () -> Error? in
+            do {
+                _ = try await host.server.startNewAgentWithReceipt(failingConfig, launch: settings, defaultServiceTier: .standard, prepare: { _ in
+                    enteredPrepare.withValue { $0 = true }
+                    for await _ in waitPrepare { break }
+                    throw AgentStartFailure(message: "checkout failed")
+                })
+                return nil
+            } catch {
+                return error
+            }
+        }
+        try await eventuallyOnMain("provisional prepare entered") { enteredPrepare.current }
+        do {
+            _ = try await client.startThread(RemoteThreadStart(
+                spaceID: space.id, cwd: space.path, model: "pi:stub/model-a", thinking: .low,
+                initialPrompt: "tools:0 provisional", agentID: provisionalID))
+            Issue.record("identical retry during provisioning must not return agentCreated")
+        } catch let error as RemoteHostClientError {
+            guard case .rejected(code: NativeThreadCode.starting, _) = error else {
+                Issue.record("expected native_starting during provisioning, got \(error)")
+                return
+            }
+            #expect(error.leavesOutcomeUnknown)
+        }
+        releasePrepare.finish()
+        #expect(await failingTask.value != nil)
+        #expect(!host.server.state.agents.contains { $0.id == provisionalID })
+
+        // Part 2: once committed (pane bound), identical retry returns `agentCreated` once.
+        let committedID = AgentID()
+        let first = try await client.createAgent(spaceID: space.id, cwd: space.path, model: "pi:stub/model-a",
+                                                 thinking: .low, initialPrompt: "tools:0 committed", agentID: committedID)
+        #expect(first == committedID)
+        let second = try await client.createAgent(spaceID: space.id, cwd: space.path, model: "pi:stub/model-a",
+                                                  thinking: .low, initialPrompt: "tools:0 committed", agentID: committedID)
+        #expect(second == committedID)
+        #expect(host.server.state.agents.filter { $0.id == committedID }.count == 1)
+
+        // Part 3: a provisional row left with `leaf.sessionID == nil` (e.g. after restart) also refuses `agentCreated`.
+        let orphanID = AgentID()
+        let orphanReq = RemoteRequest.startThread(id: 0, thread: RemoteThreadStart(
+            spaceID: space.id, cwd: space.path, model: "pi:stub/model-a", thinking: .low,
+            initialPrompt: nil, agentID: orphanID))
+        let orphanDigest = try #require(CreationProof.digest(orphanReq))
+        var orphanConfig = NewAgentConfig(spaceID: space.id, workingDirectory: space.path,
+                                          model: "pi:stub/model-a", thinking: .low, initialPrompt: nil)
+        orphanConfig.reservedAgentID = orphanID
+        orphanConfig.creationReceipt = Agent.CreationReceipt(caller: "local", digest: orphanDigest, spaceID: space.id)
+        let (orphanAgent, orphanTab, _) = orphanConfig.thread(id: orphanID, in: host.server.state, defaultServiceTier: .standard)
+        try await host.server.addAgent(orphanAgent, withTab: orphanTab)
+        do {
+            _ = try await client.startThread(RemoteThreadStart(
+                spaceID: space.id, cwd: space.path, model: "pi:stub/model-a", thinking: .low,
+                initialPrompt: nil, agentID: orphanID))
+            Issue.record("provisional row with nil pane session must not return agentCreated")
+        } catch let error as RemoteHostClientError {
+            guard case .rejected(code: NativeThreadCode.starting, _) = error else {
+                Issue.record("expected native_starting for unbound row, got \(error)")
+                return
+            }
+        }
     }
 }

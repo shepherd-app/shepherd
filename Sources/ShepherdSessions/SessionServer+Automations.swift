@@ -168,9 +168,11 @@ extension SessionServer {
         }
         // From its first push: lists never show it idle or at work before its harness is up.
         agent.startPhase = .starting
-        // Mark as provisioning on the server queue before publishing the agent so follow-up sends
-        // cannot be accepted while checkout/spawn can still fail and delete the provisional thread.
-        await enqueueValue { self.provisioningAgents.insert(id) }
+        // Token-scoped provisioning guard: stays active through checkout, spawn, and any rollback
+        // (including a failed `deleteAgent`) so follow-up sends cannot be accepted and deleted,
+        // and stale cleanup never clears a replacement attempt's guard.
+        let provisionToken = UUID()
+        await enqueueValue { self.provisioningAgents[id] = provisionToken }
         let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
         let stagesOpening = opening != nil && !config.isAutomation && config.coordinatorFor == nil && config.designID == nil
         do {
@@ -184,7 +186,9 @@ extension SessionServer {
                 try await addAgent(agent, withTab: tab)
             }
         } catch {
-            await enqueueValue { self.provisioningAgents.remove(id) }
+            await enqueueValue {
+                if self.provisioningAgents[id] == provisionToken { self.provisioningAgents[id] = nil }
+            }
             throw error
         }
         StartTimeline.mark("thread.added", id.rawValue)
@@ -265,7 +269,8 @@ extension SessionServer {
             StartTimeline.mark("thread.bound", id.rawValue)
             return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false, fence: spawn.fence)
         } catch {
-            await enqueueValue { self.provisioningAgents.remove(id) }
+            // Keep `provisioningAgents[id] == provisionToken` intact through the entire rollback
+            // so follow-up sends cannot be accepted and then deleted (and stay refused if deletion fails).
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.
             if let started { killSession(started) }
@@ -288,6 +293,11 @@ extension SessionServer {
             }
             if state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) {
                 try await deleteAgent(id)
+            }
+            // Clear only our own token after rollback succeeds (or if the agent was already gone);
+            // a failed `deleteAgent` throws above and keeps the guard active, and a replacement's token is untouched.
+            await enqueueValue {
+                if self.provisioningAgents[id] == provisionToken { self.provisioningAgents[id] = nil }
             }
             if let recorded { throw recorded }
             throw error

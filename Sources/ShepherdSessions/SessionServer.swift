@@ -1533,10 +1533,10 @@ public final class SessionServer: @unchecked Sendable {
         case failure(code: String, message: String)
     }
 
-    /// Server queue: agents currently provisioning (between `addAgent`/`addWithStagedOpening`
-    /// and `updatePaneSession` or failure rollback). Follow-up sends are refused before
-    /// acceptance while checkout/spawn can still fail and delete the provisional thread.
-    var provisioningAgents: Set<AgentID> = []
+    /// Server queue: token-scoped provisioning guards for agents between `addAgent`/`addWithStagedOpening`
+    /// and `updatePaneSession` or completed rollback. Follow-up sends and duplicate creation acks are
+    /// held off while checkout/spawn can still fail and roll back the provisional thread.
+    var provisioningAgents: [AgentID: UUID] = [:]
 
     /// Server queue: accepts one held operation per owning thread and payload. A retry replays
     /// acceptance; reusing its ID for changed content fails before the thread is ready.
@@ -4382,7 +4382,7 @@ public final class SessionServer: @unchecked Sendable {
                 // While checkout/spawn is still provisioning, refuse new follow-up sends before
                 // acceptance so a failed preparation cannot delete an accepted send. Exact replays
                 // of an already-staged opening still answer idempotently; mismatched payloads conflict.
-                if provisioningAgents.contains(agentID) {
+                if provisioningAgents[agentID] != nil {
                     if case .send = request, authorized(),
                        var item = RPCThreadState.heldItem(for: request, alone: olderClient) {
                         item.sendDelivery = item.sendDelivery ?? .followUp
@@ -7748,6 +7748,16 @@ public final class SessionServer: @unchecked Sendable {
                       request.standalone ? destination.holdsThreads : destination.id == request.spaceID
                 else {
                     send(refusal, to: client)
+                    return
+                }
+                // Never treat a provisional thread (still provisioning or lacking a bound pane
+                // session, including after a restart before binding) as created: return a
+                // retryable pending error so the client keeps its draft and waits for commit.
+                let paneSession = existing.paneID.flatMap { paneID in
+                    store.state.tabs.first(where: { $0.id == existing.tabID })?.layout.leaf(withID: paneID)?.sessionID
+                }
+                guard provisioningAgents[chosen] == nil, paneSession != nil else {
+                    send(.error(id: id, code: NativeThreadCode.starting, message: "The thread is still starting."), to: client)
                     return
                 }
                 send(.agentCreated(id: id, agentID: chosen), to: client)
@@ -11709,7 +11719,7 @@ public final class SessionServer: @unchecked Sendable {
                     self.waitingForPi[agentID] = kept.openingPrompts + (self.waitingForPi[agentID] ?? [])
                 }
             }
-            if let owningAgent { self.provisioningAgents.remove(owningAgent) }
+            if let owningAgent, sessionID != nil { self.provisioningAgents[owningAgent] = nil }
             if let sessionID, let agent = self.agentID(forSession: sessionID) { self.clearUnboundStart(agent) }
             // Messages sent before this pi existed go to it, after its opening prompt; to the next one when it already stopped.
             if let sessionID, let agent = self.agentID(forSession: sessionID) { self.askedWithoutPi[agent] = nil }
@@ -12714,7 +12724,7 @@ public final class SessionServer: @unchecked Sendable {
                     self.waitingForPiAuthorizations[WaitingForPiSendKey(agentID: agentID, operationID: item.entry.id)] = nil
                 }
             }
-            self.provisioningAgents.remove(agentID)
+            self.provisioningAgents[agentID] = nil
             self.askedWithoutPi[agentID] = nil
             self.unboundStarts[agentID] = nil
             self.stagedModelPicks[agentID] = nil

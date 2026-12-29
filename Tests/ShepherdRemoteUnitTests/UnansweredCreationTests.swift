@@ -15,6 +15,7 @@ struct UnansweredCreationTests {
             (.system(call: "write", errno: EPIPE), true, true),
             (.timeout, true, false),
             (.outcomeUnknown(message: "?"), true, false),
+            (.rejected(code: NativeThreadCode.starting, message: "still starting"), true, false),
             (.rejected(code: "create_failed", message: "no"), false, false),
             (.rejected(code: "not_sent", message: "no"), false, false),
             (.resolveFailed(host: "mac"), false, false),
@@ -60,8 +61,9 @@ struct UnansweredCreationTests {
     @Test func theWaitIsBounded() async {
         #expect(await landed([.away(counts: true)]) == Wait(there: false, looks: 5))
         #expect(await landed([.hostGone]) == Wait(there: false, looks: 1))
-        #expect(await landed([.starting]) == Wait(there: true, looks: 5))
-        #expect(await landed([.starting, .hostGone]) == Wait(there: true, looks: 2), "seen on the host: it is there")
+        #expect(await landed([.starting]) == Wait(there: false, looks: 5), "provisional starting never counts as success")
+        #expect(await landed([.starting, .hostGone]) == Wait(there: false, looks: 2), "provisional starting without a bound session never counts as success")
+        #expect(await landed([.starting, .away(counts: true)]) == Wait(there: false, looks: 6), "losing connection while provisional never counts as success")
     }
 
     @Test func timeInTheBackgroundIsNotCounted() async {
