@@ -12,6 +12,16 @@ extension SessionServer {
     /// between `authorize` and the final server-queue commit aborts the mutation atomically.
     @TaskLocal static var remoteAssignmentCheck: (@Sendable () throws -> Void)?
 
+    /// The headless host drains main via dispatchMain(). Bind task locals inside a Swift
+    /// task, never directly on a dispatch worker. Start inline to preserve callback order.
+    func hopToMain(assignmentCheck: (@Sendable () throws -> Void)?, _ body: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            Task.immediate { @MainActor in
+                Self.$remoteAssignmentCheck.withValue(assignmentCheck, operation: body)
+            }
+        }
+    }
+
     /// Server queue: true when `agent` is an inbound orchestrator worker owned by another Mac's lead.
     func isInboundOrchestratorWorker(_ agent: Agent) -> Bool {
         if let source = agent.dispatchedFrom,

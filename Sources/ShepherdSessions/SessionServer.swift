@@ -5485,23 +5485,21 @@ public final class SessionServer: @unchecked Sendable {
             }
             let local = client.isLocal
             let assignmentCheck = Self.isReadOnlyAgentQuery(query) ? nil : makeRemoteAssignmentCheck(for: request, client: client)
-            hopToMain { [weak self] in
-                Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
-                    handler(agentID, query, local) { result in
-                        guard let self else { return }
-                        self.queue.async {
-                            guard self.clients[client.fd] === client else { return }
-                            switch result {
-                            case .success(let value):
-                                let reply = RemoteReply.agentResult(id: id, result: value)
-                                guard let encoded = try? NDJSON.encode(reply), encoded.count < 1024 * 1024 else {
-                                    self.send(.error(id: id, code: "too_large", message: "Agent result exceeds the remote payload limit."), to: client)
-                                    return
-                                }
-                                self.send(reply, to: client)
-                            case .failure(let error):
-                                self.send(.error(id: id, code: error.code ?? "query_failed", message: error.message), to: client)
+            hopToMain(assignmentCheck: assignmentCheck) { [weak self] in
+                handler(agentID, query, local) { result in
+                    guard let self else { return }
+                    self.queue.async {
+                        guard self.clients[client.fd] === client else { return }
+                        switch result {
+                        case .success(let value):
+                            let reply = RemoteReply.agentResult(id: id, result: value)
+                            guard let encoded = try? NDJSON.encode(reply), encoded.count < 1024 * 1024 else {
+                                self.send(.error(id: id, code: "too_large", message: "Agent result exceeds the remote payload limit."), to: client)
+                                return
                             }
+                            self.send(reply, to: client)
+                        case .failure(let error):
+                            self.send(.error(id: id, code: error.code ?? "query_failed", message: error.message), to: client)
                         }
                     }
                 }
@@ -5522,17 +5520,15 @@ public final class SessionServer: @unchecked Sendable {
                 return
             }
             let assignmentCheck = Self.isReadOnlyAgentAction(action) ? nil : makeRemoteAssignmentCheck(for: request, client: client)
-            hopToMain { [weak self] in
-                Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
-                    handler(agentID, action) { result in
-                        guard let self else { return }
-                        self.queue.async {
-                            guard self.clients[client.fd] === client else { return }
-                            switch result {
-                            case .success: self.send(.ok(id: id), to: client)
-                            case .failure(let error):
-                                self.send(.error(id: id, code: error.code ?? "action_failed", message: error.message), to: client)
-                            }
+            hopToMain(assignmentCheck: assignmentCheck) { [weak self] in
+                handler(agentID, action) { result in
+                    guard let self else { return }
+                    self.queue.async {
+                        guard self.clients[client.fd] === client else { return }
+                        switch result {
+                        case .success: self.send(.ok(id: id), to: client)
+                        case .failure(let error):
+                            self.send(.error(id: id, code: error.code ?? "action_failed", message: error.message), to: client)
                         }
                     }
                 }
@@ -6192,22 +6188,20 @@ public final class SessionServer: @unchecked Sendable {
         default: nil
         }
         let assignmentCheck = remoteRequest.flatMap { makeRemoteAssignmentCheck(for: $0, client: client) }
-        hopToMain { [weak self] in
-            Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
-                handler(request) { outcome in
-                    guard let self else { return }
-                    self.queue.async {
-                        guard self.clients[client.fd] === client else { return }
-                        switch outcome {
-                        case .ok:
-                            self.send(.ok(id: id), to: client)
-                        case .opened(let pane):
-                            self.send(.paneOpened(id: id, paneID: pane.id), to: client)
-                        case .failed(let code, let message):
-                            self.send(.error(id: id, code: code, message: message), to: client)
-                        case .panes, .content:
-                            self.send(.error(id: id, code: "protocol", message: "unexpected terminal reply"), to: client)
-                        }
+        hopToMain(assignmentCheck: assignmentCheck) { [weak self] in
+            handler(request) { outcome in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.clients[client.fd] === client else { return }
+                    switch outcome {
+                    case .ok:
+                        self.send(.ok(id: id), to: client)
+                    case .opened(let pane):
+                        self.send(.paneOpened(id: id, paneID: pane.id), to: client)
+                    case .failed(let code, let message):
+                        self.send(.error(id: id, code: code, message: message), to: client)
+                    case .panes, .content:
+                        self.send(.error(id: id, code: "protocol", message: "unexpected terminal reply"), to: client)
                     }
                 }
             }
