@@ -828,6 +828,7 @@ struct OrchestratorDeskTests {
 
         approved.withValue { $0 = false }
         pi.releaseSettle()
+        try await server.enqueue { server.rpcThread(forAgent: agentID)?.drainIfReady() }
         let final = try await pi.snapshot("the revoked continuation to leave the queue without dispatch") { @Sendable in
             $0.queue?.items.contains { $0.text == staleText } != true
         }
