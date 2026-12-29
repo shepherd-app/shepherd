@@ -111,12 +111,6 @@ enum OrchestratorFallbackCheckpoint: Equatable, Sendable {
 /// restart) is what any thread has. Main actor, like the thread hosting it uses; the record lives in state.json.
 @MainActor
 final class OrchestratorDesk {
-    private struct TurnCompletionKey: Hashable {
-        let agent: AgentID
-        let sequence: Int?
-        let completedAt: Double?
-    }
-
     /// Work without a sign of life for this long is mentioned to the lead, once.
     static let quietAfter: TimeInterval = 20 * 60
     static let tickInterval: Duration = .seconds(60)
@@ -178,6 +172,14 @@ final class OrchestratorDesk {
             status?(id, now, failure)
             MainActor.assumeIsolated { self?.statusChanged(id, now, failure) }
         }
+        let state = server.state
+        for agent in state.agents {
+            for item in agent.orchestrator?.work ?? [] where item.state == .working {
+                if let attempt = InterruptedWork(leadID: agent.id, item: item, state: state) {
+                    interrupted[attempt.worker] = attempt
+                }
+            }
+        }
         let completed = server.onOrchestratorTurnCompleted
         server.onOrchestratorTurnCompleted = { [weak self] id, completion in
             completed?(id, completion)
@@ -201,7 +203,7 @@ final class OrchestratorDesk {
             for item in agent.orchestrator?.work ?? [] where item.state == .working && item.brief == nil {
                 guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
                 switch status {
-                case .working, .blocked: continued.insert(thread)
+                case .working, .blocked: cancelContinuation(thread)
                 case .done:
                     cancelContinuation(thread)
                     let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
@@ -627,10 +629,11 @@ final class OrchestratorDesk {
         guard let id = leadID(of: agent) else { return }
         switch status {
         case .working:
-            continued.insert(agent)
+            cancelContinuation(agent)
             guard let state = lead(id)?.work(of: agent)?.state, state != .working else { return }
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
         case .blocked:
+            cancelContinuation(agent)
             Task {
                 // The person answers in that thread; the lead can't, so it isn't woken for it.
                 await note(id) { lead, now in lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now) }
