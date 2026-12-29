@@ -558,7 +558,9 @@ public enum PiSessionFile {
         let leaf = rows.last?.id
         guard !rows.isEmpty else { return (leaf, ids, false) }
         // pi's entries form a tree once the conversation has branched; older files carry no
-        // parent links, and then every entry is on the one branch.
+        // parent links, and then every entry is on the one branch. Explicit separate roots
+        // are not a legacy file: pi sits on the last entry alone, so an earlier root's
+        // words never count as the branch's history.
         var branch: [(row: [String: Any], line: Data.SubSequence)] = []
         if rows.contains(where: { $0.row["parentId"] is String }) {
             var byID: [String: (row: [String: Any], line: Data.SubSequence)] = [:]
@@ -570,6 +572,8 @@ public enum PiSessionFile {
                 cursor = entry.row["parentId"] as? String
             }
             branch = branch.reversed()
+        } else if rows.filter({ $0.row["parentId"] is NSNull }).count > 1, let last = rows.last {
+            branch = [(last.row, last.line)]
         } else {
             branch = rows.map { ($0.row, $0.line) }
         }
