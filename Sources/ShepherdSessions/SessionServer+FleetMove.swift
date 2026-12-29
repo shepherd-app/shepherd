@@ -113,20 +113,24 @@ extension SessionServer {
         guard installed else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
         // Attribution the sender verified, kept only once the thread is here: a local
         // origin record with no operation id, re-proved against the installed bytes, or
-        // nothing when nothing verifies. A refused adoption writes nothing.
-        func keepAttribution() {
-            guard let attribution = moved.reportAttribution, !attribution.isEmpty,
-                  let installedFile = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
-                  let installedData = try? Data(contentsOf: installedFile) else { return }
-            FleetMoveReportAttribution.restore(transcript: installedData, sessionID: sessionID,
-                                               attestations: attribution, origins: originStore)
-            originStore.flush()
+        // nothing when nothing verifies. A refused adoption writes nothing. The file read
+        // and parse run off the main actor; the store's own queue orders the write ahead
+        // of the thread's first preview read, so no synchronous flush is needed.
+        func keepAttribution() async {
+            guard let attribution = moved.reportAttribution, !attribution.isEmpty else { return }
+            let origins = originStore
+            await Task.detached { [sessionID, cwd, root, attribution, origins] in
+                guard let installedFile = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
+                      let installedData = try? Data(contentsOf: installedFile) else { return }
+                FleetMoveReportAttribution.restore(transcript: installedData, sessionID: sessionID,
+                                                   attestations: attribution, origins: origins)
+            }.value
         }
         let defaults = hosting.defaults()
         if existing != nil {
             try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch)
             await startThreadPi(agentID, hosting: hosting)
-            keepAttribution()
+            await keepAttribution()
             return agentID
         }
         var config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd, model: request.model ?? defaults.model,
@@ -145,12 +149,12 @@ extension SessionServer {
         config.lastActiveAt = moved.lastActiveAt
         do {
             let agent = try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
-            keepAttribution()
+            await keepAttribution()
             return agent
         } catch {
             // The thread exists but its pi didn't start: it is here (it says why and waits for Retry), not a failed move.
             if state.agents.contains(where: { $0.id == agentID && $0.movedFrom?.moveID == moved.from.moveID }) {
-                keepAttribution()
+                await keepAttribution()
                 return agentID
             }
             throw error
