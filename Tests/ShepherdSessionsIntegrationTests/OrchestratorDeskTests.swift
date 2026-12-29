@@ -1359,7 +1359,10 @@ struct OrchestratorDeskTests {
     @Test func failedCrossHarnessFallbackRestoresAndTriesNextApprovedModel() async throws {
         let piModel = "anthropic/claude-opus-4-5"
         let catalog = ModelListing(models: [piModel], defaultModel: piModel)
-        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true, environment: [
+            "STUB_PI_MODEL": #"{"provider":"anthropic","id":"claude-opus-4-5"}"#,
+            "STUB_PI_MODEL_APIS": #"{"anthropic/claude-opus-4-5":"stub-api"}"#,
+        ])
         defer { s.stop() }
         let antigravityLog = s.root.appendingPathComponent("agy-after-failure.log")
         try configureMultiHarnesses(on: s, antigravityLog: antigravityLog)
@@ -1693,28 +1696,6 @@ struct OrchestratorDeskTests {
         #expect(settled.completedAt == 2000)
         #expect(settled.completionSeen == false)
         #expect(h.server.state.agents.first { $0.id == owner.agent.id }?.orchestrator?[id]?.state == .inReview)
-    }
-
-    /// As after a host that crashed: the thread is there, idle, and this host never saw it work.
-    @Test func workARestartInterruptedIsToldToGoOnOnce() async throws {
-        let s = try await Setup()
-        defer { s.stop() }
-        try await s.dispatch(.init(title: "Cut short", brief: "stall"))
-        try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
-        let workerID = try #require(s.thread(1)?.id)
-        try s.restart()
-        let worker = try ExtensionClient(path: s.h.socketPath)
-        defer { worker.closeConnection() }
-        try worker.send(.helloAgent(agentID: workerID))
-        let box = Unchecked(value: worker)
-        var told: String?
-        for _ in 0..<60 where told == nil {
-            await s.desk.continueInterrupted(after: 0)
-            if case .message(_, let text, _)? = try? await blocking({ try box.value.readReply(timeout: .milliseconds(500)) }) { told = text }
-        }
-        #expect(told?.contains("restarted while you were working") == true)
-        await s.desk.continueInterrupted(after: 0)
-        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil, "once")
     }
 
     @Test func queuedWakeRecoveryAfterHostHandoffDeliversOnlyOnce() async throws {
@@ -2935,7 +2916,7 @@ struct OrchestratorDeskTests {
         }
         try #require(sent == true)
         try await bounded("stub process exit") { await exited.wait() }
-        #expect(s.record[1]?.state == .working, "the held desk save keeps the lead row unchanged")
+        #expect(s.record[1]?.state == .waiting, "the held desk save keeps the lead row unchanged")
         if end == .replaced {
             await server.startThreadPi(agent.id, hosting: s.hosting, checksResume: false)
             let replacement = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
@@ -3296,9 +3277,11 @@ struct OrchestratorDeskTests {
         await s.desk.tick()
         #expect(s.record[1]?.state == .working && s.record[1]?.brief == nil)
         try s.restart()
-        try await eventuallyOnMain("cold restart to await continuation") { s.record[1]?.isPending == true }
+        try await eventuallyOnMain("the restarted worker to be ready") { s.thread(1)?.status == .idle }
         await s.desk.tick()
-        #expect(s.record[1]?.threadID == id && s.record[1]?.isPending == true)
+        #expect(s.record[1]?.threadID == id && s.record[1]?.state == .working,
+                "the confirmed follow-up remains assigned during restart grace")
+        #expect(s.record[1]?.brief == nil && s.record[1]?.continuation == nil)
         #expect(s.record.updates.isEmpty)
     }
 

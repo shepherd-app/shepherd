@@ -236,12 +236,16 @@ final class OrchestratorDesk {
                         working.insert(thread)
                         continued.insert(thread)
                     case .done:
-                        cancelContinuation(thread)
                         if completionIsStale {
-                            Task { await markContinuationPending(item, thread: thread, lead: agent.id) }
+                            if interrupted[thread] == nil && item.continuation == nil {
+                                cancelContinuation(thread)
+                                Task { await markContinuationPending(item, thread: thread, lead: agent.id) }
+                            }
                         } else if worker.lastFailure != nil {
+                            cancelContinuation(thread)
                             Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
                         } else {
+                            cancelContinuation(thread)
                             let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: worker.completedAt,
                                                                         failure: nil, quotaExhaustion: false, assistantText: nil)
                             latestCompletion[thread] = OrchestratorTurnCompletionKey(rpcLifetime: nil, sequence: nil,
@@ -251,7 +255,7 @@ final class OrchestratorDesk {
                     case .idle:
                         if worker.lastFailure != nil || worker.completedAt.map({ $0 > workUpdatedAt }) == true {
                             Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
-                        } else {
+                        } else if interrupted[thread] == nil && item.continuation == nil {
                             Task { await markContinuationPending(item, thread: thread, lead: agent.id) }
                         }
                     }
@@ -1036,7 +1040,11 @@ final class OrchestratorDesk {
             guard let self else { return }
             do {
                 let changed = try await self.changeState(id) { lead, state, now in
-                    guard !lead.stopped, lead[item.id] == item,
+                    // The ordered `.working` save may have committed after the exit callback captured the row.
+                    guard !lead.stopped, let currentWork = lead[item.id],
+                          currentWork.threadID == thread, currentWork.createdAt == item.createdAt,
+                          currentWork.spaceID == item.spaceID, currentWork.branch == item.branch,
+                          currentWork == item || (item.state == .waiting && currentWork.state == .working),
                           Self.boundSession(thread, in: state) == session,
                           let current = state.agents.first(where: { $0.id == thread }),
                           current.completedAt == completedAtBeforeExit else { return false }
@@ -2144,7 +2152,7 @@ final class OrchestratorDesk {
                     let workUpdatedAt = item.updatedAt.timeIntervalSince1970 * 1000
                     if agent.lastFailure != nil || agent.completedAt.map({ $0 > workUpdatedAt }) == true {
                         await recoverSettled(thread, item: item, worker: agent, lead: leadAgent.id)
-                    } else {
+                    } else if interrupted[thread] == nil && item.continuation == nil {
                         await markContinuationPending(item, thread: thread, lead: leadAgent.id)
                     }
                     continue

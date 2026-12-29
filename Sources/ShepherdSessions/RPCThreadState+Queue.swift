@@ -280,11 +280,14 @@ extension RPCThreadState {
     private func discardStaleAuthorizedItems() -> Bool {
         var authorizationUncertain = false
         let staleItems = items.filter { item in
+            // Stop withdraws queued automation below and records it as stopped. Do not report
+            // the same row as a stale authorization first, which would turn Stop into failure.
+            if stopRequested && isAutomation(item) { return false }
             let ids = item.authorizationIDs ?? []
             guard item.review != nil || !ids.isEmpty else { return false }
             let missing = ids.contains { queuedAuthorizations[$0] == nil }
             let revoked = ids.contains { queuedAuthorizations[$0].map { $0() != true } == true }
-            if missing, !revoked {
+            if missing, !revoked, !item.isAutomationDelivery {
                 authorizationUncertain = true
                 return false
             }

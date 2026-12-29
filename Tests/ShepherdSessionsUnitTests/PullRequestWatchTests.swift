@@ -42,6 +42,7 @@ struct PullRequestWatchTests {
                 break
             case .working:
                 _ = lead.claim(id, thread: thread, branch: asked.itemBranch, at: now)
+                _ = lead.started(id, thread: thread, model: nil)
             case .inReview:
                 _ = lead.claim(id, thread: thread, branch: asked.itemBranch, at: now)
                 _ = lead.started(id, thread: thread, model: nil)
