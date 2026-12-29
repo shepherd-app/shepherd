@@ -242,12 +242,20 @@ extension RPCThreadState {
         return { [weak self] in
             guard let self else { return false }
             return ids.allSatisfy { self.queuedAuthorizations[$0]?() == true }
+                && queued.allSatisfy { item in
+                    guard let review = item.review else { return true }
+                    return self.collectingReview?(review) == true
+                }
         }
     }
 
     private func discardStaleAuthorizedItems() -> Bool {
         let stale = Set(items.filter { item in
-            guard let ids = item.authorizationIDs, !ids.isEmpty else { return false }
+            let ids = item.authorizationIDs ?? []
+            guard item.review != nil || !ids.isEmpty else { return false }
+            // A missing closure means this checkpoint crossed a host restart. Preserve that
+            // paused row for inspection; a same-host Stop keeps an explicit revoked closure.
+            if paused, !ids.isEmpty, ids.allSatisfy({ queuedAuthorizations[$0] == nil }) { return false }
             return !queueAuthorization([item])()
         }.map(\.entry.id))
         guard !stale.isEmpty else { return false }
@@ -1657,7 +1665,7 @@ extension RPCThreadState {
         paused = true
         queueNotice = nil
         stopRequested = true
-        queuedAuthorizations.removeAll()
+        for id in Array(queuedAuthorizations.keys) { queuedAuthorizations[id] = { false } }
         preparingAuthorizations.removeAll()
         restartRequestID = nil
         recoveryResumePending = false
