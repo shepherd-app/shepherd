@@ -2183,11 +2183,14 @@ struct AgentStartupTests {
         let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
         let chosen = AgentID()
+        let proof = CreationProof()
         let first = try await client.createAgent(spaceID: space.id, cwd: space.path, model: "pi:stub/model-a",
-                                                 thinking: .low, initialPrompt: "tools:0 once", agentID: chosen)
+                                                 thinking: .low, initialPrompt: "tools:0 once", agentID: chosen, proof: proof)
         #expect(first == chosen)
+        let original = try #require(host.server.state.agents.first { $0.id == chosen })
+        #expect(proof.matches(original))
         let second = try await client.createAgent(spaceID: space.id, cwd: space.path, model: "pi:stub/model-a",
-                                                  thinking: .low, initialPrompt: "tools:0 once", agentID: chosen)
+                                                  thinking: .low, initialPrompt: "tools:0 once", agentID: chosen, proof: CreationProof(existing: original))
         #expect(second == chosen)
         #expect(host.server.state.agents.filter { $0.id == chosen }.count == 1)
 
@@ -2199,6 +2202,44 @@ struct AgentStartupTests {
         let localSecond = try await client.startThread(start)
         #expect(localSecond == localChosen)
         #expect(host.server.state.agents.filter { $0.id == localChosen }.count == 1)
+
+        func refused(_ operation: () async throws -> AgentID) async throws {
+            do {
+                _ = try await operation()
+                Issue.record("Unverified retry was accepted")
+            } catch RemoteHostClientError.rejected(let code, let message) {
+                #expect(code == "invalid")
+                #expect(message == "Could not verify this thread creation.")
+            }
+        }
+        func retry(_ sender: RemoteHostClient, prompt: String = "tools:0 once", images: [NativeImage] = [],
+                   destination: SpaceID? = nil) async throws -> AgentID {
+            try await sender.createAgent(spaceID: destination ?? space.id, cwd: space.path, model: "pi:stub/model-a",
+                                         thinking: .low, initialPrompt: prompt, initialImages: images, agentID: chosen)
+        }
+        try await refused { try await retry(client, prompt: "edited") }
+        try await refused { try await retry(client, images: [NativeImage(mimeType: "image/png", data: Data([1]))]) }
+        try await refused { try await retry(client, destination: SpaceID()) }
+        var changed = start
+        changed.worktreeBranchExists = true
+        try await refused { try await client.startThread(changed) }
+        changed = start
+        changed.agentID = chosen
+        changed.initialPrompt = "tools:0 once"
+        try await refused { try await client.startThread(changed) }
+
+        let deviceToken = host.dir.appendingPathComponent("device-token")
+        let port = try host.server.startRemoteListener(port: 0, tokenURL: deviceToken)
+        let phone = RemoteHostClient()
+        defer { phone.disconnect() }
+        let snapshot = try await phone.connect(host: "127.0.0.1", port: port,
+                                               token: String(contentsOf: deviceToken, encoding: .utf8), clientName: "Shepherd")
+        let visible = try #require(snapshot.agents.first { $0.id == chosen })
+        #expect(visible.creationReceipt == nil)
+        try await refused { try await retry(phone) }
+        let exact = try await retry(client)
+        #expect(exact == chosen)
+        #expect(host.server.state.agents.count == 2)
     }
 
     /// A replacement takes over the previous attempt's unread messages ahead of what it

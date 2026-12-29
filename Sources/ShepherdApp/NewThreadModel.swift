@@ -903,7 +903,7 @@ final class NewThreadState {
                     try await vm.createRemoteAgent(
                         hostID: host, spaceID: SpaceID(rawValue: ""), cwd: nil, model: launchModel,
                         thinking: level, initialPrompt: text, initialImages: images, serviceTier: tier, thinkingPicked: thinkingPicked,
-                        agentID: attempt.id, attemptTaps: attempt.taps, shown: remoteShown)
+                        agentID: attempt.id, shown: remoteShown)
                 } else if let host = place.host {
                     guard let space = vm.remoteHosts.allConnections.first(where: { $0.id == host })?.state.spaces
                         .first(where: { $0.id == place.space }) else { throw AgentStartFailure(message: "That space is gone.") }
@@ -916,7 +916,7 @@ final class NewThreadState {
                         hostID: host, spaceID: space.id, cwd: space.path, model: launchModel,
                         thinking: level, initialPrompt: text,
                         worktreeBranch: attempt.branch, initialImages: images, serviceTier: tier,
-                        thinkingPicked: thinkingPicked, agentID: attempt.id, attemptTaps: attempt.taps, shown: remoteShown)
+                        thinkingPicked: thinkingPicked, agentID: attempt.id, shown: remoteShown)
                 } else {
                     let spaceID: SpaceID
                     let directory: String
