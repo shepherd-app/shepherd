@@ -58,11 +58,15 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
     /// A Goal loop's step thread: its cycle and step. Nil for a Run loop's run.
     public var cycleID: UUID?
     public var step: LoopStep?
+    public var startup: AutomationStartup?
+    /// An existing thread's queued operation. Only its own turn settles this delivery.
+    public var deliveryID: UUID?
 
     public init(id: UUID = UUID(), startedAt: Double, settledAt: Double? = nil, endedAt: Double? = nil,
                 result: AutomationRunResult, agentID: AgentID? = nil, trigger: String? = nil,
                 triggerURL: String? = nil, pullRequestURL: String? = nil, unread: Bool = false, failure: String? = nil,
-                cycleID: UUID? = nil, step: LoopStep? = nil) {
+                cycleID: UUID? = nil, step: LoopStep? = nil, startup: AutomationStartup? = nil) {
+        self.startup = startup
         self.id = id
         self.startedAt = startedAt
         self.settledAt = settledAt
@@ -79,7 +83,7 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startedAt, settledAt, endedAt, result, agentID, trigger, triggerURL, pullRequestURL, unread, failure, cycleID, step
+        case id, startedAt, settledAt, endedAt, result, agentID, trigger, triggerURL, pullRequestURL, unread, failure, cycleID, step, startup, deliveryID
     }
 
     public init(from decoder: Decoder) throws {
@@ -99,6 +103,8 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
         // Absent before Loops.
         cycleID = try c.decodeIfPresent(UUID.self, forKey: .cycleID)
         step = try c.decodeIfPresent(LoopStep.self, forKey: .step)
+        startup = try c.decodeIfPresent(AutomationStartup.self, forKey: .startup)
+        deliveryID = try c.decodeIfPresent(UUID.self, forKey: .deliveryID)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -116,6 +122,8 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(failure, forKey: .failure)
         try c.encodeIfPresent(cycleID, forKey: .cycleID)
         try c.encodeIfPresent(step, forKey: .step)
+        try c.encodeIfPresent(startup, forKey: .startup)
+        try c.encodeIfPresent(deliveryID, forKey: .deliveryID)
     }
 
     /// How long it took: to its first finished turn, else to its end; nil while it runs.
@@ -256,7 +264,53 @@ extension RemoteAutomationRequest {
     public static let loopDamagedCode = "loop_damaged"
 }
 
+/// Evidence a client saw when choosing to start, not a definition to install.
+/// The host reconstructs it from its own state. Old .run and .retryStep frames
+/// remain unchanged; an old decoder cannot silently discard this guard.
+public struct AutomationDeliveryScope: Codable, Hashable, Sendable {
+    public enum Action: Codable, Hashable, Sendable {
+        case run
+        case event(String)
+        case retry(UUID, UInt64, LoopStep)
+    }
+
+    public struct Cycle: Codable, Hashable, Sendable {
+        public let id: UUID
+        public let revision: UInt64
+        public let uncertainSteps: [Int]
+
+        public init(id: UUID, revision: UInt64, uncertainSteps: [Int]) {
+            self.id = id
+            self.revision = revision
+            self.uncertainSteps = uncertainSteps
+        }
+    }
+
+    public let action: Action
+    public let automation: Automation
+    public let runs: [UUID]
+    public let uncertainRuns: [UUID]
+    public let cycles: [Cycle]
+
+    public init(action: Action, automation: Automation, runs: [UUID], uncertainRuns: [UUID], cycles: [Cycle]) {
+        self.action = action
+        self.automation = automation
+        self.runs = runs
+        self.uncertainRuns = uncertainRuns
+        self.cycles = cycles
+    }
+
+    public var request: RemoteAutomationRequest {
+        switch action {
+        case .run: .run
+        case .event(let id): .runEvent(eventID: id)
+        case .retry(let cycle, let revision, let step): .retryStep(cycleID: cycle, revision: revision, step: step)
+        }
+    }
+}
+
 public enum RemoteAutomationRequest: Codable, Hashable, Sendable {
+    case reviewed(AutomationDeliveryScope)
     /// On or off: whether the host starts a run when Shepherd launches.
     case setEnabled(enabled: Bool)
     /// Start a run now. A no-op while one is going, as on the host.

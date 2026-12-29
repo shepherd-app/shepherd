@@ -144,6 +144,7 @@ struct ThreadRowMenuItems: View {
 /// The sidebar's automation row's long press: open it, Run Now or Stop.
 struct AutomationKeyMenu: View {
     let key: AutomationKey
+    let ask: (AutomationDeliveryReview) -> Void
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
 
@@ -156,7 +157,9 @@ struct AutomationKeyMenu: View {
                 Button("Stop…", systemImage: "stop") { AutomationsHooks.open(key, navigator: navigator) }
                     .disabled(!listed.abilities.stop)
             } else {
-                Button("Run Now", systemImage: "play") { store.run(key) }
+                Button("Run Now", systemImage: "play") {
+                    store.requestDelivery(key, .run, ask: ask)
+                }
                     .disabled(!listed.abilities.run)
             }
             if let reason = listed.abilities.readOnlyReason {

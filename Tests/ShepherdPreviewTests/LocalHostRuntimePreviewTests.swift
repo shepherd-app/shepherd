@@ -22,6 +22,7 @@ extension PreviewTests {
         let projectID = ProjectID()
         let prompts = [("Reading list research", "slow"), ("Library API draft", "slow")]
         let workspace = try PreviewWorkspace()
+        workspace.settings.defaultModel = "stub/model-a"
         workspace.settings.projectsEnabled = true
         defer { workspace.stop() }
         try await workspace.seed(ShepherdState(spaces: [space]))

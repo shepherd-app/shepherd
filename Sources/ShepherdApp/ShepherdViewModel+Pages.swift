@@ -95,10 +95,56 @@ extension ShepherdViewModel {
 
     /// Run Now: a settled run is replaced, a live one refuses.
     func runAutomation(_ key: AutomationKey) {
-        if key.host == PageHost.localID {
-            runAutomationNow(key.automation)
-        } else {
-            performRemoteAutomation(key, .run)
+        requestDelivery(key, .run)
+    }
+
+    private func review(_ key: AutomationKey, _ request: RemoteAutomationRequest) -> AutomationDeliveryReview? {
+        guard automationRunProblems[key] == nil else { return nil }
+        return AutomationDeliveryReview(key: key, request: request, automation: savedAutomation(key),
+                                        runs: automationRunsByKey[key], record: loopRecords[key])
+    }
+
+    func requestDelivery(_ key: AutomationKey, _ request: RemoteAutomationRequest) {
+        guard let saved = savedAutomation(key) else { return }
+        if let current = review(key, request), current.required {
+            automationDeliveryReview = current
+            return
+        }
+        // A sidebar can be used before the first history read, or while a
+        // different client has just started a run. Unknown is not clear.
+        Task {
+            if saved.isGoalLoop { await loadLoop(key) }
+            let host = key.host == PageHost.localID ? localAutomationKey(key.automation) : key
+            guard let host, let runs = await readAutomationRuns(host, page: key),
+                  savedAutomation(key) == saved else {
+                remoteActionError = AutomationDeliveryReview.changed
+                return
+            }
+            if key.host == PageHost.localID { localAutomationRuns[key.automation] = runs }
+            else { remoteAutomationRuns[key] = runs }
+            guard let current = review(key, request) else {
+                remoteActionError = AutomationDeliveryReview.changed
+                return
+            }
+            if current.required { automationDeliveryReview = current }
+            else { confirmDelivery(current) }
+        }
+    }
+
+    func confirmDelivery(_ decision: AutomationDeliveryReview) {
+        let key = decision.key
+        guard decision == review(key, decision.request) else {
+            remoteActionError = AutomationDeliveryReview.changed
+            return
+        }
+        switch decision.request {
+        case .retryStep: sendReviewedLoopControl(key, decision.guardedRequest)
+        case .run where key.host == PageHost.localID:
+            startReviewedAutomation(key.automation, request: decision.guardedRequest)
+        case .runEvent where key.host == PageHost.localID:
+            if let host = localAutomationKey(key.automation) { sendToLocalHost(host, decision.guardedRequest) }
+        case .run, .runEvent: performRemoteAutomation(key, decision.guardedRequest)
+        default: break
         }
     }
 
@@ -112,11 +158,7 @@ extension ShepherdViewModel {
 
     /// Run now on a pending event: past the limits.
     func runPendingAutomationEvent(_ key: AutomationKey, eventID: String) {
-        if key.host == PageHost.localID {
-            runPendingAutomationEvent(key.automation, eventID: eventID)
-        } else {
-            performRemoteAutomation(key, .runEvent(eventID: eventID))
-        }
+        requestDelivery(key, .runEvent(eventID: eventID))
     }
 
     func dismissAutomationEvent(_ key: AutomationKey, eventID: String) {

@@ -118,6 +118,15 @@ struct RemoteHostClientTests {
         #expect(await code { try await client.automation(AutomationID(), request: request) } == "update_required")
     }
 
+    @Test func unsupportedDeliveryGuardNeverFallsBackToAnOrdinaryRun() async {
+        let channel = RecordingChannel()
+        let host = RemoteHostClient(peerChannel: channel, hostID: UUID(), capabilities: [RemoteProtocol.automationsCapability])
+        let automation = Automation(name: "Watch", prompt: "Check", cwd: "/r")
+        let scope = AutomationDeliveryScope(action: .run, automation: automation, runs: [], uncertainRuns: [], cycles: [])
+        #expect(await code { try await host.automation(automation.id, request: .reviewed(scope)) } == "update_required")
+        #expect(channel.sent.withLock { $0 }.isEmpty)
+    }
+
     /// A Goal loop's requests, and a draft that carries a loop, go only to a host that lists
     /// `loops.v1`: an older host would answer an unknown case with an error, or save the draft and
     /// drop the loop. A host that lists it gets the request.

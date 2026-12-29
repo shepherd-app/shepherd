@@ -3,6 +3,12 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+/// The caller has already recorded this launch failure in the history.
+struct RecordedAutomationFailure: Error, CustomStringConvertible {
+    let description: String
+    var startup: AutomationStartup?
+}
+
 /// Fires triggered automations: it ticks a schedule clock and polls GitHub through the user's
 /// `gh`, keeps each automation's pending events, dedupe keys and cursors in
 /// `automation-triggers.json`, and starts runs through the host (the app) under each
@@ -38,6 +44,14 @@ public actor AutomationTriggers {
     /// A reading this recent is reused instead of read again (`readNow`).
     public static let freshReading: TimeInterval = 60
 
+    /// Claim-time authority a triggered start carries to creation: the claim epoch when its
+    /// event was claimed. Stop/Delete pauses (bumping the epoch), so a launch that claimed
+    /// before the stop but captures its stop fence after is still refused at creation.
+    public struct LaunchAuthority: Sendable {
+        public var epoch: UInt64
+        public init(epoch: UInt64) { self.epoch = epoch }
+    }
+
     /// What the engine needs from the app. Every closure may be called from any task.
     public struct Host: Sendable {
         /// Every automation, as currently saved.
@@ -48,7 +62,9 @@ public actor AutomationTriggers {
         public var threadState: @Sendable (AgentID) async -> ThreadState
         /// Start one run. New-thread destinations get one event (or none: Run now); a thread
         /// destination gets every event delivered at once.
-        public var start: @Sendable (Automation, [AutomationEvent]) async throws -> Void
+        public var start: @Sendable (Automation, [AutomationEvent], LaunchAuthority) async throws -> Void
+        var reviewedStart: (@Sendable (Automation, [AutomationEvent], AutomationDeliveryScope, LaunchAuthority) async throws -> Void)?
+        var validateDelivery: (@Sendable (AutomationDeliveryScope) async throws -> Void)?
         /// Record a run that never started.
         public var recordFailure: @Sendable (AutomationID, AutomationEvent?, String) async -> Void
         public var notify: @Sendable (_ title: String, _ body: String) async -> Void
@@ -62,7 +78,7 @@ public actor AutomationTriggers {
         public init(automations: @escaping @Sendable () async -> [Automation],
                     liveRuns: @escaping @Sendable (AutomationID) async -> [String?],
                     threadState: @escaping @Sendable (AgentID) async -> ThreadState,
-                    start: @escaping @Sendable (Automation, [AutomationEvent]) async throws -> Void,
+                    start: @escaping @Sendable (Automation, [AutomationEvent], LaunchAuthority) async throws -> Void,
                     recordFailure: @escaping @Sendable (AutomationID, AutomationEvent?, String) async -> Void,
                     notify: @escaping @Sendable (String, String) async -> Void,
                     changed: @escaping @Sendable () -> Void = {},
@@ -243,8 +259,12 @@ public actor AutomationTriggers {
     }
 
     private let url: URL
-    private let source: Source
-    private let clock: @Sendable () -> Date
+    private var source: Source
+    private var clock: @Sendable () -> Date
+
+    /// Tests only: stub GitHub reads and control time.
+    func setTestSource(_ source: Source) { self.source = source }
+    func setTestClock(_ clock: @escaping @Sendable () -> Date) { self.clock = clock }
     /// The host's calendar as of the last tick or status: the Mac's zone can change under a running host.
     private var calendar: Calendar
     private let currentCalendar: @Sendable () -> Calendar
@@ -262,6 +282,9 @@ public actor AutomationTriggers {
     private var origins: [String: String?] = [:]
     /// Each repository's last read this tick round and how far back it went, shared by automations watching it.
     private var reads: [String: (at: Date, since: Date, result: Result<[GitHubItem], SourceError>)] = [:]
+    /// Claim epochs by automation, bumped on pause: a launch carries its claim's epoch and
+    /// creation refuses it when a Stop/Delete landed since. Memory-only: no launch survives a restart.
+    private var claimEpoch: [String: UInt64] = [:]
 
     public init(url: URL, source: Source = .gh(), clock: @escaping @Sendable () -> Date = { Date() },
                 calendar: Calendar? = nil, currentCalendar: (@Sendable () -> Calendar)? = nil) {
@@ -404,6 +427,14 @@ public actor AutomationTriggers {
     public func setAllPaused(_ paused: Bool) throws {
         try checkStorage()
         guard file.allPaused != paused else { return }
+        if paused {
+            // A claim made before Pause All cannot become current just because Resume ran before
+            // its destination captured the server's stop fence. Advance every active record's
+            // authority now; reviewed claims made while paused keep this epoch until Stop.
+            for id in file.records.keys {
+                claimEpoch[id, default: 0] &+= 1
+            }
+        }
         file.allPaused = paused
         if !paused {
             let now = clock().timeIntervalSince1970
@@ -418,8 +449,26 @@ public actor AutomationTriggers {
         host?.changed()
     }
 
+    /// The current claim epoch: a launch compares its claim's authority against this at creation.
+    func currentEpoch(for id: AutomationID) -> UInt64 { claimEpoch[id.rawValue, default: 0] }
+
     public func pause(_ id: AutomationID) throws {
         try update(id) { $0.pausedReason = "" }
+        // Every explicit Pause/Stop invalidates claims made before it, including a reviewed Run
+        // claimed while the automation was already paused. A fresh server stop fence alone would
+        // otherwise authorize that claim after Stop finishes.
+        claimEpoch[id.rawValue, default: 0] &+= 1
+    }
+
+    /// The process failed after dispatch returned. Don't pause an edited or
+    /// removed automation for a stale attempt, or overwrite a person's pause.
+    func startupFailed(_ automation: Automation) async {
+        guard let host, await host.automations().contains(automation),
+              let record = file.records[automation.id.rawValue], record.pausedReason == nil,
+              record.fingerprint == Self.fingerprint(automation) else { return }
+        let message = "Its thread failed to start. Check the failed run, then resume."
+        do { try update(automation.id) { $0.pausedReason = message } } catch { return }
+        await host.notify("\(automation.name) paused", message)
     }
 
     /// Resume after a pause or a lasting error: checks again on the next tick, and nothing that
@@ -467,12 +516,19 @@ public actor AutomationTriggers {
     }
 
     /// Start one pending event's run now, past the daily and concurrent caps (the user asked).
-    public func runPending(_ automation: Automation, eventID: String) async throws {
+    public func runPending(_ automation: Automation, eventID: String, scope: AutomationDeliveryScope? = nil) async throws {
         try checkStorage()
         // A start the host will refuse (run history unreadable) must not spend the event or a start.
         // Checked before reading the record: the actor may interleave a tick at this await.
         if let host, let held = await host.holdReason(automation) { throw SourceError(held, permanent: false) }
-        guard let host, var record = file.records[automation.id.rawValue],
+        if let scope {
+            guard let validate = host?.validateDelivery, host?.reviewedStart != nil else {
+                throw AgentStartFailure(message: "The host cannot verify this delivery.")
+            }
+            try await validate(scope)
+        }
+        guard let host, await host.automations().contains(automation),
+              var record = file.records[automation.id.rawValue],
               let index = record.pending.firstIndex(where: { $0.event.id == eventID }) else {
             throw SourceError("That event is no longer pending.", permanent: true)
         }
@@ -480,20 +536,66 @@ public actor AutomationTriggers {
         let now = clock().timeIntervalSince1970
         record.starts.append(now)
         if let key = pending.event.itemKey { record.windows[key] = Window(start: now) }
-        file.records[automation.id.rawValue] = record
-        save()
+        // The claim's authority, captured in the claim's own turn: a Stop/Delete that
+        // completes before the launch captures its stop fence must still refuse it.
+        let authority = LaunchAuthority(epoch: claimEpoch[automation.id.rawValue, default: 0])
+        try commitClaim(record, id: automation.id.rawValue)
         host.changed()
         do {
-            try await host.start(automation, [pending.event])
+            if let scope {
+                guard let start = host.reviewedStart else { throw AgentStartFailure(message: "The host cannot verify this delivery.") }
+                try await start(automation, [pending.event], scope, authority)
+            } else {
+                try await host.start(automation, [pending.event], authority)
+            }
         } catch {
-            await host.recordFailure(automation.id, pending.event, "\(error)")
+            // Pause/Resume may have replaced the trigger state while this claimed
+            // launch was outside the actor. Its refusal must not overwrite Resume.
+            guard authority.epoch == claimEpoch[automation.id.rawValue, default: 0] else { throw error }
+            // A delivery-guard rejection prevented any launch: restore the pending event
+            // and do not record a spurious failed run.
+            if scope != nil, (error as? AgentStartFailure)?.message == AutomationDeliveryReview.changed {
+                if var current = file.records[automation.id.rawValue] {
+                    if !current.pending.contains(where: { $0.event.id == pending.event.id }) {
+                        current.pending.insert(pending, at: min(index, current.pending.count))
+                    }
+                    if let key = pending.event.itemKey { current.windows[key] = nil }
+                    if let startIndex = current.starts.lastIndex(of: now) { current.starts.remove(at: startIndex) }
+                    file.records[automation.id.rawValue] = current
+                    save()
+                    host.changed()
+                }
+                throw error
+            }
+            if !(error is RecordedAutomationFailure) {
+                await host.recordFailure(automation.id, pending.event, "\(error)")
+            }
             throw error
         }
+    }
+
+    /// Only publish a spent event once its removal is durable. On write failure
+    /// both automatic dispatch and Run pending leave the event and budget intact.
+    private func commitClaim(_ record: Record, id: String) throws {
+        try checkStorage()
+        var proposed = file
+        proposed.records[id] = record
+        do {
+            try write(proposed)
+        } catch {
+            let reason = "Couldn’t save the trigger claim. The event is still pending; fix storage to resume."
+            file.records[id]?.heldReason = reason
+            host?.changed()
+            throw SourceError(reason, permanent: false)
+        }
+        file = proposed
+        lastGoodFile = proposed
     }
 
     /// The automation was removed: forget its cursors and queue.
     public func forget(_ id: AutomationID) {
         guard (try? checkStorage()) != nil, file.records.removeValue(forKey: id.rawValue) != nil else { return }
+        claimEpoch.removeValue(forKey: id.rawValue)
         save()
         host?.changed()
     }
@@ -800,7 +902,11 @@ public actor AutomationTriggers {
         let held = await host.holdReason(automation)
         var threadState: ThreadState = .idle
         if case .thread(let agentID) = automation.destination { threadState = await host.threadState(agentID) }
-        guard var record = file.records[id], record.pausedReason == nil else { return }
+        // Destination and model edits preserve polling cursors, but invalidate
+        // the lookup just as they invalidate a claim.
+        guard await host.automations().contains(automation), !file.allPaused,
+              var record = file.records[id], record.pausedReason == nil,
+              record.fingerprint == Self.fingerprint(automation) else { return }
         record.heldReason = held
         guard held == nil else {
             file.records[id] = record
@@ -860,34 +966,78 @@ public actor AutomationTriggers {
            runsToday(record, now: now) + batch.count >= automation.limits.maxPerDay {
             let day = Self.dayKey(now, calendar: calendar)
             if record.capNotifiedDay != day {
-                record.capNotifiedDay = day
+                file.records[id]?.capNotifiedDay = day
                 let count = record.pending.count
                 outbox.append(Note(title: "\(automation.name) hit its daily limit",
                                    body: "\(count) event\(count == 1 ? "" : "s") waiting. They run tomorrow, or run one now from Loops."))
             }
         }
-        for group in batch {
-            record.starts.append(time)
-            for pending in group { if let key = pending.event.itemKey { record.windows[key] = Window(start: time) } }
-        }
-        file.records[id] = record
-        for group in batch {
-            guard (try? checkStorage()) != nil else { return }
+        // Claim one group at a time, before crossing into the host. The rest
+        // remain pending across a pause, admission refusal or host restart.
+        for (offset, candidates) in batch.enumerated() {
+            // Subsequent groups re-check holdReason and concurrency/daily limits in case
+            // an earlier start or concurrent manual action changed host state.
+            if offset > 0 {
+                if let laterHeld = await host.holdReason(automation) {
+                    file.records[id]?.heldReason = laterHeld
+                    return
+                }
+                let currentLive = await host.liveRuns(automation.id)
+                guard let currentRecord = file.records[id] else { return }
+                let liveCount = currentLive.count
+                let todayCount = runsToday(currentRecord, now: now)
+                if (automation.limits.maxConcurrent > 0 && liveCount >= automation.limits.maxConcurrent)
+                    || (automation.limits.maxPerDay > 0 && todayCount >= automation.limits.maxPerDay) {
+                    return
+                }
+            }
+            // Configuration can change while the preceding group starts. Equality
+            // includes picks and prompt, unlike the polling cursor fingerprint.
+            guard await host.automations().contains(automation), var claim = file.records[id],
+                  claim.fingerprint == Self.fingerprint(automation), claim.pausedReason == nil, !file.allPaused else { return }
+            let group = candidates.filter { claim.pending.contains($0) }
+            guard !group.isEmpty else { continue }
+            claim.pending.removeAll { group.contains($0) }
+            claim.starts.append(time)
+            for pending in group { if let key = pending.event.itemKey { claim.windows[key] = Window(start: time) } }
+            // The claim's authority, captured in the claim's own turn: a Stop/Delete that
+            // completes before the launch captures its stop fence must still refuse it.
+            let authority = LaunchAuthority(epoch: claimEpoch[id, default: 0])
+            guard (try? commitClaim(claim, id: id)) != nil else { return }
             do {
-                try await host.start(automation, group.map(\.event))
+                try await host.start(automation, group.map(\.event), authority)
             } catch {
                 let message = "\(error)"
-                var current = file.records[id] ?? record
+                let unchanged = await host.automations().contains(automation)
+                // Resume owns the record once it advances the epoch. A refusal from
+                // the older claimed launch must not pause it again or edit its state.
+                guard authority.epoch == claimEpoch[id, default: 0] else { continue }
+                guard var current = file.records[id] else { return }
+                if !unchanged || error is AgentStartFailure || error is RecordedAutomationFailure {
+                    // A launch refusal needs intervention. Don't retry the same
+                    // opening, or burn the rest of the batch on the same bad pick.
+                    for pending in group {
+                        if let key = pending.event.itemKey { current.windows[key] = nil }
+                    }
+                    if unchanged && current.pausedReason == nil { pauseForError(&current, message, automation: automation) }
+                    file.records[id] = current
+                    if !(error is RecordedAutomationFailure) {
+                        await host.recordFailure(automation.id, group.first?.event, message)
+                    }
+                    return
+                }
+                var exhausted: [AutomationEvent] = []
                 for var pending in group {
                     pending.attempts += 1
                     if let key = pending.event.itemKey { current.windows[key] = nil }
                     if pending.attempts < Self.startAttempts {
                         current.pending.insert(pending, at: 0)
                     } else {
-                        await host.recordFailure(automation.id, pending.event, message)
+                        exhausted.append(pending.event)
                     }
                 }
                 file.records[id] = current
+                for event in exhausted { await host.recordFailure(automation.id, event, message) }
             }
         }
     }

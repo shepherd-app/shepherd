@@ -274,6 +274,7 @@ extension RemoteAutomationRequest {
     /// draft that carries settings (an older host would save the fields and drop the trigger).
     public var needsTriggers: Bool {
         switch self {
+        case .reviewed(let scope): scope.request.needsTriggers
         case .status, .pause, .resume, .runEvent, .dismissEvent, .markRead, .setAllPaused: true
         case .create(let draft), .update(let draft): draft.settings != nil
         case .setEnabled, .run, .stop, .runs, .delete, .setRunPullRequest: false
@@ -286,6 +287,7 @@ extension RemoteAutomationRequest {
     /// draft that carries a loop definition (an older host would save the rest and drop the loop).
     public var needsLoops: Bool {
         switch self {
+        case .reviewed(let scope): scope.request.needsLoops
         case .cycles, .cycle, .pick, .explore, .dismiss, .retryStep, .stopCycle, .journal, .addNote, .pinEntry, .deleteEntry,
              .readings, .readNow, .digest, .addSignal: true
         case .create(let draft), .update(let draft): draft.loop != nil || draft.settings?.loop != nil

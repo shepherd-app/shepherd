@@ -69,8 +69,10 @@ extension RPCThreadState {
     /// Immutable write-ahead intent: the live queue/pending rows do not change until rename.
     func checkpointForInput(_ item: QueueItem, pending: Bool) -> AgentRecoveryStore.Checkpoint {
         var candidate = recoveryCheckpoint(sessionID: piSessionID ?? "")
-            ?? .init(sessionID: piSessionID ?? "", active: false, items: items, pending: [], paused: paused, mode: effectiveMode)
-        if pending { candidate.pending.append(item) } else { candidate.items.append(item) }
+            ?? .init(sessionID: piSessionID ?? "", active: false, items: items.filter { !isAutomation($0) }, pending: [], paused: paused, mode: effectiveMode)
+        if !isAutomation(item) {
+            if pending { candidate.pending.append(item) } else { candidate.items.append(item) }
+        }
         candidate.attempts = 0
         candidate.operationID = nil
         candidate.token = nil
@@ -81,18 +83,20 @@ extension RPCThreadState {
 
     func recoveryCheckpoint(sessionID: String) -> AgentRecoveryStore.Checkpoint? {
         let waiting = recoveryWaiting
-        var pending = stopRequested ? [] : dispatches.filter(\.expectsMessage).map(\.queueItem)
-        pending.append(contentsOf: unreadOpeningPrompts)
-        pending.append(contentsOf: openingsAwaitingSave)
+        // Unattended automation deliveries never auto-replay across a process exit or restart.
+        let humanItems = items.filter { !isAutomation($0) }
+        var pending = stopRequested ? [] : dispatches.filter { $0.expectsMessage && !$0.isAutomationDelivery && isAutomationDelivery?($0.id) != true }.map(\.queueItem)
+        pending.append(contentsOf: unreadOpeningPrompts.filter { !isAutomation($0) })
+        pending.append(contentsOf: openingsAwaitingSave.filter { !isAutomation($0) })
         let active = (running && !runFailed || retry != nil || recoveryResumePending) && !stopRequested && !waiting
         // Claude Code can't go on with a turn, so an open question is kept only to say it was cut off.
         let question = usesClaudeContext && waiting && !stopRequested ? true : nil
-        guard active || !items.isEmpty || !pending.isEmpty || recoveryDispatchID != nil || question != nil else { return nil }
+        guard active || !humanItems.isEmpty || !pending.isEmpty || recoveryDispatchID != nil || question != nil else { return nil }
         // An interrupt stops the turn too, but its messages are meant to go next (`beginInterrupt` unpauses the queue): only
         // Stop's stop pauses it. Otherwise a restart before pi heard the abort brought them back paused, with no notice.
-        return .init(sessionID: piSessionID ?? sessionID, active: active, items: items, pending: pending,
+        return .init(sessionID: piSessionID ?? sessionID, active: active, items: humanItems, pending: pending,
                      paused: paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
-                        || items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty,
+                        || humanItems.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty,
                      mode: effectiveMode, attempts: recoveryAttempts, operationID: recoveryDispatchID, token: recoveryToken, fence: recoveryFence,
                      background: active ? backgroundWork : nil, question: question)
     }
@@ -110,6 +114,9 @@ extension RPCThreadState {
         let onlyWaiting = checkpoint.background != nil && checkpoint.operationID == nil
         if onlyWaiting { interrupted = false }
         for var item in checkpoint.pending + checkpoint.items where !items.contains(where: { $0.entry.id == item.entry.id }) {
+            // Legacy checkpoints written before automation exclusion must never replay an
+            // already-interrupted or failed automation delivery after restart.
+            if isAutomation(item) { continue }
             let pending = checkpoint.pending.contains { $0.entry.id == item.entry.id } || item.entry.state == .steering
             // An operation id is authoritative. Text alone cannot distinguish repeated user
             // requests, expanded skills or image-only sends after a lost transport response.

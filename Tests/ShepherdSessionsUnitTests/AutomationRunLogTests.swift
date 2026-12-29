@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 @testable import ShepherdSessions
 
 /// How the server keeps each automation's runs: a run opens when its automation gains an agent,
@@ -35,6 +36,141 @@ final class AutomationRunLogTests {
         return ShepherdState(spaces: [space], tabs: [tab],
                              agents: [Agent(id: id, name: "watch", spaceID: space.id, tabID: tab.id, paneID: pane.id, status: status)],
                              automations: [automation])
+    }
+
+    @Test func existingDestinationDoesNotInheritItsPreviousCompletion() throws {
+        var done = Self.state(agent: .done)
+        let id = try #require(done.agents.first).id
+        done.automations[0].agentID = nil
+        let automationID = Self.automation.id
+        log.openThreadRun(automationID, agentID: id, trigger: nil, triggerURL: nil, now: Self.start)
+        log.record(from: done, to: done, now: Self.start)
+        #expect(log.runs[automationID]?.last?.result == .running)
+        var working = done
+        working.agents[0].status = .working
+        Self.replay([done, working, done], log: log)
+        #expect(log.runs[automationID]?.last?.result == .finished)
+        #expect(log.runs[automationID]?.last?.endedAt != nil)
+    }
+
+    @Test(arguments: [true, false])
+    func settledWatcherFailureSurvivesLateMetadataRestartOrRemoval(restart: Bool) throws {
+        let id = Self.automation.id
+        let working = Self.state(agent: .working)
+        var done = Self.state(agent: .done)
+        log.record(from: Self.state(agent: nil), to: working, now: Self.start)
+        log.record(from: working, to: done, now: Self.start) { _ in "this turn failed" }
+        let first = try #require(log.runs[id]?.last)
+        #expect(first.result == .failed && first.endedAt == nil && first.settledAt != nil)
+        let before = done
+        done.agents[0].lastFailure = "this turn failed"
+        log.record(from: before, to: done, now: Self.start)
+        if restart {
+            log.flush()
+            log.reload()
+            log.closeOpenRuns(now: Self.start)
+        } else {
+            log.record(from: done, to: Self.state(agent: nil), now: Self.start)
+        }
+        let end = try #require(log.runs[id]?.last)
+        #expect(end.result == .failed && end.endedAt != nil && end.failure == "this turn failed")
+    }
+
+    @Test func queuedDeliveriesDoNotShareCompletions() throws {
+        let id = Self.automation.id
+        var working = Self.state(agent: .working)
+        working.automations[0].agentID = nil
+        let agent = working.agents[0].id
+        let first = UUID(), second = UUID()
+        for operation in [first, second] {
+            log.openThreadRun(id, agentID: agent, trigger: nil, triggerURL: nil, now: Self.start, runID: operation)
+        }
+        var done = working
+        done.agents[0].status = .done
+        // A person's earlier turn settles while both deliveries are pending.
+        log.record(from: working, to: done, now: Self.start)
+        #expect(log.runs[id]?.allSatisfy { $0.endedAt == nil } == true)
+        log.delivery(first, agentID: agent, status: .consumed)
+        log.delivery(second, agentID: agent, status: .settled(nil, stopped: false))
+        log.delivery(first, agentID: agent, status: .settled(TurnFailure(message: "failed"), stopped: false), now: Self.start)
+        log.flush()
+        log.reload()
+        #expect(log.runs[id]?.last?.deliveryID == second && log.runs[id]?.last?.endedAt == nil)
+        log.delivery(second, agentID: agent, status: .consumed)
+        log.delivery(second, agentID: agent, status: .settled(nil, stopped: false), now: Self.start)
+        #expect(log.runs[id]?.map(\.result) == [.failed, .finished])
+        #expect(log.runs[id]?.first?.failure == "failed")
+    }
+
+    @Test func concurrentReceiptsAreIndependentAndPersisted() throws {
+        let id = Self.automation.id
+        let first = AgentID(), second = AgentID()
+        for agent in [first, second] {
+            log.openThreadRun(id, agentID: agent, trigger: nil, triggerURL: nil, now: Self.start)
+            log.startup(.pending, automationID: id, agentID: agent, current: .idle, now: Self.start)
+        }
+        #expect(log.runs[id]?.map { $0.startup?.phase } == [.pending, .pending])
+        log.startup(.needsInput, automationID: id, agentID: first, current: .blocked, now: Self.start)
+        log.startup(.working, automationID: id, agentID: second, current: .working, now: Self.start)
+        #expect(log.runs[id]?.first?.startup?.phase == .needsInput)
+        #expect(log.runs[id]?.first?.result == .needsYou)
+        log.agentStopped(second, failure: "post-start crash", now: Self.start)
+        log.startup(.pending, automationID: id, agentID: first, current: .idle, now: Self.start)
+        log.startup(.failed("sign in"), automationID: id, agentID: first, current: .idle, now: Self.start)
+        log.flush()
+        let disk = AutomationRunLog(url: log.url)
+        let runs = try #require(disk.runs[id])
+        #expect(runs.count == 2 && runs.allSatisfy { $0.result == .failed })
+        #expect(runs.first?.startup == AutomationStartup(phase: .failed, delivery: .uncertain))
+        #expect(runs.last?.startup == AutomationStartup(phase: .active, delivery: .confirmed))
+    }
+
+    @Test func savedIdentityAndExplicitReasoningAreIndependent() {
+        let defaults = AutomationHosting.Defaults(model: "stub/model-a", thinking: .high, serviceTier: .standard,
+                                                  worktreeFetchBeforeCreate: false, projectsEnabled: false)
+        let watch = Self.automation.launchConfig(spaceID: Self.space.id, cwd: "/tmp", prompt: "watch", defaults: defaults)
+        #expect(watch.launchEngine == .pi && watch.requestedThinking == nil && watch.thinking == .high)
+        let step = Self.automation.launchConfig(spaceID: Self.space.id, cwd: "/tmp", prompt: "step", defaults: defaults,
+                                               stepModel: "codex:openai/a", stepThinking: .low)
+        #expect(step.launchEngine == .codex && step.model == "openai/a" && step.requestedThinking == .low)
+    }
+
+    @Test func recoveryRequiresTypedEvidence() {
+        let config = NewAgentConfig(spaceID: Self.space.id, workingDirectory: "/tmp", model: "codex:openai/a",
+                                    thinking: .low, isAutomation: true)
+        let disabled = AgentStartFailure.admission(.disabled, config: config)
+        #expect(disabled.automationAdmission == AutomationStartup(phase: .admissionFailed, delivery: .notSent,
+                                                                 recovery: .enableHarness, engine: .codex))
+        #expect(AgentStartFailure.admission(.noModels, config: config).automationAdmission?.recovery == nil)
+        #expect(AutomationStartup(.failed("disabled"), problem: .notSignedIn).recovery == .signIn)
+        #expect(AutomationStartup(.failed("sign in")).recovery == nil)
+    }
+
+    @Test func bufferedStartupDoesNotReopenASettledOrInterruptedRun() throws {
+        let state = Self.state(agent: .idle)
+        let agent = try #require(state.agents.first).id
+        func apply(_ status: AgentStartupReceipt.Status) {
+            log.startup(status, automationID: Self.automation.id, agentID: agent, current: .idle, now: Self.start)
+        }
+        func latest() -> AutomationRun? { log.runs(for: Self.automation.id, in: state).last }
+        Self.replay([Self.state(agent: nil), state], log: log)
+        apply(.needsInput)
+        log.record(from: state, to: state, now: Self.start)
+        #expect(latest()?.result == .needsYou)
+        apply(.pending)
+        #expect(latest()?.result == .running)
+        apply(.failed("timeout"))
+        apply(.working)
+        #expect(latest()?.failure == "timeout" && latest()?.endedAt == Self.start.timeIntervalSince1970)
+        Self.replay([state, Self.state(agent: nil), Self.state(agent: .done)], log: log)
+        apply(.working)
+        apply(.failed("late"))
+        #expect(latest()?.startup?.delivery == .confirmed)
+        #expect(latest()?.result == .finished)
+        Self.replay([Self.state(agent: .done), Self.state(agent: nil), state], log: log)
+        log.closeOpenRuns(keeping: [agent], now: Self.start)
+        apply(.needsInput)
+        #expect(latest()?.result == .interrupted)
     }
 
     /// The same run through a sequence of states, one second apart.
@@ -599,5 +735,34 @@ struct AutomationFailedTurnRunLogTests {
         log.record(from: working, to: state())
         let run = log.runs[automation.id]?.last
         #expect(run?.result == .failed && run?.failure == "OAuth refresh failed" && run?.unread == true)
+    }
+
+    @Test func deliveryIdentityIsSingleShotAndSurvivesRestartClosure() throws {
+        let automation = Automation(id: AutomationID(rawValue: "t"), name: "loop", prompt: "p", cwd: "/tmp",
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY")))
+        let agent = AgentID(rawValue: "target")
+        let op1 = UUID(), op2 = UUID(), op3 = UUID()
+        let log = AutomationRunLog(url: FileManager.default.temporaryDirectory.appendingPathComponent("runs-\(UUID()).json"))
+
+        log.openThreadRun(automation.id, agentID: agent, trigger: "first", triggerURL: nil, runID: op1)
+        #expect(log.ownsDelivery(op1, agentID: agent))
+        #expect(log.isPendingDelivery(op1, agentID: agent))
+        #expect(log.delivery(op1, agentID: agent, status: .consumed))
+        #expect(!log.isPendingDelivery(op1, agentID: agent))
+        #expect(!log.delivery(op1, agentID: agent, status: .consumed), "a delivery cannot be consumed twice")
+        #expect(!log.delivery(op1, agentID: agent, status: .withdrawn))
+
+        log.openThreadRun(automation.id, agentID: agent, trigger: "second", triggerURL: nil, runID: op2)
+        #expect(log.delivery(op2, agentID: agent, status: .refusedNotSent("Changed")))
+        let refused = try #require(log.runs[automation.id]?.last)
+        #expect(refused.result == .failed && refused.startup?.delivery == .notSent && !refused.requiresDeliveryReview)
+        #expect(!log.isPendingDelivery(op2, agentID: agent))
+
+        log.openThreadRun(automation.id, agentID: agent, trigger: "third", triggerURL: nil, runID: op3)
+        log.closeOpenRuns(keeping: [])
+        let interrupted = try #require(log.runs[automation.id]?.last)
+        #expect(interrupted.result == .interrupted && interrupted.agentID == nil)
+        #expect(log.ownsDelivery(op3, agentID: agent), "restarted run still owns its delivery ID so legacy recovery cannot replay it")
+        #expect(!log.isPendingDelivery(op3, agentID: agent))
     }
 }
