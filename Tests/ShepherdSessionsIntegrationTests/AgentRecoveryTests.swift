@@ -224,8 +224,9 @@ struct AgentRecoveryTests {
             #expect(try await restored.thread { wake.survived(in: $0) })
             // Report cards are read-only: an edit can't turn worker words into human input or transfer their proof.
             #expect(try await restored.queue(.edit(id: operation, text: body), from: latest).failureCode == "read_only")
-            let unchanged = try await restored.snapshot { $0.queue?.items.first?.workReportBatch == report.batch }
+            let unchanged = try await restored.snapshot { $0.queue?.items.first?.workReportBatch == batch }
             #expect(unchanged.queue?.items.map(\.id) == [operation])
+            #expect(unchanged.queue?.items.first?.workReportBatch == batch)
             #expect(try await restored.thread { wake.survived(in: $0) })
             #expect(try await restored.queue(.delete(id: operation), from: unchanged).failureCode == nil)
             if !evicted {
