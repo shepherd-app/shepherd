@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Synchronization
 import Testing
@@ -1376,6 +1377,110 @@ struct AgentStartupTests {
         let client = RemoteHostClient()
         _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: "review")
         return client
+    }
+
+    @Test @MainActor func heldPreviewInspectsImageHeaders() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        func png(width: Int) throws -> Data {
+            let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: 4096,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0))
+            return try #require(bitmap.representation(using: .png, properties: [:]))
+        }
+        let boundary = try png(width: 4096)
+        let images = [NativeImage(mimeType: "image/png", data: Data("invalid".utf8)),
+                      NativeImage(mimeType: "image/png", data: try png(width: 4097)),
+                      NativeImage(mimeType: "image/jpeg", data: boundary),
+                      NativeImage(mimeType: "image/png", data: boundary)]
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "pictures", initialImages: images)
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        guard case .accepted = try await host.server.nativeThread(agentID: id, request: .abort(
+            expectedSessionID: "", generation: "", operationID: UUID())) else { Issue.record("stop refused"); return }
+        let failed = try await problem(host, id)
+        let held = try #require(failed.heldOpening)
+        let revision = try #require(held.revision)
+        let client = try await previewClient(host)
+        defer { client.disconnect() }
+        let snapshot = try #require(try await client.nativeThread(agentID: id, request: .snapshot()).snapshotValue)
+        let blocks = try #require(snapshot.provisional.first).blocks.filter { $0.kind == .unsupportedImage }
+        try #require(blocks.count == 4)
+        for index in images.indices {
+            let ref = "held|\(revision.uuidString)|\(held.operationID.uuidString)|\(index)"
+            let result = try await client.nativeThread(agentID: id, request: .image(
+                expectedSessionID: snapshot.piSessionID, imageID: ref, offset: 0))
+            if index == 3 {
+                #expect(blocks[index].imageID == ref)
+                guard case .imageChunk(let chunk) = result else { Issue.record("boundary PNG refused"); return }
+                #expect(chunk.data == boundary.prefix(NativeImage.chunkBytes))
+            } else {
+                #expect(blocks[index].imageID == nil)
+                #expect(result.failureCode == NativeImageCode.unknown)
+            }
+        }
+    }
+
+    @Test(arguments: ["plain", "escaped", "envelope", "normal"])
+    @MainActor func heldPreviewFitsRemoteEnvelope(_ kind: String) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low)
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        let client = try await previewClient(host)
+        defer { client.disconnect() }
+        let texts = ["a", "b"].map { prefix in
+            switch kind {
+            case "plain": String(repeating: prefix, count: 550_000)
+            case "envelope": String(repeating: prefix, count: NDJSON.maxPayloadBytes / 2 - 64)
+            case "escaped": prefix + String(repeating: "🌲\"\\\n", count: 55_000)
+            default: prefix + "🌲\"\\\n"
+            }
+        }
+        let operations = [UUID(), UUID()]
+        for (operation, text) in zip(operations, texts) {
+            guard case .accepted = try await client.nativeThread(agentID: id, request: .send(
+                expectedSessionID: "", generation: "", operationID: operation, text: text, delivery: .followUp)) else {
+                Issue.record("valid send refused"); return
+            }
+        }
+        guard case .accepted = try await host.server.nativeThread(agentID: id, request: .abort(
+            expectedSessionID: "", generation: "", operationID: UUID())) else { Issue.record("stop refused"); return }
+        let failed = try await problem(host, id)
+        let held = try #require(failed.heldOpening)
+        #expect(held.operations == operations)
+        let result = try await client.nativeThread(agentID: id, request: .snapshot())
+        #expect(result.failureCode != "too_large")
+        guard case .snapshot(let page) = result else { Issue.record("missing remote card"); return }
+        #expect(page.startProblem?.heldOpening == held)
+        let frame = try NDJSON.encode(RemoteReply.nativeThread(id: Int.min, result: result))
+        #expect(frame.count - 1 <= NDJSON.maxPayloadBytes)
+        if kind == "normal" {
+            #expect(!page.clipped)
+            #expect(page.provisional.map(\.operationID) == operations)
+            #expect(page.provisional.map { $0.blocks.first?.text } == texts)
+            try await host.server.authorizeRetry(held, sessionID: held.sessionID, agentID: id)
+        } else {
+            #expect(page.clipped && page.clips?.live == 1)
+            #expect(page.startProblem?.lines.last?.contains("do not fit") == true)
+            #expect(page.provisional.map(\.operationID) == [operations[0]])
+            #expect(page.provisional.first?.blocks.first?.text == texts[0])
+            await #expect(throws: RemoteCreateAgentError.self) {
+                try await host.server.authorizeRetry(held, sessionID: held.sessionID, agentID: id)
+            }
+            #expect(try await problem(host, id).heldOpening == held)
+        }
     }
 
     @Test @MainActor func failedStartProjectsEveryHeldMessageAndImage() async throws {

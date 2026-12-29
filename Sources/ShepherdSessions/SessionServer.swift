@@ -1449,7 +1449,54 @@ public final class SessionServer: @unchecked Sendable {
         }
 
         static func offers(_ image: NativeImage) -> Bool {
-            NativeImage.threadMimeTypes.contains(image.mimeType) && !image.data.isEmpty && image.data.count <= NativeImage.maxBytes
+            ThreadImages.inspect(image.data)?.mimeType == image.mimeType
+        }
+
+        func previewRow(_ item: RPCThreadState.QueueItem) -> NativeThreadMessage {
+            var row = NativeThreadMessage.pendingSend(operationID: item.entry.id, text: item.entry.text,
+                                                      images: 0, timestamp: item.entry.sentAt)
+            row.blocks += item.images.enumerated().map { index, image in
+                guard Self.offers(image) else { return NativeThreadBlock(kind: .unsupportedImage, text: "[Image]") }
+                return NativeThreadBlock(kind: .unsupportedImage, text: "[Image]", imageID: imageID(item.entry.id, index),
+                                         mimeType: image.mimeType, byteCount: image.data.count)
+            }
+            return row
+        }
+
+        /// Use the same review capacity for a file preview, a bare card and Retry.
+        /// Measure the wire envelope with the longest request id. An encoded row's
+        /// trailing LF pays for its array comma (one spare byte for the first row).
+        func review(_ items: [RPCThreadState.QueueItem], problem: NativeStartProblem, conversation: String)
+            -> (card: NativeThreadSnapshot, omitted: Int) {
+            var card = SessionServer.startProblemSnapshot(problem, piSessionID: conversation)
+            card.clipped = true
+            card.clips = NativeThreadClips(history: true)
+            var available = NDJSON.maxPayloadBytes - Self.frameBytes(card)
+            var sizes: [Int] = []
+            for item in items {
+                guard item.entry.text.utf8.count <= available else { break }
+                let row = previewRow(item)
+                guard let size = try? NDJSON.encode(row).count, size <= available else { break }
+                card.provisional.append(row)
+                sizes.append(size)
+                available -= size
+            }
+            if sizes.count < items.count {
+                card.startProblem?.lines.append("Some held messages do not fit in this review. Retry cannot send them.")
+                card.clips?.live = items.count
+                var excess = Self.frameBytes(card) - NDJSON.maxPayloadBytes
+                while excess > 0, let size = sizes.popLast() {
+                    card.provisional.removeLast()
+                    excess -= size
+                }
+                card.clips?.live = items.count - sizes.count
+            }
+            return (card, items.count - sizes.count)
+        }
+
+        static func frameBytes(_ snapshot: NativeThreadSnapshot) -> Int {
+            let reply = RemoteReply.nativeThread(id: Int.min, result: .snapshot(value: snapshot))
+            return (try? NDJSON.encode(reply).count - 1) ?? Int.max
         }
     }
 
@@ -4221,21 +4268,24 @@ public final class SessionServer: @unchecked Sendable {
                             conversation: snapshot.piSessionID, authorized: authorized, visible: heldPreviewVisible) else {
                             return completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
                         }
-                        for item in current.openingPrompts where self.canPreview(item, agentID: agentID) {
-                            let operation = item.entry.id
-                            guard !snapshot.messages.contains(where: { $0.operationID == operation }) else {
-                                return completion(.failure(code: "stale_session", message: "The conversation already contains this input."))
-                            }
-                            var row = NativeThreadMessage.pendingSend(operationID: operation, text: item.entry.text,
-                                                                      images: 0, timestamp: item.entry.sentAt)
-                            row.blocks += item.images.enumerated().map { index, image in
-                                guard KeptStart.offers(image) else { return NativeThreadBlock(kind: .unsupportedImage, text: "[Image]") }
-                                return NativeThreadBlock(kind: .unsupportedImage, text: "[Image]",
-                                    imageID: current.imageID(operation, index), mimeType: image.mimeType, byteCount: image.data.count)
-                            }
-                            snapshot.provisional.removeAll { $0.operationID == operation || $0.entryID == row.entryID }
-                            snapshot.provisional.append(row)
+                        let items = current.openingPrompts.filter { self.canPreview($0, agentID: agentID) }
+                        let operations = Set(items.map(\.entry.id))
+                        guard !snapshot.messages.contains(where: { $0.operationID.map(operations.contains) == true }) else {
+                            return completion(.failure(code: "stale_session", message: "The conversation already contains this input."))
                         }
+                        let review = current.review(items, problem: problem, conversation: snapshot.piSessionID)
+                        let entries = Set(review.card.provisional.map(\.entryID))
+                        snapshot.provisional.removeAll { $0.operationID.map(operations.contains) == true || entries.contains($0.entryID) }
+                        snapshot.provisional += review.card.provisional
+                        if review.omitted > 0 {
+                            snapshot.clipped = true
+                            var clips = snapshot.clips ?? NativeThreadClips()
+                            clips.live += review.omitted
+                            snapshot.clips = clips
+                            snapshot.startProblem = review.card.startProblem
+                        }
+                        // Prefer complete held rows to saved history when only one fits.
+                        if KeptStart.frameBytes(snapshot) > NDJSON.maxPayloadBytes { snapshot = review.card }
                         completion(.result(.snapshot(value: snapshot)))
                     }
                     if previews {
@@ -13848,7 +13898,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Server queue: what a restart may do with the held set.
-    enum RetryVerdict { case proceed, stale, unreviewed, unreviewable, choiceChanged }
+    enum RetryVerdict { case proceed, stale, unreviewed, unreviewable, incompleteReview, choiceChanged }
 
     /// Server queue: the verdict behind `authorizeRetry` and `authorizeAndBeginRetry`.
     func retryVerdict(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID, model: String? = nil) -> RetryVerdict {
@@ -13865,6 +13915,16 @@ public final class SessionServer: @unchecked Sendable {
         // the reason and the remedy, even with the reviewed identity. What the hold can't
         // be sent on decides before which engine would send it.
         if kept.openingPrompts.contains(where: { !$0.entry.elements.isEmpty }) { return .unreviewable }
+        // A matching identity fences the stored set, but cannot prove that it fit on the card.
+        if var problem = kept.problem, let agent = store.state.agents.first(where: { $0.id == agentID }) {
+            problem.heldOpening = heldIdentity(sessionID)
+            // Revocation between review and Retry must not turn an over-budget set
+            // into a complete review of rows that were previously left out.
+            let items = kept.openingPrompts.filter { $0.reviewFingerprint == nil }
+            if kept.review(items, problem: problem, conversation: agent.effectivePiSessionID).omitted > 0 {
+                return .incompleteReview
+            }
+        }
         if let staged = stagedModelPick(for: agentID, heldSession: sessionID, revision: kept.revision) {
             let overrideModel = model.map { AgentEngine.parse($0).model }
             guard (store.state.agents.first(where: { $0.id == agentID })?.engine ?? .pi) == staged.target,
@@ -13883,6 +13943,8 @@ public final class SessionServer: @unchecked Sendable {
             throw RemoteCreateAgentError("Retry from the thread's card so the held message is reviewed first.")
         case .unreviewable:
             throw RemoteCreateAgentError("Retry can't send the held message: it carries page elements no review can show. Delete this thread and send it again.")
+        case .incompleteReview:
+            throw RemoteCreateAgentError("Retry cannot send messages that do not fit in the review. Send them again in smaller parts.")
         case .choiceChanged:
             throw RemoteCreateAgentError("The thread's model changed. Review the thread and Retry again.")
         }
