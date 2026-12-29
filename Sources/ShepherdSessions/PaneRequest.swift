@@ -99,7 +99,18 @@ public struct RemoteCreateAgentRequest: Sendable {
 /// wire verbatim.
 public struct RemoteCreateAgentError: Error, Sendable {
     public let message: String
-    public init(_ message: String) { self.message = message }
+    /// Host-only context for the desk. Only the message crosses the wire.
+    let cause: NativeStartCause?
+
+    public init(_ message: String) {
+        self.message = message
+        cause = nil
+    }
+
+    init(_ failure: AgentStartFailure) {
+        message = failure.message
+        cause = failure.cause
+    }
 }
 import ShepherdCore
 import ShepherdProtocol

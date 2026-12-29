@@ -15,7 +15,7 @@ public struct LaunchInventory: Sendable {
             case .notInstalled: "Install or update this harness in Settings."
             case .incompatible: "Choose a harness that supports this kind of thread."
             case .noModels: "No models are available. Check the provider sign-in or local model setup."
-            case .unavailable: "Check the provider sign-in or local setup and choose an available provider/model."
+            case .unavailable: "The requested model isn’t offered. Choose an exact ID from the available models."
             case .checking: "Couldn’t verify the available models. Retry or specify a ready harness."
             case .unknownThinking: "This harness hasn’t reported reasoning levels for this model. Omit the level or choose a model with known support."
             case .unsupportedThinking: "Choose a reasoning level supported by this model."
