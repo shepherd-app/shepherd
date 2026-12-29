@@ -38,6 +38,7 @@ struct OrchestratorCheckoutTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let path = root.appendingPathComponent("linked")
         try git(["worktree", "add", "-b", "worker", path.path], in: repo)
+        let identity = try GitWorktree.AutomaticClose.creationIdentity(repo: repo.path, path: path.path, branch: "worker")
 
         let host = try ScratchServer.fresh()
         defer { host.stop() }
@@ -46,6 +47,7 @@ struct OrchestratorCheckoutTests {
         var worker = Fixture.agent(in: space, status: .done)
         worker.agent.worktreeBranch = "worker"
         worker.agent.worktreePath = path.path
+        worker.agent.workerCheckoutIdentity = identity
         let now = Date()
         var lead = OrchestratorLead()
         let id = try lead.add(.init(title: "Read", brief: "Read", kind: .research, spaceID: space.id), at: now)
@@ -59,7 +61,7 @@ struct OrchestratorCheckoutTests {
         owner.agent.orchestrator = lead
         try await host.seed(Fixture.workspace([owner, worker], space: space))
         func capture() throws -> GitWorktree.AutomaticClose {
-            try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .orchestrator)
+            try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .orchestrator, workerIdentity: identity)
         }
         if kind == "assume-unchanged" || kind == "skip-worktree" {
             try git(["update-index", "--" + kind, "README.md"], in: path)
@@ -107,7 +109,10 @@ struct OrchestratorCheckoutTests {
             await desk.tick()
             let restored = try #require(try host.persisted().agents.first { $0.id == ownerID }?.orchestrator?[id])
             #expect(restored.reportReceipt == wake.operation && restored.detail == "Done")
-            #expect(try git(["branch", "--list", "worker"], in: repo).isEmpty)
+            #expect(saved.agents.first { $0.id == worker.agent.id }?.workerCheckoutIdentity == identity)
+            #expect(restored.retirementIssue == "Kept local branch worker")
+            #expect(try git(["branch", "--list", "worker"], in: repo).contains("worker"))
+            #expect(try !git(["worktree", "list", "--porcelain"], in: repo).contains("refs/heads/worker"))
             return
         }
         if kind == "unchanged" {
@@ -195,6 +200,7 @@ struct OrchestratorCheckoutTests {
         defer { try? fm.removeItem(at: root) }
         let path = root.appendingPathComponent("linked")
         try git(["worktree", "add", "-b", "worker", path.path], in: repo)
+        let identity = try GitWorktree.AutomaticClose.creationIdentity(repo: repo.path, path: path.path, branch: "worker")
         func write(_ name: String, _ body: String) throws {
             let url = path.appendingPathComponent(package + name)
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -216,7 +222,7 @@ struct OrchestratorCheckoutTests {
         if kind == "link" { try fm.createSymbolicLink(at: other, withDestinationURL: repo) }
         func capture() throws -> GitWorktree.AutomaticClose {
             try .init(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .orchestrator,
-                      createdBefore: kind == "preexisting" ? .distantPast : Date())
+                      createdBefore: kind == "preexisting" ? .distantPast : Date(), workerIdentity: identity)
         }
         #expect(throws: GitWorktree.Failure.self) {
             try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .mergedPullRequest)
@@ -228,7 +234,7 @@ struct OrchestratorCheckoutTests {
         }
         let proof = try capture()
         let trash: ChangesService.Trash = { url in
-            try FileManager.default.moveItem(at: url, to: root.appendingPathComponent(url.lastPathComponent))
+            try FileManager.default.moveItem(at: url, to: root.appendingPathComponent("preserved"))
         }
         if kind == "race" {
             await #expect(throws: GitWorktree.Failure.self) {
@@ -240,9 +246,10 @@ struct OrchestratorCheckoutTests {
             return
         }
         let kept = try await proof.remove(trash: trash) {}
-        #expect(kept == nil && !fm.fileExists(atPath: path.path))
+        #expect(kept == "worker" && !fm.fileExists(atPath: path.path))
         for directory in [".build", ".swiftpm", "__pycache__"] {
-            #expect(fm.fileExists(atPath: root.appendingPathComponent(directory).path))
+            let relative = directory == "__pycache__" ? directory : package + directory
+            #expect(fm.fileExists(atPath: root.appendingPathComponent("preserved/checkout/" + relative).path))
         }
     }
 
@@ -256,13 +263,14 @@ struct OrchestratorCheckoutTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let path = root.appendingPathComponent("linked")
         try git(["worktree", "add", "-b", "worker", path.path], in: repo)
+        let identity = try GitWorktree.AutomaticClose.creationIdentity(repo: repo.path, path: path.path, branch: "worker")
         try FileManager.default.createDirectory(at: path.appendingPathComponent(".build"), withIntermediateDirectories: true)
         try "build output".write(to: path.appendingPathComponent(".build/output.o"), atomically: true, encoding: .utf8)
         try "precious".write(to: path.appendingPathComponent("ignored.txt"), atomically: true, encoding: .utf8)
         try "SECRET=top".write(to: path.appendingPathComponent(".env"), atomically: true, encoding: .utf8)
 
         do {
-            _ = try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .orchestrator)
+            _ = try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .orchestrator, workerIdentity: identity)
             Issue.record("preexisting ignored files must block automatic removal")
         } catch let failure as GitWorktree.Failure {
             #expect(failure.message == "Checkout changed or contains ignored files.")
@@ -275,6 +283,7 @@ struct OrchestratorCheckoutTests {
         var worker = Fixture.agent(in: space, status: .done)
         worker.agent.worktreeBranch = "worker"
         worker.agent.worktreePath = path.path
+        worker.agent.workerCheckoutIdentity = identity
         let now = Date()
         var lead = OrchestratorLead()
         let id = try lead.add(.init(title: "Ship it", brief: "Do it", spaceID: space.id), at: now)

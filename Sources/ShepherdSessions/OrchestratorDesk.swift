@@ -2055,7 +2055,8 @@ final class OrchestratorDesk {
                 retirement.checkout = try await Task.detached {
                     try GitWorktree.AutomaticClose(repo: repo, path: path, branch: branch, pushedHead: head, policy: .orchestrator,
                                                    createdBefore: work.reportedAt ?? work.updatedAt,
-                                                   createdAfter: item.startedBy.map { Date(timeIntervalSince1970: $0.at / 1000) })
+                                                   createdAfter: item.startedBy.map { Date(timeIntervalSince1970: $0.at / 1000) },
+                                                   workerIdentity: item.workerCheckoutIdentity)
                 }.value
             }
             let kept = try await server.retireAutomatically(retirement) {

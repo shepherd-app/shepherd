@@ -93,6 +93,10 @@ struct StateCodingTests {
         #expect(agent.effectivePiSessionID == "a1", "an untracked session is the one named after the agent")
         #expect(agent.paneID == nil && agent.model == nil && agent.thinkingLevel == nil)
         #expect(agent.worktreeBranch == nil && agent.worktreeBase == nil && agent.worktreeBaseCommit == nil && agent.worktreePath == nil)
+        #expect(agent.workerCheckoutIdentity == nil)
+        var worker = agent
+        worker.workerCheckoutIdentity = String(repeating: "a", count: 64)
+        #expect(try Fixture.roundTrip(worker).workerCheckoutIdentity == worker.workerCheckoutIdentity)
         #expect(agent.lastActiveAt == nil && agent.waitingOn == nil && agent.waitingReason == nil,
                 "older hosts and state files carry none")
         #expect(agent.checkout == nil, "older hosts and state files carry no checkout")

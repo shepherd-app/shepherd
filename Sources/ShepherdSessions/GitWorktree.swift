@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CryptoKit
 import ShepherdProtocol
 
@@ -174,6 +175,15 @@ public enum GitWorktree {
     /// commit, so the base cannot move under it; the base as named is still what gets recorded and shown.
     public static func add(repo: String, branch: String, from startPoint: String? = nil, checkout: Bool = true,
                            requiring: String? = nil) throws -> String {
+        try create(repo: repo, branch: branch, from: startPoint, checkout: checkout, requiring: requiring, worker: false).path
+    }
+
+    static func addWorker(repo: String, branch: String, from startPoint: String?, requiring: String?) throws -> String? {
+        try create(repo: repo, branch: branch, from: startPoint, checkout: true, requiring: requiring, worker: true).identity
+    }
+
+    private static func create(repo: String, branch: String, from startPoint: String?, checkout: Bool,
+                               requiring: String?, worker: Bool) throws -> (path: String, identity: String?) {
         let repoPath = (repo as NSString).expandingTildeInPath
         guard !branch.isEmpty, !branch.hasPrefix("-"), !branch.contains("\0"),
               (try? run(["-C", repoPath, "check-ref-format", "--branch", branch])) == branch + "\n" else {
@@ -192,10 +202,21 @@ public enum GitWorktree {
         // deleted: no post-hoc evidence can prove it is ours — a hook can rename ours away and
         // replant the name at the same tip for another worktree — so the retry meets it and the
         // add refuses loudly instead.
+        // Reserve an empty root exclusively before Git (and its hooks) can
+        // populate it. A replacement during add cannot become our baseline.
+        let reserved: AutomaticClose.FileIdentity?
+        if worker {
+            let parent = URL(fileURLWithPath: destination).deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            guard mkdir(destination, 0o700) == 0 else { throw Failure(message: "Cannot reserve worker checkout.") }
+            reserved = try AutomaticClose.FileIdentity(destination, type: .typeDirectory)
+        } else { reserved = nil }
         try retryingUnreadableSibling {
             try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + arguments)
         }
-        return destination
+        guard let reserved else { return (destination, nil) }
+        let identity = try AutomaticClose.creationIdentity(repo: repo, path: destination, branch: branch, reserved: reserved)
+        return (destination, identity)
     }
 
     /// The commit `from` names now: a full id is used as-is, a local branch is pinned to `refs/heads/` so a tag
@@ -653,10 +674,14 @@ public enum GitWorktree {
     }
 
     public static func deletionFingerprint(worktree: String) throws -> String {
+        try deletionFingerprint(worktree: worktree, originalPath: nil)
+    }
+
+    private static func deletionFingerprint(worktree: String, originalPath: String?) throws -> String {
         let identity = try identity(at: worktree, allowDetached: true)
         var digest = SHA256()
         func add(_ value: String) { digest.update(data: Data((value + "\0").utf8)) }
-        add(identity.repo); add(identity.path); add(identity.branch)
+        add(identity.repo); add(originalPath ?? identity.path); add(identity.branch)
         add(try run(["-C", worktree, "rev-parse", "HEAD"]))
         let staged = try run(["-C", worktree, "ls-files", "--stage", "-z"])
         add(staged)
@@ -722,6 +747,8 @@ public enum GitWorktree {
         enum Policy: Sendable { case orchestrator, mergedPullRequest }
         let policy: Policy
         private let fingerprint: String
+        let workerIdentity: String?
+        private let metadata: String
         private let registration: [FileIdentity]
         private let tip: String
         private let lifetime: ClosedRange<Date>?
@@ -736,7 +763,7 @@ public enum GitWorktree {
         }
 
         /// A newly created checkout can have exactly the same branch, HEAD and bytes.
-        private struct FileIdentity: Equatable, Sendable {
+        fileprivate struct FileIdentity: Equatable, Sendable {
             let device: UInt64
             let inode: UInt64
             let created: Date
@@ -755,12 +782,45 @@ public enum GitWorktree {
             }
         }
 
-        private static func registration(at path: String) throws -> [FileIdentity] {
+        /// Stored with the worker before its first turn. Never reconstructed
+        /// from an old agent's timestamps, branch name or start commit.
+        static func creationIdentity(repo: String, path: String, branch: String) throws -> String {
+            try creationIdentity(repo: repo, path: path, branch: branch, reserved: FileIdentity(path, type: .typeDirectory))
+        }
+
+        fileprivate static func creationIdentity(repo: String, path: String, branch: String, reserved: FileIdentity) throws -> String {
+            try verifyIdentity(worktree: path, repo: repo, branch: branch)
+            let metadata = try metadataPath(repo: repo, path: path)
+            let files = try registration(at: path, registered: path, metadata: metadata)
+            guard files.first == reserved else { throw Failure(message: "Worker checkout replaced during creation.") }
+            return digest(path: path, branch: branch, metadata: metadata, files: files)
+        }
+
+        private static func digest(path: String, branch: String, metadata: String, files: [FileIdentity]) -> String {
+            var fields = [PiHome.canonical(path), branch, metadata]
+            for file in files {
+                fields += [String(file.device), String(file.inode), String(file.created.timeIntervalSinceReferenceDate.bitPattern)]
+            }
+            return SHA256.hash(data: Data(fields.joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+
+        private static func metadataPath(repo: String, path: String) throws -> String {
+            let common = try run(["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"]).trimmingCharacters(in: .newlines)
+            let raw = try run(["-C", path, "rev-parse", "--absolute-git-dir"]).trimmingCharacters(in: .newlines)
+            let metadata = PiHome.canonical(raw)
+            guard (metadata as NSString).deletingLastPathComponent == PiHome.canonical(common) + "/worktrees" else {
+                throw Failure(message: "Unverified checkout registration directory.")
+            }
+            return metadata
+        }
+
+        private static func registration(at path: String, registered: String, metadata: String) throws -> [FileIdentity] {
             let directory = try FileIdentity(path, type: .typeDirectory)
             let pointer = try FileIdentity(path + "/.git", type: .typeRegular)
-            let metadata = try run(["-C", path, "rev-parse", "--absolute-git-dir"]).trimmingCharacters(in: .newlines)
+            let live = try run(["-C", path, "rev-parse", "--absolute-git-dir"]).trimmingCharacters(in: .newlines)
+            guard PiHome.canonical(live) == metadata else { throw Failure(message: "Registration changed.") }
             let back = try String(contentsOfFile: metadata + "/gitdir", encoding: .utf8).trimmingCharacters(in: .newlines)
-            guard PiHome.canonical(back) == PiHome.canonical(path + "/.git"),
+            guard PiHome.canonical(back) == PiHome.canonical(registered + "/.git"),
                   !["locked", "MERGE_HEAD", "rebase-merge", "rebase-apply", "sequencer", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                     "BISECT_START", "index.lock"].contains(where: { FileManager.default.fileExists(atPath: metadata + "/" + $0) })
             else { throw Failure(message: "Checkout registration changed or Git operation in progress.") }
@@ -768,7 +828,7 @@ public enum GitWorktree {
         }
 
         init(repo: String, path: String, branch: String, pushedHead: String, policy: Policy,
-             createdBefore: Date? = nil, createdAfter: Date? = nil) throws {
+             createdBefore: Date? = nil, createdAfter: Date? = nil, workerIdentity: String? = nil) throws {
             guard !branch.isEmpty, path.hasPrefix("/") else { throw Failure(message: "Unknown checkout identity.") }
             self.policy = policy
             self.repo = repo
@@ -776,8 +836,16 @@ public enum GitWorktree {
             self.branch = branch
             self.pushedHead = pushedHead
             try verifyIdentity(worktree: path, repo: repo, branch: branch)
-            let registration = try Self.registration(at: path)
+            metadata = try Self.metadataPath(repo: repo, path: path)
+            let registration = try Self.registration(at: path, registered: path, metadata: metadata)
             self.registration = registration
+            self.workerIdentity = workerIdentity
+            if policy == .orchestrator {
+                guard workerIdentity == Self.digest(path: path, branch: branch, metadata: metadata, files: registration),
+                      registration.first?.device == registration.last?.device else {
+                    throw Failure(message: "Missing or changed worker checkout identity.")
+                }
+            }
             if let createdAfter, registration.contains(where: { $0.created < createdAfter }) {
                 throw Failure(message: "Checkout predates this assignment.")
             }
@@ -787,13 +855,15 @@ public enum GitWorktree {
             lifetime = policy == .orchestrator ? createdBefore.map { registration[0].created...$0 } : nil
             outputs = try Self.inventory(path, lifetime: lifetime)
             tip = try run(["-C", path, "rev-parse", "HEAD"]).trimmingCharacters(in: .newlines)
-            fingerprint = try deletionFingerprint(worktree: path)
+            fingerprint = try deletionFingerprint(worktree: path, originalPath: path)
             try validate()
         }
 
-        func validate(outputsRemoved: Bool = false) throws {
+        func validate() throws { try validate(at: path) }
+
+        private func validate(at path: String) throws {
             try verifyIdentity(worktree: path, repo: repo, branch: branch)
-            guard try Self.registration(at: path) == registration else {
+            guard try Self.registration(at: path, registered: self.path, metadata: metadata) == registration else {
                 throw Failure(message: "Checkout was replaced.")
             }
             let root = try run(["-C", path, "rev-parse", "--show-toplevel"]).trimmingCharacters(in: .newlines)
@@ -819,10 +889,50 @@ public enum GitWorktree {
             // Git can hide untracked files by configuration, and worktree remove
             // can discard ignored files even without --force.
             guard try run(["-C", path, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"]).isEmpty,
-                  try deletionFingerprint(worktree: path) == fingerprint,
-                  try Self.inventory(path, lifetime: lifetime) == (outputsRemoved ? nil : outputs),
-                  try Self.registration(at: path) == registration else {
+                  try deletionFingerprint(worktree: path, originalPath: self.path) == fingerprint,
+                  try Self.inventory(path, lifetime: lifetime) == outputs,
+                  try Self.registration(at: path, registered: self.path, metadata: metadata) == registration else {
                 throw Failure(message: "Checkout changed or contains ignored files.")
+            }
+        }
+
+        /// An ignored file can arrive even inside Git's unforced removal. Move
+        /// the entire checkout and its private admin directory into one recoverable
+        /// bundle. No recursive delete, ref mutation, or repository-wide prune.
+        private func preserveWorker(trash: ChangesService.Trash) throws {
+            let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+            let bundle = parent.appendingPathComponent("Retired worker " + UUID().uuidString)
+            let checkout = bundle.appendingPathComponent("checkout").path
+            let admin = bundle.appendingPathComponent("registration").path
+            guard mkdir(bundle.path, 0o700) == 0 else { throw Failure(message: "Cannot reserve recovery directory.") }
+            var movedCheckout = false, movedAdmin = false
+            do {
+                guard renamex_np(path, checkout, UInt32(RENAME_EXCL)) == 0 else {
+                    throw Failure(message: "Cannot preserve worker checkout.")
+                }
+                movedCheckout = true
+                // Validate what the rename actually captured. A new occupant at
+                // the original name is never a target, including during rollback.
+                try validate(at: checkout)
+                guard !FileManager.default.fileExists(atPath: path),
+                      renamex_np(metadata, admin, UInt32(RENAME_EXCL)) == 0 else {
+                    throw Failure(message: "Cannot preserve checkout registration.")
+                }
+                movedAdmin = true
+                guard try FileIdentity(admin, type: .typeDirectory) == registration.last,
+                      try FileIdentity(checkout, type: .typeDirectory) == registration.first,
+                      !FileManager.default.fileExists(atPath: path) else {
+                    throw Failure(message: "Checkout or registration changed during retirement.")
+                }
+                try trash(bundle)
+            } catch {
+                let restoredAdmin = !movedAdmin || renamex_np(admin, metadata, UInt32(RENAME_EXCL)) == 0
+                let restoredCheckout = !movedCheckout || renamex_np(checkout, path, UInt32(RENAME_EXCL)) == 0
+                guard restoredAdmin, restoredCheckout else {
+                    throw Failure(message: "Recovery interrupted. Inspect " + bundle.path)
+                }
+                _ = rmdir(bundle.path)
+                throw error
             }
         }
 
@@ -831,14 +941,15 @@ public enum GitWorktree {
             try await verifyUnused()
             // Session checks suspend and can race a replacement or new ignored files.
             try validate()
-            if let outputs {
-                guard let trash else { throw Failure(message: "No recoverable output storage.") }
-                for directory in outputs.directories {
-                    try trash(URL(fileURLWithPath: path).appendingPathComponent(directory))
-                }
+            if policy == .orchestrator {
+                guard let trash else { throw Failure(message: "No recoverable checkout storage.") }
                 try await verifyUnused()
-                try validate(outputsRemoved: true)
+                try preserveWorker(trash: trash)
+                // Git has no atomic delete conditioned on ref incarnation AND
+                // checkout occupancy. Even an expected OID admits same-tip reuse.
+                return branch
             }
+            // The independent, opt-in PR observer keeps its existing behavior.
             try run(["-C", repo, "worktree", "remove", path])
             guard (try? run(["-C", repo, "rev-parse", "--verify", "refs/heads/" + branch])) == tip + "\n" else { return branch }
             // Let Git decline branch deletion when it cannot prove the merge.

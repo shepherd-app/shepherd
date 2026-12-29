@@ -12381,7 +12381,8 @@ public final class SessionServer: @unchecked Sendable {
     /// a worktree agent's branch and base, so the branch card and Delete Worktree act on the branch
     /// the worktree is really on. Only a worktree agent has them; nil leaves a field as it is.
     /// `baseCommit` is the commit a new checkout actually started from, recorded once when it is made.
-    public func setAgentWorktree(_ agentID: AgentID, branch: String? = nil, base: String? = nil, baseCommit: String? = nil) async throws {
+    public func setAgentWorktree(_ agentID: AgentID, branch: String? = nil, base: String? = nil, baseCommit: String? = nil,
+                                 workerCheckoutIdentity: String? = nil) async throws {
         let assignmentCheck = Self.remoteAssignmentCheck
         try await mutateStateOffQueue { state in
             try assignmentCheck?()
@@ -12397,6 +12398,9 @@ public final class SessionServer: @unchecked Sendable {
             }
             if let base = base?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty {
                 state.agents[index].worktreeBase = base
+            }
+            if let workerCheckoutIdentity, state.agents[index].workerCheckoutIdentity == nil {
+                state.agents[index].workerCheckoutIdentity = workerCheckoutIdentity
             }
             if let baseCommit, GitWorktree.isCommitOID(baseCommit) {
                 state.agents[index].worktreeBaseCommit = baseCommit

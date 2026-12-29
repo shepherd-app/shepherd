@@ -38,6 +38,7 @@ struct AutomaticRetirement: Sendable {
                 && current.orchestrator == nil && current.lastFailure == nil && current.startPhase == nil
                 && current.completedAt == agent.completedAt && current.spaceID == work.spaceID
                 && current.worktreeOriginalBranch == nil && work.branch == checkout?.branch
+                && current.workerCheckoutIdentity == checkout?.workerIdentity
                 && !state.agents.contains { $0.startedBy?.agentID == current.id }
         }
         // A PR observer must not bypass an Orchestrator's assignment checks.

@@ -325,7 +325,7 @@ extension SessionServer {
     func startHostedThread(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting, source: ThreadSource) async throws -> AgentStartupReceipt {
         let defaults = hosting.defaults()
         var spaceID = request.spaceID, cwd = request.cwd
-        var makeCheckout: (@Sendable () async throws -> (display: String, startCommit: String?))?
+        var makeCheckout: (@Sendable () async throws -> (display: String, startCommit: String?, identity: String?))?
         if request.standalone, let agentID = request.agentID {
             (spaceID, cwd) = try await standaloneThreadFolder(for: agentID)
         }
@@ -375,6 +375,7 @@ extension SessionServer {
             let exists = request.worktreeBranchExists
             let reviewHead = request.requiredReviewHead
             let required = request.requiredBaseCommit
+            let worker = request.orchestratorCreationAuthorization != nil && request.startedBy?.orchestratorWork != nil
             // An existing remote branch ("origin/x") is checked out as a local x tracking it (`addExisting`).
             let local = exists && branch.hasPrefix("origin/") ? String(branch.dropFirst("origin/".count)) : branch
             let path = GitWorktree.destination(repo: repo, branch: local)
@@ -403,13 +404,19 @@ extension SessionServer {
                                                                  projectBase: space.worktreeBase)
                         start = (resolution.startPoint, resolution.display)
                     }
-                    if exists { _ = try GitWorktree.addExisting(repo: repo, branch: branch) }
-                    else { _ = try GitWorktree.add(repo: repo, branch: branch, from: start.point, requiring: required) }
+                    let identity: String?
+                    if worker && !exists {
+                        identity = try GitWorktree.addWorker(repo: repo, branch: branch, from: start.point, requiring: required)
+                    } else {
+                        if exists { _ = try GitWorktree.addExisting(repo: repo, branch: branch) }
+                        else { _ = try GitWorktree.add(repo: repo, branch: branch, from: start.point, requiring: required) }
+                        identity = nil
+                    }
                     if let reviewHead { try GitWorktree.verifyReviewHead(worktree: path, expected: reviewHead) }
                     // The branch is new (or newly attached): its tip is what this checkout started from, read back
                     // rather than trusted from the name, which may move. The thread does not exist yet, so nothing
                     // could have committed to it first.
-                    return (start.display, GitWorktree.branchTip(repo: repo, branch: local))
+                    return (start.display, GitWorktree.branchTip(repo: repo, branch: local), identity)
                 }.value
             }
             config.workingDirectory = path
@@ -439,8 +446,9 @@ extension SessionServer {
         let prepare = makeCheckout.map { made in
             { @MainActor (id: AgentID) async throws in
                 let checkout = try await made()
-                if picked == nil || checkout.startCommit != nil {
-                    try await self.setAgentWorktree(id, base: picked == nil ? checkout.display : nil, baseCommit: checkout.startCommit)
+                if picked == nil || checkout.startCommit != nil || checkout.identity != nil {
+                    try await self.setAgentWorktree(id, base: picked == nil ? checkout.display : nil, baseCommit: checkout.startCommit,
+                                                    workerCheckoutIdentity: checkout.identity)
                 }
             }
         }
