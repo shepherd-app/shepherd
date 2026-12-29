@@ -297,16 +297,12 @@ struct OrchestratorRecoveryStopFenceTests {
         try await server.stopOrchestrator(setup.lead)
         try await server.resumeOrchestrator(setup.lead)
         setup.worker.releaseSettle()
-        _ = try await setup.worker.snapshot("Stop to settle the busy worker", timeout: .seconds(30)) { @Sendable in !$0.running }
-        let afterStop = try #require(try await setup.worker.request(.snapshot()).snapshotValue)
-        _ = try await setup.worker.send("fresh-after-resume", from: afterStop)
-        let final = try await setup.worker.snapshot("fresh input to finish and discard stale authority", timeout: .seconds(30)) { @Sendable in
-            !$0.running && $0.messages.contains(where: { message in
-                message.blocks.contains(where: { $0.text.contains("fresh-after-resume") })
-            }) && $0.queue?.items.contains { $0.text == staleText } != true
+        let final = try await setup.worker.snapshot("Stop to discard stale queued authority", timeout: .seconds(30)) { @Sendable in
+            $0.queue?.items.contains { $0.text == staleText } != true
         }
         #expect(!final.messages.contains(where: { message in
             message.blocks.contains(where: { $0.text.contains(staleText) })
         }))
+        #expect(!final.provisional.contains(where: { message in message.blocks.contains(where: { $0.text.contains(staleText) }) }))
     }
 }

@@ -79,12 +79,12 @@ struct OrchestratorDeskTests {
         }
 
         /// The host becomes a new build in place: `meanwhile` happens with no desk there to see it.
-        func updateHost(_ meanwhile: () async throws -> Void) async throws {
+        func updateHost(tookOver: Bool = true, _ meanwhile: () async throws -> Void) async throws {
             weak var last = h.server.orchestratorDesk
             h.server.orchestratorDesk = nil
             try await eventuallyOnMain("the last build's desk to be gone") { last == nil }
             try await meanwhile()
-            h.server.serveOrchestrators(hosting, tookOver: true)
+            h.server.serveOrchestrators(hosting, tookOver: tookOver)
         }
 
         /// The next message to the lead that says `words`.
@@ -829,9 +829,10 @@ struct OrchestratorDeskTests {
         approved.withValue { $0 = false }
         pi.releaseSettle()
         let final = try await pi.snapshot("the revoked continuation to leave the queue without dispatch") { @Sendable in
-            !$0.running && $0.queue?.items.contains { $0.text == staleText } != true
+            $0.queue?.items.contains { $0.text == staleText } != true
         }
         #expect(!final.messages.contains(where: { message in message.blocks.contains(where: { $0.text.contains(staleText) }) }))
+        #expect(!final.provisional.contains(where: { message in message.blocks.contains(where: { $0.text.contains(staleText) }) }))
     }
 
     @Test func clearPastWorkDropsOnlySettledUnreferencedRows() async throws {
@@ -990,28 +991,21 @@ struct OrchestratorDeskTests {
     @Test func workARestartInterruptedIsToldToGoOnOnce() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        try await s.dispatch(.init(title: "Cut short", brief: "Say hello"))
-        try await s.updateHost {
-            try await eventuallyOnMain("its thread to start while the old host is gone", timeout: .seconds(60)) {
-                guard let id = s.record[1]?.threadID else { return false }
-                return s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id)?.running == true }
-            }
-            try await eventuallyOnMain("its turn to finish while the old host is gone", timeout: .seconds(60)) {
-                guard let id = s.record[1]?.threadID else { return false }
-                let idle = s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id)?.running == false }
-                return idle && s.h.server.lastAssistantText(id).map { $0 != "Hello! How can I help?" } == true
-            }
-        }
+        try await s.dispatch(.init(title: "Cut short", brief: "stall"))
+        try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
+        try await s.updateHost(tookOver: false) {}
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
-        try worker.send(.helloAgent(agentID: try #require(s.thread(1)?.id)))
-        let box = Unchecked(value: worker)
-        var told: String?
-        for _ in 0..<60 where told == nil {
-            await s.desk.continueInterrupted(after: 0)
-            if case .message(_, let text, _)? = try? await blocking({ try box.value.readReply(timeout: .milliseconds(500)) }) { told = text }
+        let workerID = try #require(s.thread(1)?.id)
+        try worker.send(.helloAgent(agentID: workerID))
+        let recovery = Task { await s.desk.continueInterrupted(after: 0) }
+        guard case .message(let deliveryID, let text, _) = try await blocking({ try worker.readReply(timeout: .seconds(10)) }) else {
+            Issue.record("The restarted worker did not receive its continuation")
+            return
         }
-        #expect(told?.contains("restarted while you were working") == true)
+        #expect(text.contains("restarted while you were working"))
+        try worker.send(.peerMessageReceived(agentID: workerID, deliveryID: deliveryID))
+        await recovery.value
         await s.desk.continueInterrupted(after: 0)
         #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil, "once")
     }

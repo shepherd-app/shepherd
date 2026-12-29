@@ -228,12 +228,12 @@ extension RPCThreadState {
     }
 
     private func discardStaleAuthorizedItems() -> Bool {
-        // Stop and uncertain recovery intentionally leave the queue paused. Keep its rows
-        // available for inspection until a person resumes input; never let stale authority
-        // make a paused message disappear during recovery.
-        guard !paused else { return false }
         let stale = Set(items.filter { item in
-            guard item.review != nil || item.authorizationIDs?.isEmpty == false else { return false }
+            let ids = item.authorizationIDs ?? []
+            guard item.review != nil || !ids.isEmpty else { return false }
+            // A missing closure means this checkpoint crossed a host restart. Preserve that
+            // paused row for inspection; a same-host Stop keeps an explicit revoked closure.
+            if paused, !ids.isEmpty, ids.allSatisfy({ queuedAuthorizations[$0] == nil }) { return false }
             return !queueAuthorization([item])()
         }.map(\.entry.id))
         guard !stale.isEmpty else { return false }
@@ -1511,7 +1511,7 @@ extension RPCThreadState {
             session.send(.prompt(message: "/shepherd-goal {\"action\":\"pause\"}", streamingBehavior: .steer))
         }
         stopRequested = true
-        queuedAuthorizations.removeAll()
+        for id in Array(queuedAuthorizations.keys) { queuedAuthorizations[id] = { false } }
         preparingAuthorizations.removeAll()
         restartRequestID = nil
         recoveryResumePending = false
@@ -1524,11 +1524,13 @@ extension RPCThreadState {
         // A settle or a released editor can arrive before clear_queue answers.
         paused = true
         queueNotice = nil
+        _ = discardStaleAuthorizedItems()
         // A held message waiting for a save slot is not sent behind the user's back.
         if awaitingSaveRetry { queueStagedOpenings(notice: nil) }
         let stopSaved = onRecoveryChanged?() != false
         commit() // Persist Stop before waiting for children or pi to acknowledge it.
         cancelPreparingPrompts()
+        pruneQueuedAuthorizations()
         let abort: (Bool) -> Void = { [weak self] helpersUnknown in
             guard ifCurrent() else { done(.failure(.inputRejected)); return }
             self?.clearPiQueue { [weak self] steering, followUp, _ in
