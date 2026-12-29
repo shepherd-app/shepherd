@@ -86,7 +86,8 @@ extension FleetDispatch {
                               branch: entry.record.branch, uncommittedFiles: handoff.uncommittedFiles)
         request.moved = RemoteCreateAgentRequest.Moved(
             transcript: entry.transcript.map { blobs.url($0.hash) }, from: moved, nameIsFinal: handoff.nameIsFinal, pushMuted: handoff.pushMuted,
-            lastActiveAt: handoff.lastActiveAt, unpushedCommits: handoff.unpushedCommits, note: Self.moveNote(moved, to: hostName()))
+            lastActiveAt: handoff.lastActiveAt, unpushedCommits: handoff.unpushedCommits, note: Self.moveNote(moved, to: hostName()),
+            reportAttribution: handoff.reportAttribution)
         let create = host.createThread
         Task.detached { [weak self] in
             let outcome = await create(request)

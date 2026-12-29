@@ -10,6 +10,9 @@ struct FleetMoveSource: Sendable {
     var sessionID: String
     /// The session file, when pi has written one.
     var transcript: URL?
+    /// The support folder's `thread-origins`, when this Mac keeps it: report attribution is
+    /// verified against the transcript off the queue, never on it.
+    var origins: URL?
     /// The folder pi runs in: the thread's worktree, or its subfolder.
     var cwd: String
     /// A Kestrel thread's: where Kestrel keeps its conversation, which the move packs into one file (`KestrelSessionFile.pack`).
@@ -248,7 +251,10 @@ extension FleetDispatch {
             } else if let file = source.transcript {
                 do { copy = try Self.copyTranscript(file, id: id, into: outgoing) } catch { copyFailed = true }
             }
-            let read = MoveRead(pin: pinned, key: key, branch: branch, status: status, unpushed: unpushed, transcript: copy, transcriptFailed: copyFailed)
+            let attribution = FleetMoveReportAttribution.source(transcript: source.transcript, origins: source.origins,
+                                                                sessionID: source.sessionID)
+            let read = MoveRead(pin: pinned, key: key, branch: branch, status: status, unpushed: unpushed, transcript: copy, transcriptFailed: copyFailed,
+                                reportAttribution: attribution)
             self?.queue.async { self?.moveRead(id, info: info, origin: origin, read) }
         }
     }
@@ -262,6 +268,7 @@ extension FleetDispatch {
         var unpushed: (status: Int32, output: String)?
         var transcript: (ref: FleetBlobRef, url: URL, messages: Int)?
         var transcriptFailed: Bool
+        var reportAttribution: [FleetReportAttestation]?
     }
 
     private func moveRead(_ id: UUID, info: FleetMoveInfo, origin: String?, _ read: MoveRead) {
@@ -293,6 +300,7 @@ extension FleetDispatch {
         outbound[id] = record
         pins[id] = pin
         if let copy = read.transcript { moveTranscripts[id] = (copy.ref, copy.url) }
+        if let attribution = read.reportAttribution { moveReportAttribution[id] = attribution }
         save()
         // A move is placed on the Mac the person named: a refusal ends it, and the thread stays.
         place(id) { [weak self] result in
@@ -343,7 +351,8 @@ extension FleetDispatch {
             thinking: agent.thinkingLevel?.rawValue, serviceTier: agent.serviceTier == .standard ? nil : agent.serviceTier.rawValue,
             pushMuted: agent.pushMuted, dispatchedFrom: agent.dispatchedFrom, startedBy: agent.startedBy, dispatch: liveInboundDispatch(of: agent.id)?.record,
             branch: record.branch, worktreeBase: agent.worktreeBase, lastActiveAt: agent.lastActiveAt, movedAt: now, messages: info.messages ?? 0,
-            uncommittedFiles: info.uncommittedFiles ?? 0, unpushedCommits: info.unpushedCommits ?? 0, engine: agent.runsOnPi ? nil : agent.engine)
+            uncommittedFiles: info.uncommittedFiles ?? 0, unpushedCommits: info.unpushedCommits ?? 0, engine: agent.runsOnPi ? nil : agent.engine,
+            reportAttribution: moveReportAttribution[record.id])
     }
 
     // MARK: Progress and the hand over

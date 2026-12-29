@@ -416,7 +416,7 @@ public enum PiSessionFile {
     }
 
     /// The user's and the assistant's messages along the branch pi is on, oldest first: their text and time alone.
-    private static func branchMessages(_ data: Data) -> [RPCMessage] {
+    static func branchMessages(_ data: Data) -> [RPCMessage] {
         var entries: [String: [String: Any]] = [:]
         var order: [String] = []
         for line in data.split(separator: UInt8(ascii: "\n")) {

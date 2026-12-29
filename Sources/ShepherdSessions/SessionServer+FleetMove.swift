@@ -42,7 +42,8 @@ extension SessionServer {
         if agent.engine == .kestrel {
             return FleetMoveSource(sessionID: session, transcript: nil, cwd: cwd, kestrelHome: kestrelEngine?.home)
         }
-        return FleetMoveSource(sessionID: session, transcript: PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot), cwd: cwd)
+        return FleetMoveSource(sessionID: session, transcript: PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot),
+                               origins: originStore.directory, cwd: cwd)
     }
 
     /// Stops the pi of a thread that is moving, keeping the thread (`FleetDispatchHost.stopPiForMove`): returns once it has exited, so what it
@@ -110,6 +111,15 @@ extension SessionServer {
             return PiSessionFile.install(source, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
         }.value
         guard installed else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
+        // Attribution the sender verified, re-proved against the installed bytes: a local
+        // origin record with no operation id, or nothing when nothing verifies. Only after
+        // a kept conversation, never on a refused move.
+        if let attribution = moved.reportAttribution, !attribution.isEmpty,
+           let installedFile = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
+           let installedData = try? Data(contentsOf: installedFile) {
+            FleetMoveReportAttribution.restore(transcript: installedData, sessionID: sessionID,
+                                               attestations: attribution, origins: originStore)
+        }
         let defaults = hosting.defaults()
         if existing != nil {
             try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch)
