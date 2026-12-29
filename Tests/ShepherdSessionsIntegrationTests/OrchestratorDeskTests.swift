@@ -997,6 +997,7 @@ struct OrchestratorDeskTests {
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
         let workerID = try #require(s.thread(1)?.id)
+        let box = Unchecked(value: worker)
         try worker.send(.helloAgent(agentID: workerID))
         let recovery = Task { await s.desk.continueInterrupted(after: 0) }
         guard case .message(let deliveryID, let text, _) = try await blocking({ try worker.readReply(timeout: .seconds(10)) }) else {
