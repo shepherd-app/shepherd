@@ -75,6 +75,7 @@ extension SessionServer {
                                           spaceModel: spaceModel)))
             }
         }
+        fleetThreadHosting = hosting
         onRemoteCreateAgent = { [weak self] request, completion in
             StartTimeline.mark("thread.request")
             Task { @MainActor in
@@ -176,17 +177,29 @@ extension SessionServer {
         monitor.sync(directories: CheckoutMonitor.directories(state), order: state.agents.map(\.id))
     }
 
-    /// Starts a thread's pi with the host's launch settings; a failure is logged.
+    /// Starts a thread's pi with the host's launch settings; a failure is logged. A carried admission (`key`, `resume`,
+    /// `kestrelResume`) is fenced to this start: a launch the thread's state no longer matches keeps its place with the reason instead.
     /// Strict, a failure also throws, for callers that roll the start back (a revived move): marked failures keep the thread here
     /// saying why, unmarked ones must refuse the move instead of leaving it started nowhere.
     @MainActor
     func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
+                       key: LaunchProbes.Key? = nil, resume: PiResume? = nil, kestrelResume: KestrelResume? = nil,
                        strict: Bool = false) async throws {
         guard let agent = state.agents.first(where: { $0.id == agentID }) else { return }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
         spawn.mcp = hosting.mcp
         spawn.checksResume = checksResume
         if let model { spawn.takeModelOverride = { model } }
+        if key != nil || resume != nil || kestrelResume != nil {
+            do {
+                let (prepared, pane) = try LaunchFence.prepared(agent, in: state)
+                spawn.fence = LaunchFence(agent: prepared, pane: pane, key: key, resume: resume, kestrelResume: kestrelResume)
+            } catch {
+                await keepRefusedStart(agentID, error: error)
+                return
+            }
+        }
+        spawn.seedProof = resume
         do {
             try await checkRetry(agent, model: model)
             _ = try await respawnAgent(spawn)
@@ -248,6 +261,14 @@ extension SessionServer {
     @MainActor
     func startRequestedAgent(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting) async throws -> AgentID {
         if let moved = request.moved { return try await adoptMovedThread(request, moved, hosting: hosting) }
+        return try await startRequestedAgentWithReceipt(request, hosting: hosting).agentID
+    }
+
+    /// `startRequestedAgent` for a thread that isn't a moved one, with what that start of its engine goes on to do
+    /// (`startNewAgentWithReceipt`).
+    @MainActor
+    func startRequestedAgentWithReceipt(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting,
+                                        thinkingIsExplicit: Bool = false) async throws -> AgentStartupReceipt {
         let defaults = hosting.defaults()
         var spaceID = request.spaceID, cwd = request.cwd
         var makeCheckout: (@Sendable () async throws -> String)?
@@ -274,6 +295,8 @@ extension SessionServer {
                                     serviceTier: request.serviceTier)
         config.requestedThinking = request.thinkingPicked ? request.thinking : nil
         config.openingReview = request.openingReview
+        // Only a level its sender chose is held to the model (`NewAgentConfig.requestedThinking`); a fallback is fitted to it.
+        if thinkingIsExplicit { config.requestedThinking = request.thinking }
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
@@ -359,8 +382,8 @@ extension SessionServer {
                 if picked == nil { try await self.setAgentWorktree(id, base: base) }
             }
         }
-        return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                       prepare: prepare)
+        return try await startNewAgentWithReceipt(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                                  prepare: prepare)
     }
 
     /// A client's action on one of its threads.

@@ -201,7 +201,7 @@ struct AntigravityDiscoveryTests {
                                                power: { (false, nil) }, pause: { _ in })
             return FleetPressure(queue: queue, clock: { now }, sampler: FleetPressureSampler(sources: sources), localFacts: facts,
                                  probe: { _ in FleetProbeResult() }, hardware: { ("MacBook Pro", "M4 Pro") }, interval: 3_600,
-                                 models: { [weak server] in server?.fleetModels() })
+                                 offer: { [weak server] in await server?.fleetLaunchOffer() })
         })
         server.startFleetAndWait()
         /// Samples until the report's models are as `expected` says.
@@ -217,6 +217,8 @@ struct AntigravityDiscoveryTests {
 
         try await reported("a report before the first look") { !$0.contains(gemini) }
         #expect(fresh.snapshot == nil)
+        // Unknown until the look ends: named as unverified, so no other Mac reads it as missing, and never looked for by the report.
+        #expect(server.queue.sync { server.fleet?.pressure.localReadiness?.unverifiedHarnesses }?.contains("antigravity") == true)
         server.refreshAntigravity()
         try await reported("Antigravity's models after a late first look") { $0.contains(gemini) }
 

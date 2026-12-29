@@ -12,6 +12,33 @@ struct FleetMoveRefused: Error, CustomStringConvertible {
 }
 
 extension SessionServer {
+    /// The thread Fleet starts here for a dispatch, or takes from a move (`FleetDispatchHost.createThread`): made as a client's is
+    /// (`startRequestedAgent`), so its model is resolved against what this host can start now and nothing stands in for one it can't.
+    /// The answer says which of three things happened: a thread whose engine is starting (with that start's own updates), a thread
+    /// that keeps its place with no engine (and why), or no thread at all (and the check that refused it, when one did).
+    @MainActor
+    func startFleetThread(_ request: RemoteCreateAgentRequest) async -> Result<FleetStartedThread, FleetStartFailure> {
+        guard let hosting = fleetThreadHosting else { return .failure(FleetStartFailure(message: "This Mac can't start threads right now.")) }
+        do {
+            if let moved = request.moved {
+                return .success(FleetStartedThread(agentID: try await adoptMovedThread(request, moved, hosting: hosting)))
+            }
+            // A thread or a loop named the level it sent; a person's picker sends its fallback, which is fitted to the model.
+            let explicit = request.dispatchedFrom?.agentID != nil || request.automationOrigin != nil
+            let receipt = try await startRequestedAgentWithReceipt(request, hosting: hosting, thinkingIsExplicit: explicit)
+            return .success(FleetStartedThread(agentID: receipt.agentID, startup: receipt.updates, sessionID: receipt.sessionID))
+        } catch {
+            let failure = error as? AgentStartFailure
+            let message = failure?.message ?? (error as? RemoteCreateAgentError)?.message ?? String(describing: error)
+            // The thread was added before its engine was refused: it is here, waiting for Retry, not lost with the failure.
+            if failure?.launchProblem == nil, let dispatch = request.dispatchedFrom?.dispatchID,
+               let kept = state.agents.first(where: { $0.dispatchedFrom?.dispatchID == dispatch && $0.movedTo == nil }) {
+                return .success(FleetStartedThread(agentID: kept.id, refused: message))
+            }
+            return .failure(FleetStartFailure(message: message, problem: failure?.launchProblem))
+        }
+    }
+
     /// A client's `RemoteAgentAction.moveToMac`: asks the fleet's engine and answers once the move is accepted (or refused with the reason).
     func moveThreadToMac(_ request: FleetMoveRequest) async throws {
         let refusal: FleetDispatchRefusal? = await withCheckedContinuation { continuation in
@@ -107,17 +134,52 @@ extension SessionServer {
                 }
             }
         }
-        let installed = engine == .kestrel ? nil : await Task.detached { () -> (resumes: Bool, file: URL)? in
-            var source = moved.transcript
-            if source == nil {
-                // A thread that never ran has no conversation: pi's own header for it is the start of one.
-                PiSessionFile.seedIfMissing(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                source = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+        // The conversation that arrived, by the id it is kept under (the thread's own when it names no other), is what pi resumes: its
+        // model is the conversation's, so a thread that named none is given none. A seeded header alone is no conversation, and a
+        // thread that never ran arrives with none: installing seeds pi's own header for it. Malformed bytes are refused before
+        // anything is written.
+        var resumes = false
+        var proof: PiResume?
+        var launchKey: LaunchProbes.Key?
+        if engine == .pi {
+            guard let installed = await Task.detached(operation: {
+                PiSessionFile.installMove(moved.transcript, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
+            }).value else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
+            resumes = installed.resumes
+            if resumes {
+                // The install proved history; stamp its file so consumption revalidates the same bytes. Never the note's
+                // content: a divider alone carries no proof, and a file already changed fails the move here, source intact.
+                guard PiSessionFile.isOwnFile(installed.file), let stamp = FileStamp(installed.file) else {
+                    throw RemoteCreateAgentError("This Mac couldn't keep the conversation.")
+                }
+                proof = PiResume(file: installed.file, stamp: stamp)
             }
-            return PiSessionFile.installMove(source, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
-        }.value
-        guard engine == .kestrel || installed != nil else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
-        let resumes = installed?.resumes ?? false
+        }
+        // Resuming skips the host's check of the model (`launchAdmission`), so a model the thread does name is checked here,
+        // before any thread is made: one this Mac can't start is refused and stays live where it was. The check's authority
+        // travels with the move, so a changed sign-in fails it at consumption instead of starting under another account.
+        if resumes, !model.isEmpty {
+            do {
+                let (resolution, snapshot) = try await resolvedSnapshot(model, engine: .pi, thinking: nil, preference: nil, parent: nil, for: nil)
+                launchKey = snapshot.keys[resolution.choice.engine]
+            } catch let problem as LaunchInventory.Problem {
+                throw AgentStartFailure(message: problem.localizedDescription, launchProblem: problem)
+            }
+        }
+        let defaults = hosting.defaults()
+        // A thread that named no model and has no conversation takes this host's default only on its own harness, pi.
+        let ownDefault = resumes ? nil : defaults.model.map(AgentEngine.parseLaunch).flatMap { $0.engine == nil || $0.engine == .pi ? "pi:" + $0.model : nil }
+        // The level it had is what it was left at, not a new choice: it is fitted to its model here (`admittedLaunch`), never a
+        // reason to refuse the thread after its sender gave it up. One that had none keeps none: this host's default isn't its level.
+        let thinking = request.thinking ?? defaults.thinking
+        var config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd, model: request.model ?? ownDefault,
+                                    thinking: thinking, initialPrompt: nil, serviceTier: request.serviceTier)
+        // The harness it ran on is a saved choice, a bare model's pi included: no other harness that lists the model takes it.
+        config.launchEngine = engine
+        config.resumesMovedPi = resumes
+        config.movedResumeProof = proof
+        config.movedLaunchKey = launchKey
+        config.leavesThinkingUnset = request.thinking == nil
         // Attribution the sender verified, kept only once the thread is here and the
         // installed transcript resumes it: a local origin record with no operation id,
         // re-proved against the installed bytes, or nothing when nothing verifies. A
@@ -134,9 +196,6 @@ extension SessionServer {
                                                    attestations: attribution, origins: origins)
             }.value
         }
-        let defaults = hosting.defaults()
-        var config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd, model: request.model ?? defaults.model,
-                                    thinking: request.thinking ?? defaults.thinking, initialPrompt: nil, serviceTier: request.serviceTier)
         config.reservedAgentID = agentID
         config.initialName = request.name
         config.piSessionID = request.piSessionID
@@ -150,15 +209,17 @@ extension SessionServer {
         config.pushMuted = moved.pushMuted
         config.lastActiveAt = moved.lastActiveAt
         if let tombstone = existing {
+            let admission = try await launchAdmission(config, id: agentID)
             // The carried authority alone, before the tombstone is revived: a changed sign-in or transcript refuses here,
             // with the thread still live where it was, instead of reviving a thread whose start would fail it.
-            let admission = try await launchAdmission(config, id: agentID)
             try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume,
                                            kestrelResume: admission.kestrelResume, offer: harnessOffer)
             let reviveCwd = state.tabs.first { $0.id == tombstone.tabID }?.layout.leaf(withID: tombstone.paneID ?? PaneID())?.cwd
-            try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch)
+            try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch,
+                                        admitted: admission.config, engine: admission.engine)
             do {
-                try await startThreadPi(agentID, hosting: hosting, strict: true)
+                try await startThreadPi(agentID, hosting: hosting, key: admission.key, resume: admission.resume,
+                                        kestrelResume: admission.kestrelResume, strict: true)
                 await keepAttribution()
             } catch {
                 // Marked failures keep the thread here saying why, like a new move; an unmarked one (a fence the start
@@ -189,10 +250,12 @@ extension SessionServer {
     /// A thread this Mac gave up comes back: the same agent and tab, now in the worktree it arrived in, no longer a tombstone.
     @MainActor
     private func reviveMovedThread(_ agentID: AgentID, request: RemoteCreateAgentRequest, moved: RemoteCreateAgentRequest.Moved, space: Space,
-                                   cwd: String, branch: String) async throws {
+                                   cwd: String, branch: String, admitted: NewAgentConfig, engine: AgentEngine) async throws {
         try await enqueue { [self] in
+            guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }), store.state.agents[index].movedTo != nil else {
+                throw RemoteCreateAgentError("The moved thread changed while it was starting.")
+            }
             try mutateState { state in
-                guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
                 let tabID = state.agents[index].tabID
                 state.agents[index].movedTo = nil
                 state.agents[index].movedFrom = moved.from
@@ -201,13 +264,10 @@ extension SessionServer {
                 state.agents[index].lastFailure = nil
                 state.agents[index].name = request.name ?? state.agents[index].name
                 state.agents[index].nameIsFinal = moved.nameIsFinal
-                // The harness the thread runs on comes back with it (`AgentEngine.qualified`).
-                if let named = request.model.map(AgentEngine.parse) {
-                    state.agents[index].model = named.model.isEmpty ? state.agents[index].model : named.model
-                    state.agents[index].engine = named.engine == .pi ? nil : named.engine
-                }
-                state.agents[index].thinkingLevel = request.thinking ?? state.agents[index].thinkingLevel
-                state.agents[index].serviceTier = request.serviceTier ?? state.agents[index].serviceTier
+                state.agents[index].model = admitted.model
+                state.agents[index].engine = engine == .pi ? nil : engine
+                state.agents[index].thinkingLevel = admitted.leavesThinkingUnset ? nil : admitted.thinking
+                state.agents[index].serviceTier = request.serviceTier ?? .standard
                 state.agents[index].piSessionID = request.piSessionID
                 state.agents[index].worktreeBranch = branch
                 state.agents[index].worktreeOriginalBranch = nil

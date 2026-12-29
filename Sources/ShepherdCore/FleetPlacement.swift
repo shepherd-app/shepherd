@@ -15,6 +15,8 @@ public enum FleetPlacement {
     /// leave this Mac (`FleetRoom.moveMargin`, 1.5x): noisy samples must not send work to a clone for a few points of room.
     public static let cloneMargin = FleetRoom.moveMargin
 
+    /// The detail of `hostNotReady` for a Mac that listed its models and has none (`Mac.startsNothing`).
+    public static let noModels = "a signed-in model"
 
     /// Whether the folder holds an Xcode project or workspace at its top level: what a dispatch of that repository needs Xcode for.
     public static func hasXcodeProject(atPath folder: String, fileManager: FileManager = .default) -> Bool {
@@ -64,8 +66,12 @@ public enum FleetPlacement {
         public var hasRepo: Bool?
         /// What it lacks (`FleetReadinessReport.lacks`).
         public var lacks: [Lack]
-        /// The models its pi can start (`FleetReadinessReport.models`); nil when it hasn't said, which refuses no model.
+        /// The models it can start now (`FleetReadinessReport.models`): pi's bare, another harness's led by its id. Nil when it hasn't said,
+        /// which refuses no model.
         public var models: [String]?
+        /// The harnesses whose models it couldn't verify (`FleetReadinessReport.unverifiedHarnesses`): unknown, so no model of theirs is
+        /// refused here. That Mac decides when the work arrives.
+        public var unverified: Set<String>
         public var sample: FleetPressureSample?
         /// Seconds since the sample arrived, by the sender's clock.
         public var sampleAge: TimeInterval?
@@ -76,8 +82,9 @@ public enum FleetPlacement {
 
         public init(hostID: UUID, name: String, isLocal: Bool = false, connected: Bool = true, hasRepo: Bool? = nil,
                     lacks: [Lack] = [], sample: FleetPressureSample? = nil, sampleAge: TimeInterval? = nil,
-                    weight: FleetSendWeight = .normal, inFlight: Int = 0, models: [String]? = nil) {
+                    weight: FleetSendWeight = .normal, inFlight: Int = 0, models: [String]? = nil, unverified: Set<String> = []) {
             self.models = models
+            self.unverified = unverified
             self.hostID = hostID
             self.name = name
             self.isLocal = isLocal
@@ -93,7 +100,7 @@ public enum FleetPlacement {
         /// What it lacks that this dispatch needs: git, Xcode when the repository has an Xcode project, and the provider of the thread's model
         /// when it can't start there.
         public func problems(needsXcode: Bool, provider: String? = nil) -> [String] {
-            lacks.filter { lack in
+            (startsNothing ? [FleetPlacement.noModels] : []) + lacks.filter { lack in
                 switch lack {
                 case .git: true
                 case .xcode: needsXcode
@@ -104,10 +111,20 @@ public enum FleetPlacement {
             }.map(\.name)
         }
 
-        /// It said which models its pi can start, and `model` isn't one: its pi would refuse the thread (`Model "x" not found`).
+        /// It listed what it can start, verified every harness, and nothing came of it: no thread starts there, whatever its model.
+        public var startsNothing: Bool { models?.isEmpty == true && unverified.isEmpty }
+
+        /// It said which models it can start, and `model` isn't one of them as that Mac would resolve it (`LaunchInventory.resolve`): a
+        /// model with its harness ("kestrel:anthropic/x", "pi:anthropic/x") needs that harness's row, a bare one any harness's. A harness
+        /// it couldn't verify refuses nothing: unknown is not missing.
         public func lacks(model: String?) -> Bool {
             guard let model, let models else { return false }
-            return !models.contains(model)
+            let asked = AgentEngine.parseLaunch(model)
+            if let engine = asked.engine { if unverified.contains(engine.rawValue) { return false } } else if !unverified.isEmpty { return false }
+            return !models.contains { row in
+                let offered = AgentEngine.parse(row)
+                return offered.model == asked.model && (asked.engine == nil || asked.engine == offered.engine)
+            }
         }
 
         /// The MCP commands it lacks: the thread starts without those servers.
@@ -145,13 +162,16 @@ public enum FleetPlacement {
     /// whose pi can't start it never takes (Auto passes it by; a named one refuses it with `modelMissing`).
     public static func place(host: String?, macs: [Mac], needsXcode: Bool = false, provider: String? = nil, model: String? = nil,
                              batteryCountsHalf: Bool = true) -> Outcome {
-        isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, model: model, batteryCountsHalf: batteryCountsHalf)
+        let provider = Self.provider(ofModel: model) ?? provider
+        return isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, model: model, batteryCountsHalf: batteryCountsHalf)
             : named(host ?? "", macs, needsXcode: needsXcode, provider: provider, model: model)
     }
 
     /// The provider of a model id: "anthropic" for "anthropic/claude-x"; nil for a bare name.
     public static func provider(ofModel model: String?) -> String? {
-        guard let model, let slash = model.firstIndex(of: "/"), slash != model.startIndex else { return nil }
+        guard let listed = model else { return nil }
+        let model = AgentEngine.parseLaunch(listed).model
+        guard let slash = model.firstIndex(of: "/"), slash != model.startIndex else { return nil }
         return String(model[..<slash])
     }
 
