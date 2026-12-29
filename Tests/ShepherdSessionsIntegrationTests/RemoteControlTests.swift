@@ -381,6 +381,9 @@ struct RemoteControlTests {
 
         let seen = Locked<[RemoteAgentAction]>([])
         r.server.onRemoteAgentAction = { _, action, done in
+            // A raw dispatch callback has no Swift task to hold the grant check.
+            #expect(withUnsafeCurrentTask { $0 != nil })
+            #expect(SessionServer.remoteAssignmentCheck != nil)
             seen.withValue { $0.append(action) }
             if case .rename = action { done(.success(())) } else { done(.failure(RemoteCreateAgentError("nope"))) }
         }
