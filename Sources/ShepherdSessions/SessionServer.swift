@@ -5675,6 +5675,11 @@ public final class SessionServer: @unchecked Sendable {
                     send(.error(id: id, code: "forbidden", message: "Worker unavailable."), to: client)
                     return
                 }
+                // Inspection grants a viewer ticket, never authority to answer for the lead.
+                // Check before forwardWorker consumes the ticket and schedules the write.
+                if case .answer = query.action, !client.isLocal, !hasAssignmentGrant(client, query.lead) {
+                    return send(.error(id: id, code: "forbidden", message: "Assignment control not granted."), to: client)
+                }
                 fleet.dispatch.forwardWorker(query, viewer: client.workerViewer, id: id,
                     authorized: { [weak self, weak client] in
                         guard let self, let client else { return false }

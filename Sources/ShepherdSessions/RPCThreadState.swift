@@ -2992,7 +2992,9 @@ final class RPCThreadState {
             commit()
             return
         }
-        let authorization = heldAuthorizations[id] ?? { true }
+        let input = heldAuthorizations[id]
+        let transport = heldTransportAuthorizations[id]
+        let authorization: @Sendable () -> Bool = { input?() != false && transport?.check() != false }
         guard authorization() else {
             heldAuthorizations[id] = nil
             heldTransportAuthorizations[id] = nil
@@ -3016,7 +3018,8 @@ final class RPCThreadState {
         pushAwaitingStart = !running
         sendingOpenings.insert(id)
         send(id: id, text: item.entry.text, delivery: .followUp, images: item.images, alone: item.goesAlone, context: item.context,
-             designPayloads: item.designPayloads, elements: item.entry.elements, review: item.review,
+             designPayloads: item.designPayloads, elements: item.entry.elements,
+             authorizationID: transport == nil ? nil : UUID(), review: item.review,
              authorization: { [queueCheck = queueAuthorization([item])] in queueCheck() && authorization() }) { [weak self] result in
             // A withdrawn opening no longer owns a retry, even if cancellation
             // synchronously completes a pending checkpoint with false.
@@ -3083,12 +3086,20 @@ final class RPCThreadState {
     /// design references' copies it carried.
     private func takeAuthorizedStagedOpenings() -> [QueueItem] {
         var authorized: [QueueItem] = []
-        for item in stagingOpenings {
+        for var item in stagingOpenings {
             let check = heldAuthorizations.removeValue(forKey: item.entry.id)
-            heldTransportAuthorizations[item.entry.id] = nil
-            if check?() == false {
+            let transport = heldTransportAuthorizations.removeValue(forKey: item.entry.id)
+            if check?() == false || transport?.check() == false {
                 if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
                 continue
+            }
+            if let transport {
+                // Stop can park this opening for an arbitrary time. Carry both live checks
+                // to dispatch. Only the ID crosses a restart, so missing authority blocks delivery.
+                let key = UUID()
+                queuedAuthorizations[key] = { check?() != false && transport.check() }
+                item.authorizationIDs = (item.authorizationIDs ?? []) + [key]
+                item.operationFingerprint = transport.fingerprint
             }
             authorized.append(item)
         }

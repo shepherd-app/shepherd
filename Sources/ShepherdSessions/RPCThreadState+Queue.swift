@@ -332,7 +332,7 @@ extension RPCThreadState {
                                authorization: @escaping @Sendable () -> Bool) -> DurableWakeQueueAuthorization {
         if dispatches.contains(where: { $0.id == operationID }) { return .unavailable }
         guard let item = items.first(where: { $0.entry.id == operationID }) else { return .absent }
-        guard item.entry.text.utf8.elementsEqual(text.utf8), item.workReportBatch == batch,
+        guard item.operationFingerprint == nil, item.entry.text.utf8.elementsEqual(text.utf8), item.workReportBatch == batch,
               item.images.isEmpty, item.context == nil, item.fleetResultID == nil,
               !item.isAutomationDelivery, item.review == nil else { return .unavailable }
         let ids = Array(Set(item.authorizationIDs ?? []))
@@ -696,6 +696,10 @@ extension RPCThreadState {
         switch action {
         case .subagent(let id):
             guard let item = items.first(where: { $0.entry.id == id && $0.entry.state == .queued && !$0.entry.held }) else { completion(missing); return }
+            guard queueAuthorization([item])() else {
+                completion(.failure(code: "delivery_changed", message: "This queued input is no longer authorized."))
+                return
+            }
             guard !isAutomation(item) else {
                 completion(.failure(code: "unsupported", message: "Loop runs must stay in this thread."))
                 return
