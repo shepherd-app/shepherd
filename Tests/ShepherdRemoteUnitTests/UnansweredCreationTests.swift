@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 import Testing
 @testable import ShepherdRemote
 
@@ -44,6 +45,7 @@ struct UnansweredCreationTests {
     @Test func theHostsStateDecides() async {
         let away = UnansweredCreation.Sight.away(counts: true)
         #expect(await landed([away, away, .running]) == Wait(there: true, looks: 3))
+        #expect(await landed([.starting, .unverified]) == Wait(there: false, looks: 2))
         #expect(await landed([.starting, .running]) == Wait(there: true, looks: 2))
         #expect(await landed([.starting, away, .absent]) == Wait(there: false, looks: 3), "a checkout that fails later removes the thread")
     }
@@ -68,17 +70,33 @@ struct UnansweredCreationTests {
         #expect(await landed(sights) == Wait(there: true, looks: 21))
     }
 
-    @Test func aThreadIsRunningOnceItsPaneHasASession() {
+    @Test func aThreadIsRunningOnceItsPaneHasASession() throws {
+        let proof = CreationProof()
+        let space = SpaceID()
         let agent = AgentID()
         var pane = LeafPane(cwd: "/tmp", agentID: agent)
-        func state() -> ShepherdState {
-            let tab = Tab(spaceID: SpaceID(), order: 0, layout: .leaf(pane))
-            return ShepherdState(tabs: [tab], agents: [Agent(id: agent, name: "a", spaceID: SpaceID(), tabID: tab.id, paneID: pane.id)])
+        let request = RemoteRequest.startThread(id: 42, thread: RemoteThreadStart(spaceID: space, agentID: agent))
+        try proof.record(request)
+        let receipt = Agent.CreationReceipt(caller: "local", digest: try #require(CreationProof.digest(request)), spaceID: space)
+        func state(_ record: Agent.CreationReceipt? = receipt) -> ShepherdState {
+            let tab = Tab(spaceID: space, order: 0, layout: .leaf(pane))
+            var row = Agent(id: agent, name: "a", spaceID: space, tabID: tab.id, paneID: pane.id)
+            row.creationReceipt = record
+            return ShepherdState(tabs: [tab], agents: [row])
         }
-        #expect(UnansweredCreation.Sight(agent, in: ShepherdState()) == .absent)
-        #expect(UnansweredCreation.Sight(agent, in: state()) == .starting)
+        #expect(UnansweredCreation.Sight(agent, in: ShepherdState(), proof: proof) == .absent)
+        #expect(UnansweredCreation.Sight(agent, in: state(), proof: proof) == .starting)
         pane.sessionID = SessionID()
-        #expect(UnansweredCreation.Sight(agent, in: state()) == .running)
+        #expect(UnansweredCreation.Sight(agent, in: state(), proof: proof) == .running)
+        #expect(UnansweredCreation.Sight(agent, in: state(nil), proof: proof) == .unverified)
+        let decoded = try JSONDecoder().decode(Agent.self, from: JSONEncoder().encode(state().agents[0]))
+        #expect(decoded.creationReceipt == receipt)
+        let retry = CreationProof(existing: decoded)
+        try retry.record(request)
+        #expect(!retry.awaitsNewRow)
+        #expect(throws: RemoteHostClientError.self) { try CreationProof(existing: state(nil).agents[0]).record(request) }
+        try proof.record(.startThread(id: 43, thread: RemoteThreadStart(spaceID: space, initialPrompt: "changed", agentID: agent)))
+        #expect(UnansweredCreation.Sight(agent, in: state(), proof: proof) == .unverified)
     }
 
     @Test func oneDraftKeepsOneCreationIdAcrossTaps() {

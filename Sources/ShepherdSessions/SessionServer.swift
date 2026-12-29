@@ -218,6 +218,14 @@ public final class SessionServer: @unchecked Sendable {
         /// The client device this connection authenticated as, with its own token (`FleetDevices`): a
         /// client, offered no fleet capability (`FleetAccess`). nil for a peer and the local app.
         var fleetDeviceID: UUID?
+
+        var creationCaller: String? {
+            guard authenticated else { return nil }
+            if isLocal { return "local" }
+            if let fleetDeviceID { return "device/" + fleetDeviceID.uuidString }
+            if let fleetPeerID { return "peer/" + fleetPeerID.uuidString }
+            return nil
+        }
         /// What a remote client called itself in `hello`.
         var clientName: String?
         /// Where a remote connection came from, as text (a peer Mac's address, for pairing).
@@ -5779,7 +5787,7 @@ public final class SessionServer: @unchecked Sendable {
                                                     initialPrompt: start.prompt, initialImages: start.images)
                 made.agentID = start.agentID
                 made.orchestrator = true
-                remoteCreateAgent(id: id, request: made, client: client)
+                remoteCreateAgent(id: id, request: made, wire: .orchestrators(id: id, request: request), client: client)
             case .stop(let agentID) where !client.isLocal:
                 guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }),
                       var lead = store.state.agents[index].orchestrator else {
@@ -6013,12 +6021,7 @@ public final class SessionServer: @unchecked Sendable {
             applyProjectExecutors(update)
             send(.ok(id: id), to: client)
         case .startThread(let id, let thread):
-            // A local draft's chosen id is its creation's idempotency key: retrying after a lost
-            // reply lands on the thread the first attempt made instead of duplicating it.
-            if let chosenID = thread.agentID, store.state.agents.contains(where: { $0.id == chosenID }) {
-                send(.agentCreated(id: id, agentID: chosenID), to: client)
-                return
-            }
+            let wire = request
             var request = RemoteCreateAgentRequest(
                 spaceID: thread.spaceID ?? SpaceID(rawValue: ""), cwd: thread.cwd, model: thread.model, thinking: thread.thinking,
                 initialPrompt: thread.initialPrompt, worktreeBranch: thread.worktreeBranch, worktreeBase: thread.worktreeBase,
@@ -6034,7 +6037,7 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: "invalid", message: "A standalone thread needs its id."), to: client)
                 return
             }
-            remoteCreateAgent(id: id, request: request, client: client)
+            remoteCreateAgent(id: id, request: request, wire: wire, client: client)
         case .spaceAction(let id, let spaceID, let action):
             let connection = ChangesUnchecked(value: client)
             Task { [weak self] in
@@ -6103,13 +6106,7 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let chosenID, let thinkingPicked):
             let images = initialImages ?? []
-            // A client's chosen id is its creation's idempotency key (`createAgentIDCapability`):
-            // a retry of the same draft after a lost reply lands on the thread the first attempt
-            // made, instead of failing beside it or, with a fresh id, duplicating it.
-            if let chosenID, store.state.agents.contains(where: { $0.id == chosenID }) {
-                send(.agentCreated(id: id, agentID: chosenID), to: client)
-                return
-            }
+            let wire = request
             // Refused before anything is made: pi would refuse them once the agent exists.
             guard images.isEmpty || initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
                   NativeImage.fitOneSend(images) else {
@@ -6139,7 +6136,7 @@ public final class SessionServer: @unchecked Sendable {
             } else {
                 request.agentID = chosenID
             }
-            remoteCreateAgent(id: id, request: request, client: client)
+            remoteCreateAgent(id: id, request: request, wire: wire, client: client)
         }
     }
 
@@ -7600,7 +7597,30 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    private func remoteCreateAgent(id: Int, request: RemoteCreateAgentRequest, client: ExtensionConnection) {
+    private func remoteCreateAgent(id: Int, request original: RemoteCreateAgentRequest, wire: RemoteRequest, client: ExtensionConnection) {
+        var request = original
+        // A chosen id alone is public. Compare the immutable wire request before any host
+        // defaults or standalone path resolution, then recheck the destination in live state.
+        if let chosen = request.agentID {
+            let refusal = RemoteReply.error(id: id, code: "invalid", message: "Could not verify this thread creation.")
+            guard let caller = client.creationCaller, let digest = CreationProof.digest(wire) else {
+                send(refusal, to: client)
+                return
+            }
+            if let existing = store.state.agents.first(where: { $0.id == chosen }) {
+                guard let receipt = existing.creationReceipt, receipt.caller == caller, receipt.digest == digest,
+                      receipt.spaceID == existing.spaceID, existing.movedTo == nil,
+                      let destination = store.state.spaces.first(where: { $0.id == receipt.spaceID }),
+                      request.standalone ? destination.holdsThreads : destination.id == request.spaceID
+                else {
+                    send(refusal, to: client)
+                    return
+                }
+                send(.agentCreated(id: id, agentID: chosen), to: client)
+                return
+            }
+            request.creationReceipt = Agent.CreationReceipt(caller: caller, digest: digest, spaceID: request.spaceID)
+        }
         // Both name files in the harnesses' homes.
         guard [request.agentID?.rawValue, request.piSessionID].allSatisfy({ $0.map(SkillsStore.isName) ?? true }) else {
             send(.error(id: id, code: "invalid", message: "A thread's id and its conversation's must be plain names, not paths."), to: client)
@@ -7614,7 +7634,7 @@ public final class SessionServer: @unchecked Sendable {
             send(.error(id: id, code: "no_such_space", message: "unknown space \(request.spaceID)"), to: client)
             return
         }
-        hopToMain { [weak self] in
+        hopToMain { [weak self, request] in
             handler(request) { result in
                 guard let self else { return }
                 self.queue.async {
@@ -8009,6 +8029,7 @@ public final class SessionServer: @unchecked Sendable {
         var frames = RemoteStateFrames(), counted = 0
         let revision = sidebarIcons != nil ? iconRevision : nil
         var skipped = false
+        let creators = Set(full.agents.compactMap { $0.creationReceipt?.caller })
         for client in remotes {
             let designs = seesDesigns(client) && !full.designs.isEmpty
             let legacy = client.knowsLegacyThinkingOnly
@@ -8016,12 +8037,14 @@ public final class SessionServer: @unchecked Sendable {
             let summaries = wantsProjectSummaries(client, whole: whole)
             let includeIcons = revision != nil && client.sentIconRevision != revision
             var view = RemoteStateView(designs: designs, legacy: legacy, whole: whole, summaries: summaries, includeIcons: includeIcons)
+            // Clients with no receipts of their own still share a frame.
+            if let caller = client.creationCaller, creators.contains(caller) { view.creationCaller = caller }
             let held = takesStateDeltas(client) ? client.heldState : nil, limit = maxPayloadBytes(for: client)
             // The client's own view is made first; only that is kept and compared.
             func shown() -> ShepherdState {
                 // A thread that moved to another Mac is this host's tombstone, never a thread a client sees.
                 let shown = (designs ? full : full.withoutDesigns).withoutMoved
-                var state = whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
+                var state = scopedReceipts(whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions, for: client)
                 if summaries { state = state.withProjectSummaries }
                 state.sidebarIconRevision = revision
                 state.chosenSpaceIcons = chosenSpaceIcons
@@ -8110,7 +8133,19 @@ public final class SessionServer: @unchecked Sendable {
         let shown = (seesDesigns(client) ? state : state.withoutDesigns).withoutMoved
         let whole = takesWholeWorkspace(client)
         let stripped = whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
-        return wantsProjectSummaries(client, whole: whole) ? stripped.withProjectSummaries : stripped
+        return scopedReceipts(wantsProjectSummaries(client, whole: whole) ? stripped.withProjectSummaries : stripped, for: client)
+    }
+
+    private func scopedReceipts(_ state: ShepherdState, for client: ExtensionConnection) -> ShepherdState {
+        var state = state
+        let caller = client.creationCaller
+        for index in state.agents.indices {
+            guard let receipt = state.agents[index].creationReceipt else { continue }
+            if receipt.caller != caller || receipt.spaceID != state.agents[index].spaceID {
+                state.agents[index].creationReceipt = nil
+            }
+        }
+        return state
     }
 
     /// This Mac's app showing the host's threads as its own (`localThreadsCapability`): it draws

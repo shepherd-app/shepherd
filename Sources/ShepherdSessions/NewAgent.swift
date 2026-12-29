@@ -105,6 +105,7 @@ public struct NewAgentConfig: Sendable {
     public var dispatchedFrom: DispatchedFrom?
     /// A thread another thread on this Mac started (`Agent.startedBy`).
     public var startedBy: StartedBy?
+    var creationReceipt: Agent.CreationReceipt?
     /// The thread is an Orchestrator (`Agent.orchestrator`).
     public var orchestrator = false
     /// A thread another Mac moved here keeps what it was (`FleetMove.swift`).
@@ -202,6 +203,7 @@ public struct NewAgentConfig: Sendable {
         agent.automationOrigin = automationOrigin
         agent.dispatchedFrom = dispatchedFrom
         agent.startedBy = startedBy
+        agent.creationReceipt = creationReceipt
         if orchestrator { agent.orchestrator = OrchestratorLead() }
         agent.movedFrom = movedFrom
         agent.sideChatOf = sideChatOf

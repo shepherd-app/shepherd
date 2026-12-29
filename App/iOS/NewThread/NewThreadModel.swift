@@ -79,7 +79,7 @@ final class NewThreadModel {
     @ObservationIgnored private let context: AgentRef?
     /// The thread will be an Orchestrator: it works in the space itself and hands its work to threads with worktrees of their own.
     let orchestrator: Bool
-    @ObservationIgnored private let create: (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?) async throws -> AgentID
+    @ObservationIgnored private let create: (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?, CreationProof) async throws -> AgentID
     @ObservationIgnored private var began = false
     @ObservationIgnored private var keptPrompt = NewThreadPromptDraft(defaults: .standard)
     /// One draft's creation id across taps: retrying the same draft reuses it, so a lost reply never duplicates the thread.
@@ -94,12 +94,12 @@ final class NewThreadModel {
     @ObservationIgnored private var branchesTarget: NewThreadBase.Target?
 
     init(hosts: MobileHosts, threads: ThreadStores, navigator: MobileNavigator, preferredHost: UUID?, context: AgentRef?, orchestrator: Bool = false,
-         create: @escaping (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?) async throws -> AgentID = { client, creation, images, id in
+         create: @escaping (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?, CreationProof) async throws -> AgentID = { client, creation, images, id, proof in
              try await client.createAgent(
                  spaceID: creation.spaceID, cwd: creation.cwd, model: creation.model, thinking: creation.thinking,
                  initialPrompt: creation.initialPrompt, worktreeBranch: creation.worktreeBranch,
                  worktreeBase: creation.worktreeBase, worktreeFetchFirst: creation.worktreeFetchFirst,
-                 initialImages: images, serviceTier: creation.serviceTier, agentID: id, thinkingPicked: creation.thinkingPicked)
+                 initialImages: images, serviceTier: creation.serviceTier, agentID: id, thinkingPicked: creation.thinkingPicked, proof: proof)
          }) {
         self.hosts = hosts
         self.threads = threads
@@ -107,10 +107,10 @@ final class NewThreadModel {
         self.preferredHost = preferredHost
         self.context = context
         self.orchestrator = orchestrator
-        self.create = !orchestrator ? create : { client, creation, images, id in
+        self.create = !orchestrator ? create : { client, creation, images, id, proof in
             guard let made = try await client.orchestrators(.start(OrchestratorStart(
                 spaceID: creation.spaceID, prompt: creation.initialPrompt, images: images, model: creation.model,
-                thinking: creation.thinking, agentID: id))) else { throw RemoteHostClientError.rejected(code: "protocol", message: "The Orchestrator didn’t start.") }
+                thinking: creation.thinking, agentID: id)), proof: proof) else { throw RemoteHostClientError.rejected(code: "protocol", message: "The Orchestrator didn’t start.") }
             return made
         }
     }
@@ -559,13 +559,12 @@ final class NewThreadModel {
         // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens
         // then. An older host's opens at its answer.
         let chosen: AgentID?
-        let taps: Int
         if client.supports(.createAgentID) {
-            let attempt = attemptIDs.id(for: creation, images: images, host: hostID)
-            (chosen, taps) = (attempt.0, attempt.1)
+            chosen = attemptIDs.id(for: creation, images: images, host: hostID).0
         } else {
-            (chosen, taps) = (nil, 1)
+            chosen = nil
         }
+        let proof = CreationProof(existing: hosts.host(hostID)?.state.agents.first { $0.id == chosen })
         var opened: AgentRef?
         func open(_ agentID: AgentID) {
             guard opened == nil else { return }
@@ -585,9 +584,9 @@ final class NewThreadModel {
         }
         // ponytail: polls the host's state for the push, as the Mac does; a push waiter if this shows.
         let onPush = Task { [weak self] in
-            guard let chosen else { return }
+            guard let chosen, proof.awaitsNewRow else { return }
             while !Task.isCancelled, let self {
-                if hosts.host(hostID)?.threadState.agents.contains(where: { $0.id == chosen }) == true { open(chosen); return }
+                if hosts.host(hostID)?.threadState.agents.contains(where: { $0.id == chosen && proof.matches($0) }) == true { open(chosen); return }
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -595,18 +594,11 @@ final class NewThreadModel {
         return Task {
             defer { onPush.cancel() }
             do {
-                open(try await create(client, creation, images, chosen))
+                open(try await create(client, creation, images, chosen, proof))
             } catch {
                 // The host goes on with a start whose answer was lost (the app went to the background): its state says how it ended.
                 if let chosen, let lost = error as? RemoteHostClientError, lost.leavesOutcomeUnknown,
-                   await UnansweredCreation.landed(look: { sight(of: chosen, on: hostID, sent: sent, lost: lost) }) {
-                    open(chosen)
-                    return
-                }
-                // An older host answers a retried id with `invalid` (taken): presence decides. A first
-                // tap's `invalid` is malformed, and fails at once as before.
-                if taps > 1, let chosen, let lost = error as? RemoteHostClientError, case .rejected("invalid", _) = lost,
-                   await UnansweredCreation.landed(look: { sight(of: chosen, on: hostID, sent: sent, lost: lost) }) {
+                   await UnansweredCreation.landed(look: { sight(of: chosen, on: hostID, sent: sent, lost: lost, proof: proof) }) {
                     open(chosen)
                     return
                 }
@@ -626,12 +618,12 @@ final class NewThreadModel {
     }
 
     /// What the phone can tell of a thread it asked `hostID` for over the connection `sent`, which ended in `lost`.
-    private func sight(of agentID: AgentID, on hostID: UUID, sent: UUID?, lost: RemoteHostClientError) -> UnansweredCreation.Sight {
+    private func sight(of agentID: AgentID, on hostID: UUID, sent: UUID?, lost: RemoteHostClientError, proof: CreationProof) -> UnansweredCreation.Sight {
         guard let host = hosts.host(hostID) else { return .hostGone }
         if case .failed(let failure) = host.phase, !failure.retries { return .hostGone }
         // The state kept from before a drop still lists what it listed then.
         guard host.phase == .connected, !lost.endedConnection || host.session != sent else { return .away(counts: hosts.foreground) }
-        return UnansweredCreation.Sight(agentID, in: host.state)
+        return UnansweredCreation.Sight(agentID, in: host.state, proof: proof)
     }
 
     // MARK: Repos

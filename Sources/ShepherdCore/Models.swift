@@ -334,6 +334,20 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// The thread on this Mac that started this one (`agent_spawn`), nil for every other thread. Persisted, written only when set,
     /// and sent to every client with the rest of the state.
     public var startedBy: StartedBy? = nil
+
+    /// Written with the original agent. Only its authenticated creator sees the receipt in snapshots.
+    public struct CreationReceipt: Codable, Hashable, Sendable {
+        public let caller: String
+        public let digest: Data
+        public let spaceID: SpaceID
+
+        public init(caller: String, digest: Data, spaceID: SpaceID) {
+            self.caller = caller
+            self.digest = digest
+            self.spaceID = spaceID
+        }
+    }
+    public var creationReceipt: CreationReceipt?
     /// Where this thread went when it moved to another Mac (`FleetMove.swift`): the tombstone this Mac keeps. A thread with one is
     /// never started, resumed or recovered here, and no client is sent it. Persisted, written only when set.
     public var movedTo: MovedTo? = nil
@@ -430,7 +444,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
         case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreeBaseCommit, worktreePath, lastActiveAt, waitingOn, waitingReason, harnessStopped, startPhase, keptQuestion, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
-        case designGrants, serviceTier, goalState, goalWaitingOn, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
+        case creationReceipt, designGrants, serviceTier, goalState, goalWaitingOn, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
     }
 
     public init(from decoder: Decoder) throws {
@@ -487,6 +501,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         seenCompletedAt = try c.decodeIfPresent(Double.self, forKey: .seenCompletedAt)
         pushMuted = (try? c.decodeIfPresent(Bool.self, forKey: .pushMuted)) ?? false
         dispatchedFrom = try? c.decodeIfPresent(DispatchedFrom.self, forKey: .dispatchedFrom)
+        creationReceipt = try? c.decodeIfPresent(CreationReceipt.self, forKey: .creationReceipt)
         startedBy = try? c.decodeIfPresent(StartedBy.self, forKey: .startedBy)
         movedTo = try? c.decodeIfPresent(MovedTo.self, forKey: .movedTo)
         movedFrom = try? c.decodeIfPresent(MovedFrom.self, forKey: .movedFrom)
@@ -537,6 +552,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(seenCompletedAt, forKey: .seenCompletedAt)
         if pushMuted { try c.encode(true, forKey: .pushMuted) }
         try c.encodeIfPresent(dispatchedFrom, forKey: .dispatchedFrom)
+        try c.encodeIfPresent(creationReceipt, forKey: .creationReceipt)
         try c.encodeIfPresent(startedBy, forKey: .startedBy)
         try c.encodeIfPresent(movedTo, forKey: .movedTo)
         try c.encodeIfPresent(movedFrom, forKey: .movedFrom)

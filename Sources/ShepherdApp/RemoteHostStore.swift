@@ -1147,8 +1147,8 @@ final class RemoteHostStore {
     }
 
     /// Starts a thread on the background host on this Mac (`startThread`).
-    func startThread(hostID: UUID, _ thread: RemoteThreadStart) async throws -> AgentID {
-        return try await client(hostID).startThread(thread)
+    func startThread(hostID: UUID, _ thread: RemoteThreadStart, proof: CreationProof? = nil) async throws -> AgentID {
+        return try await client(hostID).startThread(thread, proof: proof)
     }
 
     /// Changes a space of the background host on this Mac (`spaceAction`).
@@ -1191,7 +1191,7 @@ final class RemoteHostStore {
         initialImages: [NativeImage] = [],
         serviceTier: ServiceTier? = nil,
         agentID: AgentID? = nil,
-        thinkingPicked: Bool = false
+        thinkingPicked: Bool = false, proof: CreationProof? = nil
     ) async throws -> AgentID {
         return try await client(hostID).createAgent(
             spaceID: spaceID,
@@ -1205,7 +1205,7 @@ final class RemoteHostStore {
             initialImages: initialImages,
             serviceTier: serviceTier,
             agentID: agentID,
-            thinkingPicked: thinkingPicked
+            thinkingPicked: thinkingPicked, proof: proof
         )
     }
 
