@@ -813,7 +813,7 @@ struct FleetLedgerTests {
         fleet.host.terminateThread = { agent in stops.withValue { $0.append(agent) } }
         let quiet = Locked(false)
         fleet.host.confirmLocalExit = { _, _, done in done(quiet.current) }
-        fleet.host.createThread = { _ in .success(child) }
+        fleet.host.createThread = { _ in .success(.init(agentID: child)) }
         fleet.host.sendDesignReferences = { _, _, _ in throw RemoteCreateAgentError("pieces unavailable") }
         var local = record()
         local.parentAgentID = parent
@@ -975,7 +975,7 @@ struct FleetLedgerTests {
         #expect(stops.current == [late])
         #expect(fleet.savedInbound[id]?.record.remoteAgentID == late)
         #expect(fleet.savedInbound[id]?.localStopMarkers == ["scratch-launch"])
-        fleet.prepared(id, .success(late))
+        fleet.prepared(id, .success(.init(agentID: late)))
         #expect(stops.current == [late])
         fleet.evaluate()
         #expect(fleet.record(id)?.cancelPending == true)
@@ -1118,7 +1118,7 @@ struct FleetLedgerTests {
         }
         fleet.host.createThread = { [failWrites] _ in
             failWrites.withValue { $0 = true }
-            return .success(child)
+            return .success(.init(agentID: child))
         }
         fleet.host.sendDesignReferences = { _, _, _ in throw RemoteCreateAgentError("pieces unavailable") }
         var local = record()

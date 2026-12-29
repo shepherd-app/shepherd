@@ -60,14 +60,14 @@ extension FleetDispatch {
     }
 
     /// Never use a callback's ID as authority to signal a session.
-    func workerCreated(_ id: UUID, reserved: AgentID, outcome: Result<AgentID, RemoteCreateAgentError>) -> Bool {
+    func workerCreated(_ id: UUID, reserved: AgentID, outcome: Result<FleetStartedThread, FleetStartFailure>) -> Bool {
         guard launchingWorkers.remove(reserved) != nil, let entry = inbound[id],
               entry.workerLaunch?.agent == reserved else { return false }
         if entry.workerStop != nil {
             drainWorkerStop(id)
             return false
         }
-        guard case .success(let created) = outcome, created == reserved, entry.record.state == .preparing,
+        guard case .success(let created) = outcome, created.agentID == reserved, created.refused == nil, entry.record.state == .preparing,
               entry.workerLaunch?.marker != nil,
               host.state().agents.contains(where: { ownsWorker(entry, $0) }) else {
             if case .failure(let error) = outcome {

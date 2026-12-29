@@ -130,7 +130,7 @@ extension OrchestratorFleetTests {
             let saved = try #require(JSONDecoder().decode([FleetDispatch.Inbound].self, from: data).first)
             #expect(saved.workerStop == nil && saved.record.state == expected)
             #expect(b.server.rpcThread(forAgent: reserved)?.session.isAlive != true)
-            #expect(b.server.rpcThread(forAgent: unrelated)?.session.isAlive == true)
+            #expect(b.server.rpcThread(forAgent: unrelated.agentID)?.session.isAlive == true)
             if fault == "beforeCreate" { #expect(saved.workerLaunch?.marker == nil) }
             if fault.hasSuffix("Write") { #expect(blocked.current) }
             #expect(launches.current == [reserved])

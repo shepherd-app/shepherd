@@ -2565,7 +2565,7 @@ struct OrchestratorFleetTests {
                                   pressure: FleetPressure(queue: queue, clock: clock), clock: clock)
             e.host.createThread = { _ in
                 launched.withValue { $0 += 1 }
-                return .success(AgentID())
+                return .success(.init(agentID: AgentID()))
             }
             e.load()
             e.beforeHistoryStep = { step in
@@ -2621,7 +2621,7 @@ struct OrchestratorFleetTests {
                                   pressure: FleetPressure(queue: queue, clock: clock), clock: clock)
             e.host.createThread = { _ in
                 launched.withValue { $0 += 1 }
-                return .success(AgentID())
+                return .success(.init(agentID: AgentID()))
             }
             e.load()
             return e

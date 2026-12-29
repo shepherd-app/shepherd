@@ -75,6 +75,7 @@ extension SessionServer {
                                           spaceModel: spaceModel)))
             }
         }
+        fleetThreadHosting = hosting
         onRemoteCreateAgent = { [weak self] request, completion in
             StartTimeline.mark("thread.request")
             Task { @MainActor in
@@ -199,7 +200,16 @@ extension SessionServer {
     @MainActor @discardableResult
     func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
                        interrupted: InterruptedWork? = nil, consultationTicket: UUID? = nil) async -> SessionID? {
-        guard let agent = state.agents.first(where: { $0.id == agentID }), interrupted?.matches(state) != false else { return nil }
+        try? await startBoundThread(agentID, hosting: hosting, checksResume: checksResume, model: model,
+                                   interrupted: interrupted, consultationTicket: consultationTicket)
+    }
+
+    @MainActor @discardableResult
+    func startBoundThread(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
+                          interrupted: InterruptedWork? = nil, consultationTicket: UUID? = nil,
+                          key: LaunchProbes.Key? = nil, resume: PiResume? = nil, kestrelResume: KestrelResume? = nil,
+                          strict: Bool = false) async throws -> SessionID? {
+        guard let agent = state.agents.first(where: { $0.id == agentID }), interrupted?.matches(state) != false else { throw CancellationError() }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
         spawn.mcp = hosting.mcp
         spawn.checksResume = checksResume
@@ -209,6 +219,18 @@ extension SessionServer {
             spawn.stillWanted = { [unowned self] in interrupted.matches(self.state) }
         }
         if let model { spawn.takeModelOverride = { model } }
+        if key != nil || resume != nil || kestrelResume != nil {
+            do {
+                let (prepared, pane) = try LaunchFence.prepared(agent, in: state)
+                spawn.fence = LaunchFence(agent: prepared, pane: pane, key: key, resume: resume, kestrelResume: kestrelResume)
+            } catch {
+                if strict { throw error }
+                await keepRefusedStart(agentID, error: error)
+                return nil
+            }
+        }
+        spawn.seedProof = resume
+        spawn.handOff = strict
         do {
             try await checkRetry(agent, model: model)
             return try await respawnAgent(spawn)?.id
@@ -216,10 +238,13 @@ extension SessionServer {
             return nil
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
+            if strict { throw failed }
         } catch is CancellationError {
             // A canceled restart neither spawns nor warns.
+            if strict { throw CancellationError() }
         } catch {
             ShepherdLog.warning("start of \(agentID) failed: \(error)")
+            if strict { throw error }
         }
         return nil
     }

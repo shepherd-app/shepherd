@@ -66,6 +66,9 @@ extension FleetDispatch {
     /// Why `agent` can't move, or nil: a project's coordinator or worker, a design's agent and an automation run belong to this Mac.
     static func moveProblem(for agent: Agent, in state: ShepherdState, unattended: Set<AgentID>) -> String? {
         if agent.movedTo != nil { return "This thread already moved to another Mac." }
+        if agent.serviceTier == .fast || agent.dispatchedFrom?.orchestratorWork != nil {
+            return "This thread requires local authorization and cannot move."
+        }
         if state.isProjectWorker(agent.id) || state.isProjectCoordinator(agent) { return "A project's threads stay on the Mac that runs the project." }
         if state.isDesignAgent(agent) { return "A design's agent stays on this Mac." }
         if unattended.contains(agent.id) { return "A loop run stays on this Mac." }
@@ -117,8 +120,9 @@ extension FleetDispatch {
         if !agent.runsOnPi, capabilities(of: target.hostID)?.contains(RemoteProtocol.fleetMoveHarnessCapability) != true {
             return refuse(FleetDispatchCode.targetOld, "\(target.name) runs a Shepherd that can't take a \(agent.engine?.rawValue.capitalized ?? "") thread yet. Update it.")
         }
-        // Its pi there would refuse the thread's model. Another harness's models are its own, which that Mac's harness checks as it starts.
-        if agent.runsOnPi, target.lacks(model: agent.model), let model = agent.model {
+        // That Mac says what each of its harnesses can start now, and this thread's model on its own harness isn't there. It asks itself
+        // again before it builds anything (`FleetDispatchHost.admit`); this only spares the thread a stop that would come to nothing.
+        if let model = agent.model?.fleetNonEmpty, target.lacks(model: (agent.engine ?? .pi).rawValue + ":" + model) {
             return refuse(FleetDispatchCode.modelMissing, "\(target.name) has no model \(model): its provider isn't installed or signed in there. The thread stays here.", model)
         }
         // A thread another Mac sent work to follows its sender, which has to know how.
@@ -222,6 +226,9 @@ extension FleetDispatch {
         guard let agent = state.agents.first(where: { $0.id == info.agentID }), let source = host.moveSource(agent.id),
               let space = state.spaces.first(where: { $0.id == agent.spaceID }) else {
             return failMove(id, FleetDispatchCode.moveRefused, "The thread is gone.")
+        }
+        guard host.threadFacts(agent.id)?.alive != true else {
+            return failMove(id, FleetDispatchCode.moveRefused, "The thread is still running on this Mac.")
         }
         info.sessionID = source.sessionID
         let (folder, known, cwd) = (space.path, space.repoKey, (source.cwd as NSString).expandingTildeInPath)

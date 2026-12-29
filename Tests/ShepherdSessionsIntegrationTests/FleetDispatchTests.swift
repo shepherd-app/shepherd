@@ -694,9 +694,9 @@ struct FleetDispatchTests {
     }
 
     @Test func anUnavailableModelIsRefusedBeforeAnyLaunch() async throws {
-        // Admission runs before the thread exists (#1562): a model no harness offers is refused pre-spawn, so the
-        // receiver starts no thread and launches no pi. launches() is process-wide, so only launches naming this
-        // fixture's own hosts count; admission's own probes carry neither marker.
+        // Admission runs before anything is built for the dispatch (#1562): a model no harness offers is refused with
+        // the create itself, so the receiver keeps no record, starts no thread and launches no pi. launches() is
+        // process-wide, so only launches naming this fixture's own hosts count; admission's own probes carry neither marker.
         let model = "missing-provider/model-a"
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
@@ -708,26 +708,19 @@ struct FleetDispatchTests {
         }
         let parent = try await a.parent()
         try parent.hello()
-        let info = try parent.info(try await parent.dispatch(host: "Mac mini", model: model))
-        do {
-            try await eventuallyOnMain("the launch refusal to reach the sender", timeout: .seconds(8)) { a.sent().first?.state == .failed }
-        } catch {
-            let read = try await parent.status(info)
-            Issue.record("fleet_read after the launch refusal: \(read.state), activity: \(read.activity ?? "none")")
-            throw error
+        guard case .error(_, FleetDispatchCode.modelMissing, _) = try await parent.dispatch(host: "Mac mini", model: model) else {
+            Issue.record("an unavailable model was accepted")
+            return
         }
-        let read = try await parent.status(info)
-        #expect(read.state == "failed" && read.failure == FleetDispatchCode.snapshotFailed)
-        #expect(read.detail == LaunchInventory.Problem.unavailable.localizedDescription)
-        #expect(read.resultText == nil && read.activity == nil)
-        #expect(b.taken().first?.state == .failed)
-        #expect(b.dispatched.isEmpty, "a refused dispatch starts no thread on the receiver")
+        #expect(a.sent().first?.state == .failed && a.sent().first?.failure == FleetDispatchCode.modelMissing)
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty, "a refused dispatch keeps nothing on the receiver")
         #expect(ownAgentLaunches().isEmpty, "a refused dispatch launches no pi on either Mac")
     }
 
     @Test func aPiExitBeforeDispatchRegistrationFailsTheDispatch() async throws {
         // The exit-before-registration race, with a model admission accepts: pi is launched, exits before
         // createThread answers, and the receiver still fails the dispatch from the thread's stop problem.
+        // (A listing gone stale: the Mac's own check lists the model, and its pi refuses it as it starts.)
         let model = "stub/model-a"
         let (a, b, _) = try await Self.pair(originExtra: [
             "stub-pi-startup.json": #"{"exit":1,"stderr":"Error: Model \"\#(model)\" not found. Use --list-models"}"#,
@@ -752,6 +745,7 @@ struct FleetDispatchTests {
         #expect(threadLaunch != nil, "the admitted dispatch launched pi before it exited")
         #expect(threadLaunch?.env["SHEPHERD_SOCKET"] == b.host.socketPath,
                 "a real agent launch names its host, as the refusal test's scope requires")
+        #expect(a.sent().first?.state == .preparing, "a thread that exists is not yet one that runs")
         registration.open()
         do {
             try await eventuallyOnMain("the launch failure to reach the sender", timeout: .seconds(8)) { a.sent().first?.state == .failed }
@@ -763,6 +757,175 @@ struct FleetDispatchTests {
         let read = try await parent.status(info)
         #expect(read.state == "failed" && read.detail == "The model \(model) is not available on Mac mini.")
         #expect(read.resultText == nil)
+        #expect(b.dispatched.count == 1, "the receiving Mac keeps the thread for Retry")
+    }
+
+    // MARK: What the receiving Mac can start
+
+    /// `advertised`: what the receiving Mac told the fleet it can start. Nothing (an older build), or a list that still names a model
+    /// it no longer has. Either way the sender can't know, and the Mac that would run the thread decides: it refuses the create
+    /// itself, and starts nothing.
+    @Test(arguments: [nil, ["stub/model-a", "ghost/model-a"]] as [[String]?])
+    func aModelTheReceivingMacCannotStartFailsThereAndNothingStartsInItsPlace(advertised: [String]?) async throws {
+        let model = "ghost/model-a"
+        let (a, b, _) = try await Self.pair(modelsB: advertised)
+        defer { a.stop(); b.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        guard case .error(_, FleetDispatchCode.modelMissing, _) = try await parent.dispatch(host: "Mac mini", model: model) else {
+            Issue.record("a model the receiver can't start was accepted")
+            return
+        }
+        #expect(a.sent().first?.state == .failed && a.sent().first?.failure == FleetDispatchCode.modelMissing)
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty, "no thread on another model")
+        #expect(try git(["branch", "--list", "fleet/*"], in: b.folder).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "and no worktree is left")
+    }
+
+    /// pi on the receiving Mac lists openai/gpt-5. The thread asked for another harness's, which that Mac doesn't have: the create
+    /// is refused with that reason, never started on the harness that happens to list the same model.
+    @Test func aModelLedByAHarnessTheReceivingMacLacksIsNeverStartedOnAnotherThatListsIt() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        guard case .error(_, FleetDispatchCode.hostNotReady, _) = try await parent.dispatch(host: "Mac mini", model: "nosuch:openai/gpt-5") else {
+            Issue.record("a model led by a missing harness was accepted")
+            return
+        }
+        #expect(a.sent().first?.state == .failed && a.sent().first?.failure == FleetDispatchCode.hostNotReady)
+        #expect(b.dispatched.isEmpty && b.taken().isEmpty)
+    }
+
+    /// A dispatch whose thread's pi is held before it serves: the thread exists on the receiving Mac, and nothing has taken its task.
+    @MainActor struct HeldStart {
+        var a: Mac, b: Mac, parent: Parent, info: FleetDispatchInfo, id: UUID, agent: AgentID
+        var gate: URL
+
+        func open() throws { try Data().write(to: gate) }
+        /// The dispatch as each Mac holds it.
+        var states: (sender: FleetDispatchState?, receiver: FleetDispatchState?) {
+            (a.sent().first { $0.id == id }?.state, b.taken().first { $0.id == id }?.state)
+        }
+    }
+
+    static func heldStart(task: String = "flaky-hold") async throws -> HeldStart {
+        let gate = try makeScratchDirectory("gate").appendingPathComponent("go")
+        let (a, b, _) = try await pair(originExtra: ["stub-pi-startup.json": #"{"gate":"\#(gate.path)}""#])
+        let parent = try await a.parent()
+        try parent.hello()
+        let info = try parent.info(try await parent.dispatch(task, host: "Mac mini"))
+        let id = try #require(UUID(uuidString: info.dispatchID))
+        try await eventuallyOnMain("the receiving Mac to make the thread") { b.taken().first { $0.id == id }?.remoteAgentID != nil }
+        let agent = try #require(b.taken().first { $0.id == id }?.remoteAgentID)
+        try await eventuallyOnMain("its pi to be launched") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue } }
+        return HeldStart(a: a, b: b, parent: parent, info: info, id: id, agent: agent, gate: gate)
+    }
+
+    @Test func aDispatchIsPreparingUntilItsEngineTakesTheTaskAndRunningFromThen() async throws {
+        let held = try await Self.heldStart()
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        #expect(held.states.sender == .preparing && held.states.receiver == .preparing, "a thread whose pi hasn't answered doesn't run")
+        #expect(try await held.parent.status(held.info).state == "preparing")
+        try held.open()
+        try await eventuallyOnMain("the dispatch to run on both Macs") { held.states.sender == .running && held.states.receiver == .running }
+        #expect(held.b.dispatched.map(\.id) == [held.agent], "the one thread, started once")
+    }
+
+    /// The host gave up on a start (its engine never answered in time): the dispatch fails with that reason, the thread stays for Retry on
+    /// its Mac, and what the abandoned start says later changes nothing.
+    @Test func aStartThatTimesOutFailsTheDispatchKeepsTheThreadAndIsNotRevivedByALateAnswer() async throws {
+        let held = try await Self.heldStart()
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        let (b, id, agent) = (held.b, held.id, held.agent)
+        let reason = "The harness did not finish starting in time."
+        await b.server.enqueueValue { @Sendable in b.server.fleet?.dispatch.startupChanged(id, agent: agent, .failed(reason)) }
+        try await eventuallyOnMain("the failure to reach the sender") { held.states.sender == .failed }
+        let read = try await held.parent.status(held.info)
+        #expect(read.failure == FleetDispatchCode.turnFailed && read.detail == reason && read.resultText == nil)
+        #expect(held.states.receiver == .failed && b.dispatched.map(\.id) == [agent])
+        // The same failure told twice, and the start answering after all, leave it as it ended.
+        await b.server.enqueueValue { @Sendable in
+            b.server.fleet?.dispatch.startupChanged(id, agent: agent, .failed(reason))
+            b.server.fleet?.dispatch.startupChanged(id, agent: agent, .working)
+        }
+        try held.open()
+        try await Self.wait("the late pi to serve") { await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: agent)?.isServable == true } }
+        #expect(held.states.sender == .failed && held.states.receiver == .failed)
+    }
+
+    /// The engine took the task as a command and no turn follows: the dispatch ends with what the thread has to show (nothing),
+    /// not left running for a result that will never come, and the thread is started once.
+    @Test func aTaskTheEngineHandlesWithoutATurnEndsTheDispatchInsteadOfLeavingItRunning() async throws {
+        let held = try await Self.heldStart(task: "/session-name silent")
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        let (b, agent) = (held.b, held.agent)
+        try held.open()
+        try await eventuallyOnMain("the dispatch to end on both Macs") { held.states.sender == .done && held.states.receiver == .done }
+        let read = try await held.parent.status(held.info)
+        #expect(read.failure == nil && (read.resultText ?? "").isEmpty, "no turn ran, so there is no answer to pass off as one")
+        #expect(b.dispatched.map(\.id) == [agent])
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }.count == 1, "nothing sent the task again")
+    }
+
+    /// A person on the receiving Mac stops the thread before its engine took the task: the dispatch is stopped on both Macs, the
+    /// thread stays, and nothing starts it again.
+    @Test func aStartStoppedOnTheReceivingMacStopsTheDispatchAndKeepsTheThread() async throws {
+        let held = try await Self.heldStart()
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        let (b, agent) = (held.b, held.agent)
+        let session = try #require(await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: agent)?.session.id })
+        await b.server.stopKeepingAgent(sessionID: session)
+        try await eventuallyOnMain("the stop to reach the sender") { held.states.sender == .cancelled }
+        #expect(held.states.receiver == .cancelled && b.dispatched.map(\.id) == [agent])
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }.count == 1, "no start of its own")
+    }
+
+    @Test func stoppingWhileStartupNeedsInputDoesNotLeaveARunningDispatch() async throws {
+        let held = try await Self.heldStart()
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        let (b, id, agent) = (held.b, held.id, held.agent)
+        let session = try #require(await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: agent)?.session.id })
+        await b.server.enqueueValue { @Sendable in
+            b.server.fleet?.dispatch.startupChanged(id, agent: agent, session: session, .needsInput)
+        }
+        #expect(held.states.receiver == .preparing)
+        await b.server.stopKeepingAgent(sessionID: session)
+        try await eventuallyOnMain("both sides cancelled") { held.states.sender == .cancelled && held.states.receiver == .cancelled }
+    }
+
+    @Test(arguments: [false, true])
+    func reloadingAnUnconfirmedStartKeepsOneThreadWithoutClaimingExecution(_ unknown: Bool) async throws {
+        let held = try await Self.heldStart()
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        let (b, id) = (held.b, held.id)
+        _ = FleetMoveTests.engineOf(b) { engine in
+            let read = engine.host.threadFacts
+            engine.host.threadFacts = { agent in
+                var facts = read(agent)
+                facts?.status = .idle
+                return unknown ? nil : facts
+            }
+            engine.load()
+            engine.host.threadFacts = read
+            #expect(engine.inbound[id]?.record.failure == FleetDispatchCode.restarted)
+            #expect(engine.inbound[id]?.record.remoteAgentID == held.agent)
+            engine.pushPending()
+        }
+        try await eventuallyOnMain("restart refusal") { held.states.sender == .failed }
+        #expect(b.dispatched.map(\.id) == [held.agent])
+    }
+
+    /// The sender's cancel reaches a thread that exists and hasn't started: it is stopped there, and its late start is not a run.
+    @Test func cancellingADispatchWhoseEngineHasNotStartedStopsItsThreadThere() async throws {
+        let held = try await Self.heldStart()
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        _ = try await held.parent.cancel(held.info)
+        try await eventuallyOnMain("the cancel to reach the receiving Mac") { held.states.receiver == .cancelled }
+        try held.open()
+        try await Self.wait("its pi to be stopped") {
+            await held.b.server.enqueueValue { @Sendable in held.b.server.rpcThread(forAgent: held.agent)?.session.isAlive != true }
+        }
+        #expect(held.states.sender == .cancelled && held.states.receiver == .cancelled)
     }
 
     @Test func aFollowUpWhosePiExitsBeforeAcknowledgementFailsTheDispatch() async throws {
@@ -859,10 +1022,11 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch(host: "Mac mini"))
-        try await eventually("both Macs to hold the dispatch as running") { @Sendable in
-            let receiverRunning = await b.server.enqueueValue { @Sendable in b.server.fleet?.dispatch.inbound.values.first?.record.state == .running }
-            let senderRunning = await a.server.enqueueValue { @Sendable in a.server.fleet?.dispatch.outbound.values.first?.state == .running }
-            return receiverRunning && senderRunning
+        // The thread is made and its pi is held before it serves: neither Mac calls that running.
+        try await eventually("both Macs to hold the dispatch's thread, still preparing") { @Sendable in
+            let receiver = await b.server.enqueueValue { @Sendable in b.server.fleet?.dispatch.inbound.values.first?.record }
+            let sender = await a.server.enqueueValue { @Sendable in a.server.fleet?.dispatch.outbound.values.first }
+            return receiver?.state == .preparing && receiver?.remoteAgentID != nil && sender?.state == .preparing && sender?.remoteAgentID != nil
         }
         let thread = try #require(b.dispatched.first)
         let starting = await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: thread.id)?.isServable == false }
@@ -1719,6 +1883,44 @@ struct FleetDispatchTests {
 
     /// Two creates of one title arriving together (a worktree takes a while, so the second arrives before the first has
     /// made its branch): each must get its own branch and worktree, and neither may fail on the other's name.
+    @Test func unknownThinkingIsRefusedBeforeAnyWork() async throws {
+        let (a, b, origin) = try await Self.pair(isolatedPi: true)
+        defer { a.stop(); b.stop() }
+        let sender = try await a.hostID()
+        let viaA = try await b.connectAsPeer(a)
+        defer { viaA.disconnect() }
+        let parent = try await a.parent()
+        try parent.hello()
+        let reply = try await parent.call {
+            .fleetDispatch(id: $0, agentID: parent.agent.id, dispatchID: nil, task: "Review", title: nil, host: "Mac mini", model: nil, thinking: "future")
+        }
+        guard case .error(_, FleetDispatchCode.invalid, _) = reply else { throw WireError("expected invalid thinking, got \(reply)") }
+        do {
+            let thread = FleetUserThread(spaceID: a.space.id, task: "Review", host: "MacBook Pro", thinking: "future")
+            _ = try await a.local.fleetAction(.sendThread(thread))
+            Issue.record("invalid thinking fell through to a local launch")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetDispatchCode.invalid)
+        }
+        #expect(a.sent().isEmpty)
+        let from = FleetDispatchSender(hostID: sender, hostName: "MacBook Pro", agentTitle: "Review")
+        let move = FleetMoveHandoff(agentID: AgentID(), sessionID: "s", name: "Thread", nameIsFinal: true, thinking: "future", movedAt: 1)
+        for create in [
+            FleetDispatchCreate(dispatchID: UUID(), task: "Review", title: "Review", repoKey: Self.repoKey, commitSHA: origin.sha, thinking: "future", from: from),
+            FleetDispatchCreate(dispatchID: UUID(), kind: .move, task: "", title: "Move", repoKey: Self.repoKey, commitSHA: origin.sha, from: from, move: move)
+        ] {
+            do {
+                _ = try await viaA.fleetDispatchCreate(create)
+                Issue.record("accepted an unknown reasoning level")
+            } catch RemoteHostClientError.rejected(let code, let message) {
+                #expect(code == FleetDispatchCode.invalid && message.contains("reasoning"))
+            }
+        }
+        let admit = try #require(b.server.queue.sync { b.server.fleet?.dispatch.host.admit })
+        #expect(await admit("pi:stub/model-a", "future") == .unsupportedThinking)
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty)
+    }
+
     @Test func twoCreatesOfOneTitleArrivingTogetherGetTheirOwnBranchesAndBothStart() async throws {
         let (a, b, origin) = try await Self.pair()
         defer { a.stop(); b.stop() }
@@ -1952,6 +2154,46 @@ struct FleetDispatchTests {
         do { _ = try await viaA.fleetDispatchCreate(create(Self.repoKey)); Issue.record("an ambiguous repo was accepted") }
         catch RemoteHostClientError.rejected(let code, let message) { #expect(code == FleetDispatchCode.repoAmbiguous && message.contains("acme-web") && message.contains("acme-web-copy")) }
         #expect(b.taken().isEmpty && b.dispatched.isEmpty)
+    }
+
+    /// A model the receiving Mac can't start is refused before it finds, binds or clones anything for the work: the create
+    /// itself is rejected, and no record, clone or space is left behind. (Mac mini holds another repository here, so an
+    /// accepted create would clone this one first.)
+    @Test func anUnavailableModelIsRefusedBeforeAnyCloneOrSpace() async throws {
+        let (a, b, origin) = try await Self.pair(repoKeyB: "github.com/acme/other")
+        defer { a.stop(); b.stop() }
+        let aID = try await a.hostID()
+        let viaA = try await b.connectAsPeer(a)
+        defer { viaA.disconnect() }
+        let spacesBefore = b.server.state.spaces.map(\.repoKey)
+        var create = FleetDispatchCreate(dispatchID: UUID(), task: "x", title: "x", repoKey: Self.repoKey, commitSHA: origin.sha,
+                                         from: FleetDispatchSender(hostID: aID, hostName: "MacBook Pro", agentTitle: "Ship"))
+        create.model = "ghost/model-a"
+        create.repo = FleetRepoSource(origin: origin.url.path)
+        do {
+            _ = try await viaA.fleetDispatchCreate(create)
+            Issue.record("an unavailable model was accepted")
+        } catch RemoteHostClientError.rejected(let code, let message) {
+            #expect(code == FleetDispatchCode.modelMissing && message == "ghost/model-a")
+        }
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty)
+        #expect(b.server.state.spaces.map(\.repoKey) == spacesBefore, "no space registered for a refused model")
+    }
+
+    /// Control: a model the receiving Mac starts passes the early check, and the clone it needs begins.
+    @Test func anAvailableModelPassesEarlyAdmissionAndTheCloneBegins() async throws {
+        let (a, b, origin) = try await Self.pair(repoKeyB: "github.com/acme/other")
+        defer { a.stop(); b.stop() }
+        let aID = try await a.hostID()
+        let viaA = try await b.connectAsPeer(a)
+        defer { viaA.disconnect() }
+        var create = FleetDispatchCreate(dispatchID: UUID(), task: "x", title: "x", repoKey: Self.repoKey, commitSHA: origin.sha,
+                                         from: FleetDispatchSender(hostID: aID, hostName: "MacBook Pro", agentTitle: "Ship"))
+        create.model = "stub/model-a"
+        create.repo = FleetRepoSource(origin: origin.url.path)
+        let record = try await viaA.fleetDispatchCreate(create)
+        #expect(record.state == .preparing && record.clone != nil)
+        #expect(b.taken().first?.id == record.id)
     }
 
     /// A commit this Mac's remote-tracking refs hold that the target's origin doesn't serve (here B's origin is an older copy; in
