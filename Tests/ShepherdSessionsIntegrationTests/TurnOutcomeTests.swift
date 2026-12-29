@@ -189,9 +189,20 @@ struct TurnOutcomeTests {
             s.running && s.provisional.contains { $0.toolCallID != nil && $0.status == "running" }
         }
         let callID = try #require(running.provisional.first { $0.toolCallID != nil }?.toolCallID)
-        _ = try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
-        let settled = try await pi.snapshot("the stopped run to settle into history") { s in
-            !s.running && s.provisional.isEmpty && s.messages.contains { $0.toolCallID == callID }
+        let abort = try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+        #expect(abort.failureCode == nil, "The stopped turn must accept its abort")
+        let settled: NativeThreadSnapshot
+        do {
+            settled = try await pi.snapshot("the stopped run to settle into history") { s in
+                !s.running && s.provisional.isEmpty && s.messages.contains { $0.toolCallID == callID }
+            }
+        } catch {
+            let state = try await pi.thread { thread in
+                (thread.running, thread.paused, thread.stopRequested, thread.inputOutcomeUnknown,
+                 thread.isServable, thread.session.isAlive, thread.dispatches.count, thread.live.count, thread.history.count)
+            }
+            Issue.record("Stopped turn after abort: result=\(abort), state=\(state)")
+            throw error
         }
         let call = try #require(settled.messages.first { $0.toolCallID == callID })
         #expect(call.status == "aborted" && call.isError == true)

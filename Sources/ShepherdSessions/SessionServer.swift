@@ -9327,6 +9327,15 @@ public final class SessionServer: @unchecked Sendable {
         let batch = wake == nil ? workReportBatch : wake?.report?.batch
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
+                if let wake, wake.receiptCurrent(on: self, for: agentID),
+                   let thread = rpcThread(forAgent: agentID), thread.isServable, thread.historyUnread {
+                    // Reading is safe before dispatch authorization: an unread startup history
+                    // cannot prove that this operation was not already consumed. Sending still
+                    // waits for a complete read and the fresh authorization below.
+                    if !thread.historyWorkPending { thread.refreshMessages() }
+                    continuation.resume(returning: false)
+                    return
+                }
                 guard authorization?() != false else {
                     continuation.resume(returning: false)
                     return
@@ -9336,14 +9345,35 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
+                let wakeAuth = wakeAuthorization(wake, for: agentID)
+                let queuedAuthorization: @Sendable () -> Bool = { [weak self] in
+                    guard authorization?() != false, let self else { return false }
+                    if let review, !self.store.state.agents.contains(where: {
+                        $0.orchestrator?.work(of: agentID)?.expectsReview(review) == true
+                    }) { return false }
+                    if let automationDelivery {
+                        guard self.permitsAutomationDelivery(automationDelivery, agentID: agentID) else { return false }
+                    }
+                    return wakeAuth()
+                }
                 if let wake, wake.receiptCurrent(on: self, for: agentID),
                    let thread = rpcThread(forAgent: agentID), thread.isServable {
-                    // A failed history read is not evidence the previous host never
-                    // sent this operation. Reconcile on the next idle wake after a full read.
-                    if thread.historyUnread {
-                        if !thread.historyWorkPending { thread.refreshMessages() }
+                    // A matching durable row is not a receipt: it has not reached the worker.
+                    // Rebind only missing runtime closures to this exact, currently authorized
+                    // wake; an existing false closure remains a Stop or revocation.
+                    switch thread.reauthorizeQueuedWake(operationID: wake.operation, text: text, batch: batch,
+                                                        authorization: queuedAuthorization) {
+                    case .restored:
                         continuation.resume(returning: false)
                         return
+                    case .executable, .unavailable:
+                        // Report revisions can legitimately enrich the batch while keeping
+                        // the operation. Let receipt validation decide; an invalid row still
+                        // blocks a second send because this operation is already present.
+                        continuation.resume(returning: wake.survived(in: thread))
+                        return
+                    case .absent:
+                        break
                     }
                     if wake.survived(in: thread) {
                         continuation.resume(returning: true)
@@ -9402,21 +9432,11 @@ public final class SessionServer: @unchecked Sendable {
                 thread.lastInputFromPerson = false
                 // A durable wake keeps its own recovery identity; the review token names the captured reply.
                 let operation = automationDelivery ?? review ?? wake?.operation ?? UUID()
-                let authorizationID = authorization == nil && wake == nil && review == nil ? nil : UUID()
-                let wakeAuth = wakeAuthorization(wake, for: agentID)
+                let authorizationID = authorization == nil ? nil : UUID()
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
                             review: review.map { ReviewDispatch(thread: agentID, token: $0) },
-                            authorization: { [weak self] in
-                                guard authorization?() != false, let self else { return false }
-                                if let review, !self.store.state.agents.contains(where: {
-                                    $0.orchestrator?.work(of: agentID)?.expectsReview(review) == true
-                                }) { return false }
-                                if let automationDelivery {
-                                    guard self.permitsAutomationDelivery(automationDelivery, agentID: agentID) else { return false }
-                                }
-                                return wakeAuth()
-                            }) { result in
+                            authorization: queuedAuthorization) { result in
                     if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
                 }
@@ -10830,6 +10850,15 @@ public final class SessionServer: @unchecked Sendable {
         paneID: PaneID,
         sessionID: SessionID?
     ) async throws {
+        try await updatePaneSession(tabID: tabID, paneID: paneID, sessionID: sessionID, interrupted: nil)
+    }
+
+    func updatePaneSession(
+        tabID: TabID,
+        paneID: PaneID,
+        sessionID: SessionID?,
+        interrupted: InterruptedWork?
+    ) async throws {
         // Refuse a process started for a moving thread before staging; retry validation below
         // has no effects, and is rerun after every conflicting workspace commit.
         let expected = try await enqueue {
@@ -10845,6 +10874,7 @@ public final class SessionServer: @unchecked Sendable {
             return (tab.spaceID, leaf.cwd, leaf.agentID, leaf.sessionID)
         }
         try await mutateStateOffQueue({ state in
+            if let interrupted, !interrupted.matches(state) { throw CancellationError() }
             guard let index = state.tabs.firstIndex(where: { $0.id == tabID }) else { throw SessionServerError.noSuchTab(tabID) }
             guard let leaf = state.tabs[index].layout.leaf(withID: paneID) else { throw SessionServerError.noSuchPane(paneID) }
             guard state.tabs[index].spaceID == expected.0, leaf.cwd == expected.1,
@@ -13074,9 +13104,10 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?,
-                       fence: LaunchFence? = nil) async throws -> SessionInfo {
+                       fence: LaunchFence? = nil, interrupted: InterruptedWork? = nil) async throws -> SessionInfo {
         try await enqueue {
-            try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
+            if let interrupted, self.drainingForUpdate || !interrupted.matches(self.store.state) { throw CancellationError() }
+            return try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
         }
     }
 

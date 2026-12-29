@@ -372,9 +372,11 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard work[index].state != .merged else { return false }
         let samePR = before?.url == seen.url && before?.number == seen.number
         if !samePR || (before?.head != nil && before?.head != seen.head) {
+            work[index].continuation = nil
             invalidateReview(of: work[index].id)
             work[index].checksBeforeGap = nil
         } else {
+            if seen.availability == .closed { work[index].continuation = nil }
             if before?.head == nil, seen.head != nil {
                 // Learning a legacy PR's first head fences unpinned reviews, not its delivery or budget.
                 invalidateReview(of: work[index].id, preserveDelivery: true)
@@ -670,6 +672,18 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public internal(set) var reviewingHead: String?
     public internal(set) var obsoleteReview: Bool?
     var roundsByHead: [String: Int]?
+    /// The host's one recovery offer for an interrupted working attempt. Its ID is also the
+    /// operation ID written to the worker queue and transcript, so a restart can detect a send.
+    public struct Continuation: Codable, Hashable, Sendable {
+        public let operation: UUID
+        public let conversation: String
+
+        public init(operation: UUID, conversation: String) {
+            self.operation = operation
+            self.conversation = conversation
+        }
+    }
+    public var continuation: Continuation?
     public var reminderID: UUID?
     /// Comparison only, never readiness evidence. Survives a restart during an outage.
     var checksBeforeGap: OrchestratorPullRequest.Checks?
@@ -693,6 +707,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     }
 
     mutating func set(_ state: State, _ detail: String, at now: Date) {
+        continuation = nil
         reviewMark = nil
         self.state = state
         self.detail = detail
@@ -752,6 +767,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         case reviews, reviewRounds
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, checksBeforeGap, reviewArchive, reviewStorageFailed
         case reviewSending, reviewOperations, reviewWrite, obsoleteReviewThrough
+        case continuation
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
 
@@ -782,6 +798,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)
         obsoleteReview = try c.decodeIfPresent(Bool.self, forKey: .obsoleteReview)
         roundsByHead = try c.decodeIfPresent([String: Int].self, forKey: .roundsByHead)
+        continuation = try c.decodeIfPresent(Continuation.self, forKey: .continuation)
         reminderID = try c.decodeIfPresent(UUID.self, forKey: .reminderID)
         checksBeforeGap = try? c.decodeIfPresent(OrchestratorPullRequest.Checks.self, forKey: .checksBeforeGap)
         reviewingHead = try? c.decodeIfPresent(String.self, forKey: .reviewingHead)

@@ -79,12 +79,12 @@ struct OrchestratorDeskTests {
         }
 
         /// The host becomes a new build in place: `meanwhile` happens with no desk there to see it.
-        func updateHost(_ meanwhile: () async throws -> Void) async throws {
+        func updateHost(tookOver: Bool = true, _ meanwhile: () async throws -> Void) async throws {
             weak var last = h.server.orchestratorDesk
             h.server.orchestratorDesk = nil
             try await eventuallyOnMain("the last build's desk to be gone") { last == nil }
             try await meanwhile()
-            h.server.serveOrchestrators(hosting, tookOver: true)
+            h.server.serveOrchestrators(hosting, tookOver: tookOver)
         }
 
         /// The next message to the lead that says `words`.
@@ -1413,7 +1413,9 @@ struct OrchestratorDeskTests {
         defer { receiver.closeConnection() }
         try receiver.send(.helloAgent(agentID: pi.agent.id))
 
-        #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: "register peer receiver"))
+        try await eventually("peer connection registration") { @Sendable in
+            await h.server.pushMessage(toAgent: pi.agent.id, text: "register peer receiver")
+        }
         guard case .message(let registrationID, "register peer receiver", .task) = try receiver.readReply() else {
             Issue.record("The extension did not register")
             return
@@ -1609,18 +1611,38 @@ struct OrchestratorDeskTests {
     @Test func workARestartInterruptedIsToldToGoOnOnce() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        try await s.dispatch(.init(title: "Cut short", brief: "stall"))
-        try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
+        let pi = try await PiAgent.launch(on: s.h, engine: .kestrel)
+        try await pi.bindPane()
+        let ready = try await pi.ready()
+        var lead = s.record
+        let work = try lead.add(.init(title: "Cut short", brief: "Make", spaceID: pi.agent.spaceID), at: Date())
+        _ = lead.claim(work, thread: pi.agent.id, branch: "cut-short", at: Date())
+        _ = lead.started(work, thread: pi.agent.id, model: nil)
+        let interruptedLead = lead
+        let leadID = s.lead, workerID = pi.agent.id, conversation = ready.piSessionID
+        try await s.h.server.commitStateOffQueue { state in
+            guard let owner = state.agents.firstIndex(where: { $0.id == leadID }),
+                  let worker = state.agents.firstIndex(where: { $0.id == workerID }) else {
+                throw SessionServerError.noSuchAgent(workerID)
+            }
+            state.agents[owner].orchestrator = interruptedLead
+            state.agents[worker].piSessionID = conversation
+        }
+        try await s.updateHost(tookOver: false) {}
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
-        try worker.send(.helloAgent(agentID: try #require(s.thread(1)?.id)))
         let box = Unchecked(value: worker)
-        var told: String?
-        for _ in 0..<60 where told == nil {
-            await s.desk.continueInterrupted(after: 0)
-            if case .message(_, let text, _)? = try? await blocking({ try box.value.readReply(timeout: .milliseconds(500)) }) { told = text }
+        try worker.send(.helloAgent(agentID: workerID))
+        try worker.send(.setAgentStatus(agentID: workerID, status: .idle))
+        try await eventuallyOnMain("the restarted worker to be ready for its continuation") { s.thread(1)?.status == .idle }
+        let recovery = Task { await s.desk.continueInterrupted(after: 0) }
+        guard case .message(let deliveryID, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(30)) }) else {
+            Issue.record("The restarted worker did not receive its continuation")
+            return
         }
-        #expect(told?.contains("restarted while you were working") == true)
+        #expect(text.contains("restarted while you were working"))
+        try worker.send(.peerMessageReceived(agentID: workerID, deliveryID: deliveryID))
+        await recovery.value
         await s.desk.continueInterrupted(after: 0)
         #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil, "once")
     }

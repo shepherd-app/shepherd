@@ -3,6 +3,13 @@ import Foundation
 import ShepherdProtocol
 import ShepherdRemote
 
+enum DurableWakeQueueAuthorization {
+    case absent
+    case restored
+    case executable
+    case unavailable
+}
+
 /// The queue: messages sent while pi works wait here, on the host, until pi settles, so every
 /// client sees and edits one queue and nothing reaches pi before its turn. pi 1.0.0's own
 /// queues are text-only, cannot be edited or reordered, and `set_follow_up_mode` writes the
@@ -242,17 +249,54 @@ extension RPCThreadState {
         return { [weak self] in
             guard let self else { return false }
             return ids.allSatisfy { self.queuedAuthorizations[$0]?() == true }
+                && queued.allSatisfy { item in
+                    guard let review = item.review else { return true }
+                    return self.collectingReview?(review) == true
+                }
         }
     }
 
+    /// A durable Orchestrator wake may recover its runtime authority after a host restart only
+    /// while the exact operation is still queued and the current wake authorizes it. Existing
+    /// closures are immutable here: a false closure is a same-host revocation, not lost state.
+    @discardableResult
+    func reauthorizeQueuedWake(operationID: UUID, text: String, batch: NativeWorkReportBatch?,
+                               authorization: @escaping @Sendable () -> Bool) -> DurableWakeQueueAuthorization {
+        if dispatches.contains(where: { $0.id == operationID }) { return .unavailable }
+        guard let item = items.first(where: { $0.entry.id == operationID }) else { return .absent }
+        guard item.entry.text.utf8.elementsEqual(text.utf8), item.workReportBatch == batch,
+              item.images.isEmpty, item.context == nil, item.fleetResultID == nil,
+              !item.isAutomationDelivery, item.review == nil else { return .unavailable }
+        let ids = Array(Set(item.authorizationIDs ?? []))
+        guard item.entry.state == .queued, authorization(),
+              ids.allSatisfy({ id in queuedAuthorizations[id].map { $0() } ?? true }) else { return .unavailable }
+        let missing = ids.filter { queuedAuthorizations[$0] == nil }
+        guard !missing.isEmpty else { return queueAuthorization([item])() ? .executable : .unavailable }
+        for id in missing { queuedAuthorizations[id] = authorization }
+        commit()
+        return queueAuthorization([item])() ? .restored : .unavailable
+    }
+
     private func discardStaleAuthorizedItems() -> Bool {
+        var authorizationUncertain = false
         let stale = Set(items.filter { item in
-            guard let ids = item.authorizationIDs, !ids.isEmpty else { return false }
+            let ids = item.authorizationIDs ?? []
+            guard item.review != nil || !ids.isEmpty else { return false }
+            let missing = ids.contains { queuedAuthorizations[$0] == nil }
+            let revoked = ids.contains { queuedAuthorizations[$0].map { $0() != true } == true }
+            if missing, !revoked {
+                authorizationUncertain = true
+                return false
+            }
             return !queueAuthorization([item])()
         }.map(\.entry.id))
-        guard !stale.isEmpty else { return false }
+        guard !stale.isEmpty || authorizationUncertain else { return false }
         items.removeAll { stale.contains($0.entry.id) }
         deleted.removeAll { stale.contains($0.item.entry.id) }
+        if authorizationUncertain {
+            paused = true
+            queueNotice = "A queued input lost its authorization after restart. Check the conversation before sending it."
+        }
         pruneQueuedAuthorizations()
         parentInputWithdrawn()
         return true
@@ -821,10 +865,25 @@ extension RPCThreadState {
     /// pi is idle and the user asked for these now: they open the next turn (joined when there
     /// are several), and the rest of a paused queue resumes after it.
     func sendNow(_ ids: [UUID], completion: @escaping (NativeThreadResult) -> Void, operationID: UUID) {
+        if discardStaleAuthorizedItems() { commit() }
         var seen = Set<UUID>()
         let chosen = ids.filter { seen.insert($0).inserted }.compactMap { id in items.first { $0.entry.id == id && $0.entry.state == .queued } }
         guard !chosen.isEmpty else {
             completion(.failure(code: "queue_item_unavailable", message: "That message is no longer queued."))
+            return
+        }
+        let missingAuthorization = chosen.contains { item in
+            (item.authorizationIDs ?? []).contains { queuedAuthorizations[$0] == nil }
+        }
+        guard !missingAuthorization else {
+            paused = true
+            queueNotice = "A queued input lost its authorization after restart. Check the conversation before sending it."
+            commit()
+            completion(.failure(code: "authorization_uncertain", message: queueNotice ?? "Queued input authorization is unavailable."))
+            return
+        }
+        guard chosen.allSatisfy({ queueAuthorization([$0])() }) else {
+            completion(.failure(code: "delivery_changed", message: "This queued input is no longer authorized."))
             return
         }
         armPushForResume()
@@ -1657,7 +1716,7 @@ extension RPCThreadState {
         paused = true
         queueNotice = nil
         stopRequested = true
-        queuedAuthorizations.removeAll()
+        for id in Array(queuedAuthorizations.keys) { queuedAuthorizations[id] = { false } }
         preparingAuthorizations.removeAll()
         restartRequestID = nil
         recoveryResumePending = false
@@ -1667,12 +1726,17 @@ extension RPCThreadState {
         // Stop wins over an interrupt under way: its messages stay queued, and the queue waits.
         interrupting = nil
         aloneAfterCapture = []
+        // A settle or a released editor can arrive before clear_queue answers.
+        paused = true
+        queueNotice = nil
+        _ = discardStaleAuthorizedItems()
         // A held message waiting for a save slot is not sent behind the user's back.
         if awaitingSaveRetry { queueStagedOpenings(notice: nil) }
         cancelPreparingPrompts()
         withdrawQueuedAutomationDeliveries()
         let stopSaved = onRecoveryChanged?() != false
         commit() // Persist Stop before waiting for children or pi to acknowledge it.
+        pruneQueuedAuthorizations()
         let abort: (Bool) -> Void = { [weak self] helpersUnknown in
             guard ifCurrent() else { done(.failure(.inputRejected)); return }
             self?.clearPiQueue { [weak self] steering, followUp, _ in
