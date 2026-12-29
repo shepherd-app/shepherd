@@ -639,7 +639,9 @@ final class OrchestratorDesk {
                     }
                 }
             } else {
-                let reason = (error as? RemoteCreateAgentError)?.message ?? String(describing: error)
+                let refusal = error as? RemoteCreateAgentError
+                let hint = refusal?.cause?.reason == .modelGone ? " Use orchestrator_models to check exact IDs before dispatching." : ""
+                let reason = (refusal?.message ?? String(describing: error)) + hint
                 await note(id) { lead, now in lead.couldNotStart(item.id, thread: thread, reason, at: now) }
             }
             tell(id)

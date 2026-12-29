@@ -6,6 +6,19 @@ import ShepherdProtocol
 @testable import ShepherdSessions
 
 struct LaunchReadinessTests {
+    @Test func modelRefusalOnlyQuotesSafeRelevantIDs() {
+        let choices = ["other/a", "google/a", "google/b", "google/c", "google/neon", "google/neon?token=hidden"].map {
+            LaunchInventory.Choice(engine: .pi, model: $0, levels: nil)
+        }
+        let inventory = LaunchInventory(choices: choices + [.init(engine: .kestrel, model: "google/neon-high", levels: nil)])
+        let refusal = inventory.modelRefusal("google/neon-high", engine: .pi, name: "Pi")
+        #expect(refusal.message == "Pi doesn’t offer google/neon-high. Available IDs include pi:google/neon, pi:google/a, pi:google/b.")
+        #expect(refusal.cause?.reason == .modelGone)
+        let unsafe = inventory.modelRefusal("google/neon?token=hidden", engine: .pi, name: "Pi")
+        #expect(!unsafe.message.contains("hidden"))
+        #expect(unsafe.cause?.model == nil)
+    }
+
     @Test func harnessThinkingDoesNotInheritHostDefaultsAndKeepsExplicitOff() {
         for engine in [AgentEngine.codex, .muse, .claude] {
             #expect(engine.launchThinking(nil, inherited: .high) == nil)

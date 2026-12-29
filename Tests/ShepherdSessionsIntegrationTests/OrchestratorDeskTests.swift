@@ -223,6 +223,43 @@ struct OrchestratorDeskTests {
         }
     }
 
+    @Test func neonEffortSuffixRefusedBeforeWorkerCreation() async throws {
+        let s = try await Setup(isolatedPi: true)
+        defer { s.stop() }
+        let server = s.h.server
+        let root = s.root.appendingPathComponent("runtimes")
+        let stub = try StubAgy(installedIn: root, acp: ["primaryModel": "gemini-4-neon"])
+        let discovery = AntigravityDiscovery(runtimes: HarnessRuntimeStore(root: root), loginPath: { "/usr/bin:/bin" }, verify: { _ in })
+        server.harnessOffer.antigravity = discovery
+        _ = server.harnessOffer.set(["antigravity": true])
+        server.harnesses[.antigravity] = AntigravityHarness(home: s.h.dir.appendingPathComponent("antigravity"),
+                                                           discovery: discovery, catalog: AntigravityModelCache())
+        let neon = "antigravity:google/gemini-4-neon"
+        try await s.dispatch(.init(title: "Unknown model", brief: "Check the fixture", model: neon + "-high"))
+        try await s.settled(1, .failed)
+        let status = try await s.desk.perform(.status(work: 1), from: s.lead)
+        let reason = "Antigravity doesn’t offer google/gemini-4-neon-high. Available IDs include "
+            + "antigravity:google/gemini-4-neon, antigravity:google/gemini-flash. "
+            + "Use orchestrator_models to check exact IDs before dispatching."
+        #expect(s.record[1]?.detail == reason)
+        #expect(status.contains(reason))
+        #expect(s.record[1]?.threadID == nil)
+        #expect(server.state.agents.map(\.id) == [s.lead])
+        #expect(stub.launches().filter { $0.argv == ["acp"] }.count == 1)
+        #expect(!stub.received().contains { $0.contains("session/prompt") })
+
+        let match = try await server.resolveLaunch(neon, thinking: .high)
+        #expect(match.choice.qualified == neon && match.thinking == .high)
+        await #expect(throws: LaunchInventory.Problem.unsupportedThinking) { try await server.resolveLaunch(neon, thinking: .max) }
+        try stub.script(acp: ["signedOut": "yes"])
+        await #expect(throws: LaunchInventory.Problem.noModels) { try await server.resolveLaunch(neon) }
+        try stub.script(acp: ["probeFails": "yes"])
+        try await s.dispatch(.init(title: "Unreadable catalog", brief: "Check discovery", model: neon))
+        try await s.settled(2, .failed)
+        #expect(s.record[2]?.detail == "Antigravity: " + LaunchInventory.Problem.checking.localizedDescription)
+        #expect(server.state.agents.map(\.id) == [s.lead])
+    }
+
     @Test func independentWorkRunsAtOnceOnBranchesOfItsOwnAndComesBackToTheLead() async throws {
         let s = try await Setup()
         defer { s.stop() }
