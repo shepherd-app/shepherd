@@ -32,7 +32,13 @@ struct AutomaticRetirement: Sendable {
         } else if current.worktreeBranch != nil || current.worktreePath != nil { return false }
         if let owner, let work {
             guard let lead = state.agents.first(where: { $0.id == owner })?.orchestrator else { return false }
-            return lead.work(of: current.id) == work && lead.finishedThreads.contains(current.id)
+            guard let reported = work.reportedAt, (current.completedAt ?? 0) <= reported.timeIntervalSince1970 * 1000 else { return false }
+            return lead.work(of: current.id) == work && lead.retirableThreads.contains(current.id)
+                && current.startedBy?.agentID == owner && current.startedBy?.orchestratorWork == work.id
+                && current.orchestrator == nil && current.lastFailure == nil && current.startPhase == nil
+                && current.completedAt == agent.completedAt && current.spaceID == work.spaceID
+                && current.worktreeOriginalBranch == nil && work.branch == checkout?.branch
+                && !state.agents.contains { $0.startedBy?.agentID == current.id }
         }
         // A PR observer must not bypass an Orchestrator's assignment checks.
         return checkout?.policy == .mergedPullRequest && !state.agents.contains { $0.orchestrator?.work(of: current.id) != nil }
@@ -79,7 +85,7 @@ extension SessionServer {
             }
         }
         return try await Task.detached { [self] in
-            try await checkout.remove {
+            try await checkout.remove(trash: changes.trash) {
                 try await self.verifyNoCheckoutSessions(checkout.path)
                 // The owner is retired. Even a new occupant reusing its ID must count.
                 try self.verifyWorktreeUnused(checkout.path, except: AgentID())

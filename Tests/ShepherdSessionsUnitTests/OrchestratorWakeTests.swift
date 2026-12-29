@@ -17,6 +17,48 @@ import ShepherdCore
         return lead
     }
 
+    @Test func retirementNeedsAnExactReceiptAndReleasedDependencies() throws {
+        var lead = try fixture()
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        lead.pullRequestSeen(worker, .init(number: 1, url: "a", merged: true, head: "abc"), at: now)
+        #expect(lead.retirableThreads.isEmpty)
+        #expect(lead.updates == wake.news)
+        var stale = lead
+        stale.updates[0].deliveryID = UUID()
+        wake.acknowledgeNews(in: &stale)
+        #expect(stale[1]?.reportReceipt == nil && stale.retirableThreads.isEmpty)
+        wake.acknowledgeNews(in: &lead)
+        let next = try lead.add(.init(title: "Next", brief: "Read", spaceID: space, after: [1]), at: now)
+        #expect(lead.retirableThreads.isEmpty)
+        try lead.settle(next, .stopped, note: "Cancelled", at: now)
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(restored.retirableThreads == [worker])
+        #expect(restored[1]?.reportReceipt == wake.operation)
+        restored.stopped = true
+        #expect(restored.retirableThreads.isEmpty)
+        restored.stopped = false
+        restored.threadGone(worker, at: now)
+        #expect(restored.retirableThreads.isEmpty)
+        #expect(restored[1]?.pullRequest?.url == "a" && restored[1]?.reportReceipt == wake.operation)
+    }
+
+    @Test func supersessionRequiresTheSameVerifiedCommitOnAMergedChange() throws {
+        var lead = try fixture()
+        let commit = String(repeating: "a", count: 40)
+        lead.commitVerified(worker, commit: commit)
+        lead.pullRequestSeen(worker, .init(number: 1, url: "a", merged: false, head: commit, availability: .closed), at: now)
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: UUID()))
+        wake.acknowledgeNews(in: &lead)
+        try lead.settle(1, .stopped, note: "Superseded by W2", at: now)
+        #expect(lead.retirableThreads.isEmpty)
+        let replacement = AgentID()
+        let id = try lead.add(.init(title: "Replacement", brief: "Make", spaceID: space), at: now)
+        _ = lead.claim(id, thread: replacement, branch: "b", at: now)
+        _ = lead.started(id, thread: replacement, model: nil)
+        lead.pullRequestSeen(replacement, .init(number: 2, url: "b", merged: true, head: commit), at: now)
+        #expect(lead.retirableThreads == [worker])
+    }
+
     @Test func durableOperationsNeverAbsorbNewerNewsOrRevisions() throws {
         var lead = try fixture()
         let news = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))

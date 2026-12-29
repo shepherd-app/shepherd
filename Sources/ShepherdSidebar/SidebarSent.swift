@@ -92,8 +92,9 @@ extension SidebarDerivation {
             if let sender = senderLead(info.sender, child: agent.id, host: host, source) {
                 let lead = sender.lead
                 if let work = lead.work(of: agent.id) {
-                    // Use the lead's own settlement rules, including pending updates and the person's Stop.
-                    info.settled = !work.state.isOpen && lead.finishedThreads.contains(agent.id)
+                    // Managed workers retire on the host. A retained worker needs to stay reachable
+                    // directly under the lead. Older unbound children still use the legacy disclosure.
+                    info.settled = started.orchestratorWork == nil && !work.state.isOpen && lead.finishedThreads.contains(agent.id)
                         && (agent.status == .idle || agent.status == .done)
                         && agent.waitingOn == nil && agent.waitingReason == nil && agent.keptQuestion == nil
                         && agent.goalWaitingOn == nil && agent.lastFailure == nil && agent.harnessStopped != true
@@ -104,7 +105,11 @@ extension SidebarDerivation {
                     let badge = host == nil ? source.pullRequests[agent.id]?.badge.text : nil
                     // Dispatched, and its turn hasn't begun: without a word it reads as idle.
                     let starting = work.state == .working && agent.status == .idle
-                    if let words = starting ? ("Starting", .quiet) : outcome(work, stage: stage, badge: badge) {
+                    if let issue = work.retirementIssue {
+                        info.line = issue
+                        info.workTone = .attention
+                        info.spoken = true
+                    } else if let words = starting ? ("Starting", .quiet) : outcome(work, stage: stage, badge: badge) {
                         info.line = words.text
                         info.workTone = words.tone
                         info.spoken = true

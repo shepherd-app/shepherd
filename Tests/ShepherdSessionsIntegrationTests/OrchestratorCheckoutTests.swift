@@ -30,7 +30,7 @@ struct OrchestratorCheckoutTests {
 
     /// Only the repository and linked checkout created below are ever handed to Git.
     /// Change the checkout after the desk's preflight but before server retirement.
-    @Test(arguments: ["edit", "commit", "alsoKept", "ignored", "unchanged", "wrongBranch", "wrongRepository", "assume-unchanged", "skip-worktree", "occupant", "pending", "nestedChat"])
+    @Test(arguments: ["replacement", "lateIgnored", "restart", "edit", "commit", "alsoKept", "ignored", "unchanged", "wrongBranch", "wrongRepository", "assume-unchanged", "skip-worktree", "occupant", "pending", "nestedChat"])
     func automaticCloseKeepsTheOriginalBaseline(kind: String) async throws {
         let repo = try makeScratchRepo(files: ["README.md": "initial", ".gitignore": "ignored.txt\n"])
         defer { try? FileManager.default.removeItem(at: repo) }
@@ -51,7 +51,11 @@ struct OrchestratorCheckoutTests {
         let id = try lead.add(.init(title: "Read", brief: "Read", kind: .research, spaceID: space.id), at: now)
         _ = lead.claim(id, thread: worker.agent.id, branch: "worker", at: now)
         _ = lead.started(id, thread: worker.agent.id, model: nil)
-        try lead.settle(id, .done, note: "Done", at: now)
+        worker.agent.startedBy = StartedBy(agentID: owner.agent.id, agentTitle: "lead", at: 1, depth: 1)
+        worker.agent.startedBy?.orchestratorWork = id
+        lead.turnEnded(worker.agent.id, text: "Done", pullRequest: nil, at: now)
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        wake.acknowledgeNews(in: &lead)
         owner.agent.orchestrator = lead
         try await host.seed(Fixture.workspace([owner, worker], space: space))
         func capture() throws -> GitWorktree.AutomaticClose {
@@ -69,6 +73,43 @@ struct OrchestratorCheckoutTests {
         let proof = try capture()
         let retirement = AutomaticRetirement(owner: owner.agent.id, work: try #require(lead[id]),
                                                 agent: worker.agent, checkout: proof)
+        if kind == "lateIgnored" || kind == "replacement" {
+            await #expect(throws: GitWorktree.Failure.self) {
+                try await proof.remove {
+                    if kind == "lateIgnored" {
+                        try "secret".write(to: path.appendingPathComponent("ignored.txt"), atomically: true, encoding: .utf8)
+                    } else {
+                        try git(["worktree", "remove", path.path], in: repo)
+                        try git(["worktree", "add", path.path, "worker"], in: repo)
+                    }
+                }
+            }
+            #expect(try GitWorktree.identity(at: path.path).branch == "worker")
+            if kind == "lateIgnored" {
+                #expect(try String(contentsOf: path.appendingPathComponent("ignored.txt"), encoding: .utf8) == "secret")
+            }
+            return
+        }
+        if kind == "restart" {
+            let saved = try host.persisted()
+            #expect(saved.agents.first { $0.id == owner.agent.id }?.orchestrator?[id]?.reportReceipt == wake.operation)
+            let desk = try await MainActor.run {
+                host.server.serveOrchestrators(ThreadHosting(defaults: {
+                    ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                           worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+                }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+                return try #require(host.server.orchestratorDesk)
+            }
+            let ownerID = owner.agent.id
+            try await eventuallyOnMain("startup cleanup") {
+                desk.lead(ownerID)?[id]?.threadID == nil && !FileManager.default.fileExists(atPath: path.path)
+            }
+            await desk.tick()
+            let restored = try #require(try host.persisted().agents.first { $0.id == ownerID }?.orchestrator?[id])
+            #expect(restored.reportReceipt == wake.operation && restored.detail == "Done")
+            #expect(try git(["branch", "--list", "worker"], in: repo).isEmpty)
+            return
+        }
         if kind == "unchanged" {
             try await host.server.retireAutomatically(retirement)
             #expect(!host.server.state.agents.contains { $0.id == worker.agent.id })
@@ -143,6 +184,68 @@ struct OrchestratorCheckoutTests {
         #expect(try String(contentsOf: file, encoding: .utf8) == "new work")
     }
 
+    @Test(arguments: ["clean", "unknown", "link", "race", "preexisting", "nested"])
+    func generatedOutputsAreScopedAndRecoverable(kind: String) async throws {
+        let fm = FileManager.default
+        let package = kind == "nested" ? "Packages/Local/" : ""
+        let repo = try makeScratchRepo(files: [package + "Package.swift": "// swift-tools-version: 6.0",
+                                               "tool.py": "pass", ".gitignore": ".build/\n.swiftpm/\n__pycache__/\n"])
+        defer { try? fm.removeItem(at: repo) }
+        let root = try makeScratchDirectory("worker-outputs")
+        defer { try? fm.removeItem(at: root) }
+        let path = root.appendingPathComponent("linked")
+        try git(["worktree", "add", "-b", "worker", path.path], in: repo)
+        func write(_ name: String, _ body: String) throws {
+            let url = path.appendingPathComponent(package + name)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try body.write(to: url, atomically: true, encoding: .utf8)
+        }
+        try write(".build/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by (Swift Package Manager).")
+        try write(".build/workspace-state.json", #"{"version":6,"object":{"dependencies":[],"artifacts":[]}}"#)
+        try write(".swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata",
+                  #"<?xml version="1.0" encoding="UTF-8"?><Workspace version="1.0"><FileRef location="self:"></FileRef></Workspace>"#)
+        let source = try fm.attributesOfItem(atPath: path.appendingPathComponent("tool.py").path)
+        let date = try #require(source[.modificationDate] as? Date)
+        var bytes = Data([167, 13, 13, 10, 0, 0, 0, 0])
+        withUnsafeBytes(of: UInt32(date.timeIntervalSince1970).littleEndian) { bytes.append(contentsOf: $0) }
+        bytes.append(contentsOf: [4, 0, 0, 0, 227])
+        try fm.createDirectory(at: path.appendingPathComponent("__pycache__"), withIntermediateDirectories: false)
+        try bytes.write(to: path.appendingPathComponent("__pycache__/tool.cpython-311.pyc"))
+        let other = path.appendingPathComponent(".build/notes")
+        if kind == "unknown" { try write(".build/notes", "precious") }
+        if kind == "link" { try fm.createSymbolicLink(at: other, withDestinationURL: repo) }
+        func capture() throws -> GitWorktree.AutomaticClose {
+            try .init(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .orchestrator,
+                      createdBefore: kind == "preexisting" ? .distantPast : Date())
+        }
+        #expect(throws: GitWorktree.Failure.self) {
+            try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .mergedPullRequest)
+        }
+        if ["unknown", "link", "preexisting"].contains(kind) {
+            #expect(throws: GitWorktree.Failure.self) { try capture() }
+            #expect(fm.fileExists(atPath: path.path))
+            return
+        }
+        let proof = try capture()
+        let trash: ChangesService.Trash = { url in
+            try FileManager.default.moveItem(at: url, to: root.appendingPathComponent(url.lastPathComponent))
+        }
+        if kind == "race" {
+            await #expect(throws: GitWorktree.Failure.self) {
+                try await proof.remove(trash: trash) {
+                    try "precious".write(to: other, atomically: true, encoding: .utf8)
+                }
+            }
+            #expect(try String(contentsOf: other, encoding: .utf8) == "precious")
+            return
+        }
+        let kept = try await proof.remove(trash: trash) {}
+        #expect(kept == nil && !fm.fileExists(atPath: path.path))
+        for directory in [".build", ".swiftpm", "__pycache__"] {
+            #expect(fm.fileExists(atPath: root.appendingPathComponent(directory).path))
+        }
+    }
+
     /// The screenshot case (merged PR #1551): a settled checkout holding preexisting ignored files AND directories is
     /// retained intact — ignored never proves a file is a regenerable build output (`.env`, a local database). The gate
     /// refuses, the desk names why on the row, and the thread, checkout and every ignored file survive.
@@ -178,8 +281,10 @@ struct OrchestratorCheckoutTests {
         _ = lead.claim(id, thread: worker.agent.id, branch: "worker", at: now)
         _ = lead.started(id, thread: worker.agent.id, model: nil)
         lead.turnEnded(worker.agent.id, text: "Opened the pull request", pullRequest: nil, at: now)
-        // Stopped with its thread present: the desk's tick is a no-op, so only the merge settles and retains.
-        lead.stopped = true
+        worker.agent.startedBy = StartedBy(agentID: owner.agent.id, agentTitle: "lead", at: 1, depth: 1)
+        worker.agent.startedBy?.orchestratorWork = id
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        wake.acknowledgeNews(in: &lead)
         owner.agent.orchestrator = lead
         try await host.seed(Fixture.workspace([owner, worker], space: space))
         // Served after the seed: nothing races the seeded state's broadcast.
@@ -191,7 +296,7 @@ struct OrchestratorCheckoutTests {
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 1551)
         desk.pullRequestSeen(worker.agent.id, ThreadPullRequest(ref: ref, state: .merged, headRefName: "worker"))
         try await eventuallyOnMain("the merge to settle and the retention reason to land") {
-            host.server.state.agents.first { $0.id == owner.agent.id }?.orchestrator?[id]?.detail
+            host.server.state.agents.first { $0.id == owner.agent.id }?.orchestrator?[id]?.retirementIssue
                 == "Thread kept: Checkout changed or contains ignored files."
         }
         #expect(host.server.state.agents.contains { $0.id == worker.agent.id }, "the thread is retained")

@@ -156,6 +156,11 @@ struct OrchestratorWake: Sendable {
             lead[update.work]?.threadID == worker && Self.reviewRevision(update, in: lead) == update.deliveryRevision
                 ? update : nil
         })
+        for update in lead.updates where accepted.contains(update) && update.kind == .finished {
+            if let index = lead.work.firstIndex(where: { $0.id == update.work && $0.threadID != nil }) {
+                lead.work[index].reportReceipt = operation
+            }
+        }
         lead.updates.removeAll { accepted.contains($0) }
     }
 

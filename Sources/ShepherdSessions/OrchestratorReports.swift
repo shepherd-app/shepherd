@@ -149,6 +149,18 @@ struct OrchestratorReports: Sendable {
         return names.compactMap(Self.number(of:)).min()
     }
 
+    /// A UUID was reserved before the reviewer launched. Require readable
+    /// findings from this thread before giving up its conversation.
+    func verifyRetainedFindings(_ work: OrchestratorWork) throws {
+        guard let first = first(work: work) else { throw Self.unavailable }
+        var next: Int? = first
+        while let number = next {
+            let saved = try page(work: work, number: number, offset: 0)
+            guard saved.report.thread == work.threadID, saved.report.status == .finished else { throw Self.unavailable }
+            next = saved.nextReport
+        }
+    }
+
     func page(work: OrchestratorWork, number: Int, offset: Int) throws -> Page {
         guard work.reviewArchive == archive, number > 0, offset >= 0 else { throw Self.unavailable }
         let fd = try openDirectory(create: false)
