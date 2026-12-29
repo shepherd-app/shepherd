@@ -6,6 +6,8 @@ import ShepherdCore
 public enum OrchestratorCall: Codable, Hashable, Sendable {
     /// Everything in brief, or one piece of work with its thread's last message.
     case status(work: Int?, report: Int? = nil, offset: Int? = nil)
+    /// One page of local worker launch choices, optionally restricted to one harness.
+    case models(harness: String? = nil, offset: Int? = nil)
     /// All of it or none.
     case dispatch(work: [Dispatch])
     case send(work: Int, text: String)

@@ -25,7 +25,7 @@ struct ShepherdToolsExtensionsTests {
                                              "project_assign", "project_follow_up", "project_resolve", "project_outcome", "project_list_spaces",
                                              "project_propose_space", "project_no_reply", "project_remember", "project_pin", "project_unpin",
                                              "project_set_reminder", "project_cancel_reminder", "project_ask_decision", "project_close_decision"]
-    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks", "orchestrator_review"]
+    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_models", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks", "orchestrator_review"]
     private static let mcpSetup = ["mcp_setup"]
     private static let project = #"{"projectID":"p1","goal":"ship"}"#
 
@@ -767,6 +767,11 @@ struct ShepherdToolsExtensionsTests {
         let on = ["SHEPHERD_ORCHESTRATOR": "1"]
         #expect(try schema(tool("orchestrator_dispatch", on))["required"] as? [String] == ["work"])
         #expect(try schema(tool("orchestrator_finish", on))["required"] as? [String] == ["work", "outcome", "note"])
+        let models = try schema(tool("orchestrator_models", on))
+        #expect(models["required"] == nil)
+        let properties = try #require(models["properties"] as? [String: Any])
+        #expect(Set(properties.keys) == ["harness", "offset"])
+        #expect(OrchestratorExtension.spec.instructions.contains("Never infer IDs or append effort suffixes"))
         #expect(OrchestratorExtension.spec.instructions.contains("Dispatch, don't do."))
         #expect(OrchestratorExtension.spec.tools.map(\.name) == Self.orchestrator)
     }

@@ -27,12 +27,15 @@ public struct LaunchInventory: Sendable {
     public struct Choice: Equatable, Sendable {
         public let engine: AgentEngine
         public let model: String
+        /// Display only. Launch routing always uses the exact model ID.
+        public let name: String?
         /// nil means unknown, not all levels. A non-reasoning model offers only off.
         public let levels: [ThinkingLevel]?
         /// Unlike a legacy picker ID, this preserves an explicit Pi choice.
         public var qualified: String { engine.rawValue + ":" + model }
 
-        public init(engine: AgentEngine, model: String, levels: [ThinkingLevel]?) {
+        public init(engine: AgentEngine, model: String, levels: [ThinkingLevel]?, name: String? = nil) {
+            self.name = name
             self.engine = engine
             self.model = model
             self.levels = levels
