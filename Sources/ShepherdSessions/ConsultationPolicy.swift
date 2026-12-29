@@ -133,8 +133,12 @@ enum ConsultationPolicy {
         }
         let base: String
         if let explicit = change.baseBranch {
-            guard checkout.worktreeBase == explicit, pullBase.map({ agrees(explicit, with: $0) }) ?? true else { return nil }
-            base = explicit
+            // The assignment can start from a release branch while its PR
+            // targets the project default. A pinned review compares the PR.
+            guard checkout.worktreeBase == explicit else { return nil }
+            if let pullBase, !agrees(explicit, with: pullBase),
+               space.worktreeBase.map({ agrees($0, with: pullBase) }) != true { return nil }
+            base = item.reviews == nil ? explicit : (pullBase ?? explicit)
         } else if let pullBase {
             // A PR can deliberately target a branch other than the project default.
             base = pullBase

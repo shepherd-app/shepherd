@@ -176,6 +176,34 @@ struct ConsultationPolicyTests {
         #expect(try base(worker, lead, state) == nil)
     }
 
+    @Test func explicitComparisonAndProjectPullTargetHaveDifferentRoles() throws {
+        let now = Date(), head = String(repeating: "a", count: 40)
+        let space = Space(name: "Shop", path: "/scratch", worktreeBase: "origin/nightly", repoKey: "github.com/acme/shop")
+        var worker = Agent(name: "Change", spaceID: space.id, tabID: TabID(), worktreeBranch: "topic", worktreeBase: "release/2.0")
+        var lead = OrchestratorLead()
+        let id = try lead.add(.init(title: "Change", brief: "Change", spaceID: space.id, baseBranch: "release/2.0"), at: now)
+        _ = lead.claim(id, thread: worker.id, branch: "topic", at: now)
+        _ = lead.started(id, thread: worker.id, model: nil)
+        var pr = OrchestratorPullRequest(number: 7, url: "https://github.com/acme/shop/pull/7", merged: false,
+                                         head: head, availability: .open, baseRefName: "nightly")
+        lead.pullRequestSeen(worker.id, pr, at: now)
+        let state = ShepherdState(spaces: [space], agents: [worker])
+        #expect(try base(worker, lead, state)?.contains("comparison base: release/2.0") == true)
+        worker.worktreeBase = "nightly"
+        #expect(try base(worker, lead, state) == nil)
+        worker.worktreeBase = "release/2.0"
+        pr.baseRefName = "other"
+        lead.pullRequestSeen(worker.id, pr, at: now)
+        #expect(try base(worker, lead, state) == nil)
+        pr.baseRefName = "nightly"
+        lead.turnEnded(worker.id, text: "Done", pullRequest: pr, at: now)
+        var reviewer = Agent(name: "Review", spaceID: space.id, tabID: TabID(), worktreeBranch: "review", worktreeBase: head)
+        reviewer.worktreeBaseCommit = head
+        let review = try lead.add(.init(title: "Review", brief: "Check", spaceID: space.id, reviews: id), at: now)
+        _ = lead.claim(review, thread: reviewer.id, branch: "review", at: now)
+        #expect(try base(reviewer, lead, state)?.contains("comparison base: nightly") == true)
+    }
+
     @Test func projectAndExplicitBasesRequireMatchingRecords() throws {
         let now = Date()
         let space = Space(name: "Project", path: "/scratch", worktreeBase: "origin/trunk")
