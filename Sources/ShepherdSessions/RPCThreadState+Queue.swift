@@ -122,8 +122,8 @@ extension RPCThreadState {
                                             sentAt: sentAt, elements: elements)
             // It was a prompt of its own, so it stays one.
             return QueueItem(entry: entry, images: images, goesAlone: true, context: context,
-                             designPayloads: designPayloads, fleetResultID: fleetResultID, workReportBatch: workReportBatch,
-                             isAutomationDelivery: isAutomationDelivery,
+                             designPayloads: designPayloads, fleetResultID: fleetResultID,
+                             isAutomationDelivery: isAutomationDelivery, workReportBatch: workReportBatch,
                              authorizationIDs: Array(Set(authorizationIDs + items.flatMap { $0.authorizationIDs ?? [] })),
                              review: review)
         }
@@ -391,8 +391,8 @@ extension RPCThreadState {
                 queueNotice = nil
             }
             dispatch(id: id, text: text, context: context, images: images, parts: nil, items: [], designPayloads: designPayloads,
-                     elements: elements, fleetResultID: fleetResultID, workReportBatch: workReportBatch,
-                     authorizationIDs: authorizationID.map { [$0] } ?? [], isAutomationDelivery: automationSend,
+                     elements: elements, fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
+                     workReportBatch: workReportBatch, authorizationIDs: authorizationID.map { [$0] } ?? [],
                      review: review, authorization: authorized,
                      completion: completion)
             return
@@ -964,8 +964,9 @@ extension RPCThreadState {
         dispatch(id: batch[0].entry.id, text: NativeQueueRules.joined(batch), context: context, images: batch.flatMap(\.images),
                  parts: parts, items: batch, delivery: delivery, expiresAt: expiresAt,
                  fleetResultID: batch.count == 1 ? batch[0].fleetResultID : nil,
-                 workReportBatch: reports, authorizationIDs: Array(Set(batch.flatMap { $0.authorizationIDs ?? [] })),
-                 isAutomationDelivery: batchIsAutomation, authorization: queueAuthorization(batch)) { [weak self] result in
+                 isAutomationDelivery: batchIsAutomation, workReportBatch: reports,
+                 authorizationIDs: Array(Set(batch.flatMap { $0.authorizationIDs ?? [] })),
+                 authorization: queueAuthorization(batch)) { [weak self] result in
             defer { completion() }
             guard let self, self.generation == generation else { return }
             guard case .failure(let code, let message) = result, code != "outcome_unknown" else { self.drainSaveRefusals = 0; return }
@@ -1062,8 +1063,8 @@ extension RPCThreadState {
                 }
                 self.dispatch(id: id, text: text, context: context, images: images, parts: parts, items: batch,
                               designPayloads: designPayloads, elements: elements, delivery: delivery, expiresAt: expiresAt,
-                              fleetResultID: fleetResultID, workReportBatch: workReportBatch,
-                              isAutomationDelivery: automationSend, authorizationIDs: authorizationIDs,
+                              fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
+                              workReportBatch: workReportBatch, authorizationIDs: authorizationIDs,
                               review: review, authorization: authorization,
                               preparedAt: sentAt, completion: completion)
             }
