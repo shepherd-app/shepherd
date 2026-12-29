@@ -1435,6 +1435,13 @@ final class OrchestratorDesk {
             }
             let dispatchAttempt = attempt
             let server = self.server
+            let historyWasUnread = await server.enqueueValue { [server] in
+                guard let thread = server.rpcThread(forAgent: worker),
+                      thread.session.id == dispatchAttempt.session,
+                      thread.generation == dispatchAttempt.generation,
+                      thread.piSessionID == dispatchAttempt.conversation else { return false }
+                return thread.historyUnread
+            }
             let dispatchAuthorization: @Sendable () -> Bool = { [server, fence = deliveryFence] in
                 guard fence.allows(permit), dispatchAttempt.matches(server.state),
                       let thread = server.rpcThread(forAgent: worker),
@@ -1464,6 +1471,19 @@ final class OrchestratorDesk {
             // A live worker can retry on its next idle event. Give a newly started extension time to connect.
             guard !Task.isCancelled else { return }
             guard wanted(attempt) else { cancelContinuation(worker); return }
+            let historyStillUnread = await server.enqueueValue { [server] in
+                guard let thread = server.rpcThread(forAgent: worker),
+                      thread.session.id == dispatchAttempt.session,
+                      thread.generation == dispatchAttempt.generation,
+                      thread.piSessionID == dispatchAttempt.conversation else { return false }
+                return thread.historyUnread
+            }
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            if historyStillUnread {
+                try? await Task.sleep(for: .milliseconds(500))
+                continue
+            }
+            if historyWasUnread { continue }
             guard !live else { return }
             try? await Task.sleep(for: .milliseconds(500))
         } while ContinuousClock.now < deadline

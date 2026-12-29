@@ -9327,6 +9327,15 @@ public final class SessionServer: @unchecked Sendable {
         let batch = wake == nil ? workReportBatch : wake?.report?.batch
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
+                if let wake, wake.receiptCurrent(on: self, for: agentID),
+                   let thread = rpcThread(forAgent: agentID), thread.isServable, thread.historyUnread {
+                    // Reading is safe before dispatch authorization: an unread startup history
+                    // cannot prove that this operation was not already consumed. Sending still
+                    // waits for a complete read and the fresh authorization below.
+                    if !thread.historyWorkPending { thread.refreshMessages() }
+                    continuation.resume(returning: false)
+                    return
+                }
                 guard authorization?() != false else {
                     continuation.resume(returning: false)
                     return
@@ -9336,14 +9345,32 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
+                let wakeAuth = wakeAuthorization(wake, for: agentID)
+                let queuedAuthorization: @Sendable () -> Bool = { [weak self] in
+                    guard authorization?() != false, let self else { return false }
+                    if let review, !self.store.state.agents.contains(where: {
+                        $0.orchestrator?.work(of: agentID)?.expectsReview(review) == true
+                    }) { return false }
+                    if let automationDelivery {
+                        guard self.permitsAutomationDelivery(automationDelivery, agentID: agentID) else { return false }
+                    }
+                    return wakeAuth()
+                }
                 if let wake, wake.receiptCurrent(on: self, for: agentID),
                    let thread = rpcThread(forAgent: agentID), thread.isServable {
-                    // A failed history read is not evidence the previous host never
-                    // sent this operation. Reconcile on the next idle wake after a full read.
-                    if thread.historyUnread {
-                        if !thread.historyWorkPending { thread.refreshMessages() }
+                    // A matching durable row is not a receipt: it has not reached the worker.
+                    // Rebind only missing runtime closures to this exact, currently authorized
+                    // wake; an existing false closure remains a Stop or revocation.
+                    switch thread.reauthorizeQueuedWake(operationID: wake.operation, text: text, batch: batch,
+                                                        authorization: queuedAuthorization) {
+                    case .restored, .unavailable:
                         continuation.resume(returning: false)
                         return
+                    case .executable:
+                        continuation.resume(returning: wake.survived(in: thread))
+                        return
+                    case .absent:
+                        break
                     }
                     if wake.survived(in: thread) {
                         continuation.resume(returning: true)
@@ -9403,20 +9430,10 @@ public final class SessionServer: @unchecked Sendable {
                 // A durable wake keeps its own recovery identity; the review token names the captured reply.
                 let operation = automationDelivery ?? review ?? wake?.operation ?? UUID()
                 let authorizationID = authorization == nil ? nil : UUID()
-                let wakeAuth = wakeAuthorization(wake, for: agentID)
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
                             review: review.map { ReviewDispatch(thread: agentID, token: $0) },
-                            authorization: { [weak self] in
-                                guard authorization?() != false, let self else { return false }
-                                if let review, !self.store.state.agents.contains(where: {
-                                    $0.orchestrator?.work(of: agentID)?.expectsReview(review) == true
-                                }) { return false }
-                                if let automationDelivery {
-                                    guard self.permitsAutomationDelivery(automationDelivery, agentID: agentID) else { return false }
-                                }
-                                return wakeAuth()
-                            }) { result in
+                            authorization: queuedAuthorization) { result in
                     if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
                 }

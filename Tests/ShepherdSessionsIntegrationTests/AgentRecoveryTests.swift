@@ -366,6 +366,49 @@ struct AgentRecoveryTests {
         #expect(restored.stdin("prompt").count == (afterSend ? 0 : 1))
     }
 
+    @Test func interruptedRecoveryRetriesAfterTransientUnreadStartupHistory() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let messages = h.dir.appendingPathComponent("saved.json")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": messages.path], engine: .kestrel)
+        _ = try await pi.ready()
+        let operation = UUID()
+        let (owner, _) = try await reserveInterruptedWork(on: pi, operation: operation)
+        let historyGate = h.dir.appendingPathComponent("history-gate")
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: directory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: [
+            "STUB_PI_MESSAGES_FILE": messages.path,
+            "STUB_PI_HISTORY_GATE": historyGate.path,
+            "STUB_PI_HISTORY_FAILURES": "1"
+        ])
+        _ = try await restored.snapshot("startup history to fail once") { $0.clips?.history == true }
+        let hosting = ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        await MainActor.run {
+            restarted.server.serveThreads(hosting)
+            restarted.server.serveOrchestrators(hosting)
+        }
+        let recovery = Task { await restarted.server.orchestratorDesk?.continueInterrupted(after: 0) }
+        try await eventually("recovery to begin its bounded history read") {
+            try await restored.thread { $0.historyWorkPending }
+        }
+        try Data().write(to: historyGate)
+        await recovery.value
+
+        let delivered = try await restored.snapshot("the continuation after history becomes readable") {
+            !$0.running && $0.messages.filter { $0.operationID == operation }.count == 1
+        }
+        #expect(delivered.messages.filter { $0.operationID == operation }.count == 1)
+        #expect(restored.stdin("prompt").count == 1)
+        #expect(restarted.server.state.agents.first { $0.id == owner }?.orchestrator?[1]?.state == .working)
+    }
+
     @Test func pausedQueuedContinuationNeedsThePersonWithoutReplayingAfterRestart() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -411,6 +454,132 @@ struct AgentRecoveryTests {
         #expect(saved.paused && saved.items.map(\.entry.id) == [operation], "The user's queue is preserved.")
         await restarted.server.orchestratorDesk?.continueInterrupted(after: 0)
         #expect(restored.stdin("prompt").isEmpty)
+    }
+
+    @Test func pausedDurableLeadWakeRebindsAndDrainsOnceAfterRestart() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let messages = h.dir.appendingPathComponent("lead-messages.json")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": messages.path], engine: .kestrel)
+        let ready = try await pi.ready()
+        let wake = try await reserveReview(on: pi, target: AgentID())
+        let report = try #require(wake.report)
+        let authorizationID = UUID()
+        let row = RPCThreadState.QueueItem(
+            entry: NativeQueuedMessage(id: wake.operation, text: report.text,
+                                       sentAt: Date().timeIntervalSince1970 * 1000),
+            images: [], workReportBatch: report.batch, authorizationIDs: [authorizationID])
+        try store(h).save(.init(sessionID: ready.piSessionID, active: false, items: [row], pending: [], paused: true,
+                               mode: .oneAtATime), for: pi.agent.id)
+        h.server.originStore.flush()
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: directory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path])
+        let paused = try await restored.snapshot("the durable lead wake to restore paused") {
+            $0.queue?.paused == true && $0.queue?.items.map(\.id) == [wake.operation]
+        }
+        let fence = OrchestratorDeliveryFence()
+        let permit = try #require(fence.permit(for: pi.agent.id))
+        let authorization = fence.authorization(for: permit)
+
+        #expect(!(await restarted.server.pushMessage(toAgent: pi.agent.id, text: report.text, wake: wake,
+                                                      authorizedBy: pi.agent.id, authorization: authorization)),
+                "Restoring queue authority does not acknowledge an unconsumed paused send.")
+        #expect(try await restored.thread { $0.queueAuthorization($0.items)() },
+                "The exact wake receives a fresh scoped runtime authority after restart.")
+        #expect(try await restored.thread { wake.survived(in: $0) })
+        #expect(restarted.server.state.agents.first { $0.id == pi.agent.id }?.orchestrator?.updates.contains { $0.deliveryID == wake.operation } == true)
+        #expect(restored.stdin("prompt").isEmpty)
+
+        #expect(try await restored.queue(.sendNow(ids: [wake.operation]), from: paused).failureCode == nil)
+        let delivered = try await restored.snapshot("the reauthorized lead wake to drain once") {
+            !$0.running && $0.queue?.items.isEmpty == true && $0.messages.contains { $0.operationID == wake.operation }
+        }
+        #expect(delivered.messages.filter { $0.operationID == wake.operation }.count == 1)
+        #expect(await restarted.server.pushMessage(toAgent: pi.agent.id, text: report.text, wake: wake,
+                                                   authorizedBy: pi.agent.id, authorization: authorization),
+                "The consumed receipt is safe to acknowledge after the queue drains.")
+        let acknowledged = try await restarted.server.commitStateOffQueue { state -> Bool in
+            guard let index = state.agents.firstIndex(where: { $0.id == pi.agent.id }),
+                  var lead = state.agents[index].orchestrator else { return false }
+            wake.acknowledgeNews(in: &lead)
+            state.agents[index].orchestrator = lead
+            return !lead.updates.contains { $0.deliveryID == wake.operation }
+        }
+        #expect(acknowledged)
+        #expect(restored.stdin("prompt").count == 1)
+    }
+
+    @Test func missingPausedAuthorizationSurfacesUncertaintyInsteadOfSending() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: .kestrel)
+        let ready = try await pi.ready()
+        let operation = UUID()
+        let row = RPCThreadState.QueueItem(
+            entry: NativeQueuedMessage(id: operation, text: "protected input", sentAt: Date().timeIntervalSince1970 * 1000),
+            images: [], authorizationIDs: [UUID()])
+        try store(h).save(.init(sessionID: ready.piSessionID, active: false, items: [row], pending: [], paused: true,
+                               mode: .oneAtATime), for: pi.agent.id)
+        h.server.originStore.flush()
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: directory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let paused = try await restored.snapshot("the protected input to restore paused") {
+            $0.queue?.paused == true && $0.queue?.items.map(\.id) == [operation]
+        }
+        _ = try await restored.queue(.sendNow(ids: [operation]), from: paused)
+        let held = try await restored.snapshot("an input without its old authority to stay held") {
+            $0.queue?.paused == true && $0.queue?.items.map(\.id) == [operation]
+                && $0.queue?.notice?.localizedCaseInsensitiveContains("restart") == true
+        }
+        #expect(held.queue?.notice?.localizedCaseInsensitiveContains("authorization") == true)
+        #expect(restored.stdin("prompt").isEmpty)
+    }
+
+    @Test func stopThenResumeCannotRebindARevokedQueuedWakeAuthorization() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: .kestrel)
+        let ready = try await pi.ready()
+        let wake = try await reserveReview(on: pi, target: AgentID())
+        let report = try #require(wake.report)
+        let authorizationID = UUID()
+        let row = RPCThreadState.QueueItem(
+            entry: NativeQueuedMessage(id: wake.operation, text: report.text,
+                                       sentAt: Date().timeIntervalSince1970 * 1000),
+            images: [], workReportBatch: report.batch, authorizationIDs: [authorizationID])
+        let fence = OrchestratorDeliveryFence()
+        let originalPermit = try #require(fence.permit(for: pi.agent.id))
+        let revokedAuthorization = fence.authorization(for: originalPermit)
+        try await h.server.enqueue { @Sendable in
+            guard let thread = h.server.rpcThread(forAgent: pi.agent.id) else { throw SessionServerError.noSuchAgent(pi.agent.id) }
+            thread.items = [row]
+            thread.paused = true
+            thread.queuedAuthorizations[authorizationID] = revokedAuthorization
+            thread.commit()
+        }
+        fence.stop(pi.agent.id)
+        fence.resume(pi.agent.id)
+        let resumedPermit = try #require(fence.permit(for: pi.agent.id))
+        let freshAuthorization = fence.authorization(for: resumedPermit)
+
+        #expect(!(await h.server.pushMessage(toAgent: pi.agent.id, text: report.text, wake: wake,
+                                              authorizedBy: pi.agent.id, authorization: freshAuthorization)),
+                "A new permit cannot replace an existing revoked closure on the durable row.")
+        let state = try await h.server.enqueue { @Sendable in
+            guard let thread = h.server.rpcThread(forAgent: pi.agent.id) else { throw SessionServerError.noSuchAgent(pi.agent.id) }
+            return (thread.queuedAuthorizations[authorizationID]?() == false,
+                    thread.items.map(\.entry.id), thread.paused)
+        }
+        #expect(state.0 && state.1 == [wake.operation] && state.2)
+        #expect(pi.stdin("prompt").isEmpty)
     }
 
     @Test func consumedBatchSurvivesLatePullAndLegacyReviewUpgrade() async throws {

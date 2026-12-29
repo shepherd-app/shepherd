@@ -167,8 +167,8 @@ struct OrchestratorWake: Sendable {
         return reminders.allSatisfy(eligible.contains)
     }
 
-    /// Only a consumed live user row or validated history projection proves a worker
-    /// return was read. Raw origins can outlive a replaced row; pending rows are not receipts.
+    /// A consumed user row, validated history projection, or still-executable durable queue row
+    /// proves delivery. Rows with missing or revoked runtime authority are not receipts.
     func survived(in thread: RPCThreadState) -> Bool {
         guard !thread.historyUnread else { return false }
         if let report {
@@ -197,8 +197,13 @@ struct OrchestratorWake: Sendable {
                 guard row.operationID == operation, row.role == "user" else { return false }
                 return proves(row.workReportBatch, text: row.blocks.filter { $0.kind == .text }.map(\.text).joined())
             }
-            return thread.items.contains { $0.entry.id == operation && proves($0.workReportBatch, text: $0.entry.text) }
-                || thread.live.contains { $0.kind == .user && matches($0.value) }
+            let queued = thread.items.contains { item in
+                item.entry.id == operation && item.entry.state == .queued
+                    && !item.isAutomationDelivery && item.review == nil
+                    && proves(item.workReportBatch, text: item.entry.text)
+                    && thread.queueAuthorization([item])()
+            }
+            return queued || thread.live.contains { $0.kind == .user && matches($0.value) }
                 || thread.history.contains(where: matches)
         }
         if interrupted != nil {
@@ -208,7 +213,11 @@ struct OrchestratorWake: Sendable {
                 || thread.origins.values.contains { $0.operationID == operation }
                 || thread.history.contains { $0.operationID == operation }
         }
-        return thread.items.contains { $0.entry.id == operation } || thread.operationsByEntry.values.contains(operation)
+        return thread.items.contains { item in
+            item.entry.id == operation && item.entry.state == .queued
+                && !item.isAutomationDelivery && item.review == nil
+                && thread.queueAuthorization([item])()
+        } || thread.operationsByEntry.values.contains(operation)
             || thread.origins.values.contains { $0.operationID == operation }
             || thread.history.contains { $0.operationID == operation }
     }

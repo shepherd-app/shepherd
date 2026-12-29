@@ -1783,6 +1783,7 @@ turn_aborted = False
 stale_history = None
 held_history_request = None
 fail_switched_history = False
+history_failures_remaining = max(0, int(os.environ.get("STUB_PI_HISTORY_FAILURES", "0")))
 
 skill_refresh_reply_lost = False
 skill_commands_failed = False
@@ -1838,8 +1839,6 @@ for raw in sys.stdin.buffer:
         respond(cmd, t, data={"cancelled": False})
         emit({"type": "agent_settled"})
     elif t == "get_messages":
-        if os.environ.get("STUB_PI_HISTORY_GATE"):
-            wait_for_file(os.environ["STUB_PI_HISTORY_GATE"], timeout=60.0)
         history_gate = os.environ.get("STUB_PI_HISTORY_FAILURE_GATE")
         if history_gate and not os.path.exists(history_gate):
             respond(cmd, t, success=False, error="History temporarily unavailable")
@@ -1849,6 +1848,21 @@ for raw in sys.stdin.buffer:
                     wait_for_file(path)
                     emit({"type": "agent_end", "messages": [], "willRetry": False})
                 threading.Thread(target=history_ready, daemon=True).start()
+        elif history_failures_remaining > 0:
+            history_failures_remaining -= 1
+            respond(cmd, t, success=False, error="History temporarily unavailable")
+        elif os.environ.get("STUB_PI_HISTORY_GATE"):
+            wait_for_file(os.environ["STUB_PI_HISTORY_GATE"], timeout=60.0)
+            if isinstance(cmd.get("maxBytes"), int):
+                with out_lock:
+                    page = history_page(cmd.get("after"), cmd["maxBytes"], image_refs if cmd.get("images") == "refs" else (lambda m: m))
+                    if page is None:
+                        respond(cmd, t, success=False, error="history_changed")
+                    else:
+                        respond(cmd, t, data=page)
+            else:
+                with out_lock:
+                    respond(cmd, t, data={"messages": image_refs(MESSAGES) if cmd.get("images") == "refs" else MESSAGES})
         elif stale_history is not None:
             held_history_request = cmd
         elif fail_switched_history:
