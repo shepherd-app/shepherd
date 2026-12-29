@@ -134,14 +134,16 @@ public struct ThreadPullRequest: Codable, Hashable, Sendable {
     public var headRefName: String
     /// The head commit GitHub has: a checkout still at it has nothing unpushed.
     public var headRefOid: String
+    public var baseRefName: String?
 
     public var checks: OrchestratorPullRequest.Checks?
-    public static let fields = "url,number,state,isDraft,headRefName,headRefOid"
+    public static let fields = "url,number,state,isDraft,headRefName,headRefOid,baseRefName"
 
     /// gh's `--json` answer; nil for anything that isn't a pull request.
     public init?(json: String) {
         struct Read: Decodable {
             var url: String; var state: String; var isDraft: Bool?; var headRefName: String?; var headRefOid: String?
+            var baseRefName: String?
             var statusCheckRollup: [Check]?
         }
         struct Check: Decodable { var conclusion: String?; var state: String? }
@@ -149,6 +151,7 @@ public struct ThreadPullRequest: Codable, Hashable, Sendable {
               let ref = ForgeItemRef(link: read.url), ref.kind == .pullRequest else { return nil }
         self.init(ref: ref, state: PullRequestState(gitHub: read.state, isDraft: read.isDraft),
                   headRefName: read.headRefName ?? "", headRefOid: read.headRefOid ?? "")
+        baseRefName = read.baseRefName
         if let rows = read.statusCheckRollup {
             let results = Set(rows.map { ($0.conclusion ?? $0.state ?? "").uppercased() })
             if results.isEmpty { checks = .absent }

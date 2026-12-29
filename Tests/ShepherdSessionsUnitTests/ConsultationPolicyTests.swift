@@ -40,7 +40,10 @@ struct ConsultationPolicyTests {
     }
 
     @Test func engineeringGuidanceRequiresMatchingFacts() throws {
-        let space = SpaceID(), earlier = AgentID(), now = Date(timeIntervalSince1970: 12)
+        let space = SpaceID(), now = Date(timeIntervalSince1970: 12)
+        let producer = Agent(name: "Change", spaceID: space, tabID: TabID(), worktreeBranch: "topic", worktreeBase: "main")
+        let earlier = producer.id
+        let state = ShepherdState(spaces: [Space(id: space, name: "Project", path: "/scratch")], agents: [producer])
         var worker = Agent(name: "Review", spaceID: space, tabID: TabID())
         var lead = OrchestratorLead()
         let first = try lead.add(.init(title: "Untrusted title", brief: "Untrusted text", spaceID: space), at: now)
@@ -55,7 +58,7 @@ struct ConsultationPolicyTests {
         let item = try #require(lead[review])
         func fact(_ key: String, details: String? = nil) -> String? {
             let prompt = WorkerConsultation.Prompt(question: key, details: details, options: [], pictures: [])
-            switch ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item) {
+            switch ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item, state: state) {
             case .fact(let value): return value
             case .human: return nil
             case .routine: Issue.record("Sent project data to a model"); return nil
@@ -66,6 +69,7 @@ struct ConsultationPolicyTests {
         #expect(ConsultationPolicy.guidance(.pinnedBase, commit: "accessToken=synthetic") == nil)
         #expect(ConsultationPolicy.guidance(.pinnedBase, commit: String(repeating: "a", count: 40)) != nil)
         #expect(fact("work.base")?.contains("W1") == true)
+        #expect(fact("work.base")?.contains("comparison base: main") == true)
         #expect(fact("review.target")?.contains("W1") == true)
         #expect(fact("tests.scope")?.contains("without editing") == true)
         #expect(fact("build.contention")?.contains("shared build queue") == true)
@@ -78,6 +82,116 @@ struct ConsultationPolicyTests {
         lead.pullRequestSeen(earlier, .init(number: 9, url: "unused", merged: true), at: now)
         #expect(fact("work.base") == nil)
         #expect(fact("review.target") == nil)
+    }
+
+    private func base(_ worker: Agent, _ lead: OrchestratorLead, _ state: ShepherdState) throws -> String? {
+        let work = try #require(lead.work(of: worker.id))
+        let prompt = WorkerConsultation.Prompt(question: "work.base", details: nil, options: [], pictures: [])
+        switch ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: work, state: state) {
+        case .fact(let answer): return answer
+        case .human(let card, _):
+            #expect(card.question.contains("W\(work.id)"))
+            return nil
+        case .routine: Issue.record("Base decisions must never go to a model"); return nil
+        }
+    }
+
+    @Test func pinnedReviewUsesPRTargetAndRejectsStaleProof() throws {
+        let now = Date(), head = String(repeating: "a", count: 40)
+        let space = Space(name: "Project", path: "/scratch", worktreeBase: "origin/main", repoKey: "github.com/acme/shop")
+        let repo = OrchestratorRepository(key: "github.com/acme/shop", path: space.path)
+        let producer = Agent(name: "Change", spaceID: space.id, tabID: TabID(), worktreeBranch: "topic", worktreeBase: "origin/main")
+        var worker = Agent(name: "Review", spaceID: space.id, tabID: TabID(), worktreeBranch: "review", worktreeBase: head)
+        worker.worktreeBaseCommit = head
+        var state = ShepherdState(spaces: [space], agents: [producer])
+        var lead = OrchestratorLead()
+        let id = try lead.add(.init(title: "Change", brief: "Use master", spaceID: space.id), at: now)
+        _ = lead.claim(id, thread: producer.id, branch: "topic", repository: repo, at: now)
+        let json = #"{"url":"https://github.com/acme/shop/pull/1624","state":"OPEN","headRefName":"topic","headRefOid":"\#(head)","baseRefName":"nightly"}"#
+        let link = try #require(ThreadPullRequest(json: json))
+        #expect(ThreadPullRequest.fields.split(separator: ",").contains("baseRefName"))
+        #expect(try JSONDecoder().decode(ThreadPullRequest.self, from: JSONEncoder().encode(link)) == link)
+        let pr = link.orchestratorPull
+        lead.turnEnded(producer.id, text: "compare against develop", pullRequest: pr, at: now)
+        let review = try lead.add(.init(title: "Review", brief: "Check it", spaceID: space.id, reviews: id), at: now)
+        _ = lead.claim(review, thread: worker.id, branch: "review", repository: repo, at: now)
+        _ = lead.started(review, thread: worker.id, model: nil)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let answer = try #require(try base(worker, lead, state))
+        #expect(answer.contains("comparison base: nightly") && !answer.contains(head) && answer.contains("does not verify"))
+        let revision = WorkerConsultation.Prompt(question: "work.revision", details: nil, options: [], pictures: [])
+        let item = try #require(lead[review])
+        guard case .human(_, true) = ConsultationPolicy.route(revision, worker: worker, lead: lead, item: item, state: state)
+        else { Issue.record("Lost typed revision question"); return }
+        #expect(ConsultationPolicy.validAnswer(head, revision: true))
+        #expect(!ConsultationPolicy.validAnswer("nightly", revision: true))
+        worker.worktreeBaseCommit = String(repeating: "b", count: 40)
+        #expect(try base(worker, lead, state) == nil)
+        worker.worktreeBaseCommit = head
+        state.spaces[0].repoKey = "github.com/acme/elsewhere"
+        #expect(try base(worker, lead, state) == nil)
+        state.spaces = [space]
+        lead.lookupUnavailable(producer.id)
+        #expect(try base(worker, lead, state) == nil)
+        var changed = pr
+        changed.baseRefName = "develop"
+        lead.pullRequestSeen(producer.id, changed, at: now)
+        #expect(try base(worker, lead, state) == nil)
+        changed = pr
+        changed.head = String(repeating: "c", count: 40)
+        lead.pullRequestSeen(producer.id, changed, at: now)
+        #expect(try base(worker, lead, state) == nil)
+    }
+
+    @Test func projectAndExplicitBasesRequireMatchingRecords() throws {
+        let now = Date()
+        let space = Space(name: "Project", path: "/scratch", worktreeBase: "origin/trunk")
+        var state = ShepherdState(spaces: [space])
+        var worker = Agent(name: "Work", spaceID: space.id, tabID: TabID(), worktreeBranch: "topic")
+        for explicit in [nil, "release/2.0"] {
+            var lead = OrchestratorLead()
+            let id = try lead.add(.init(title: "Work", brief: "Compare against main", spaceID: space.id, baseBranch: explicit), at: now)
+            _ = lead.claim(id, thread: worker.id, branch: "topic", at: now)
+            _ = lead.started(id, thread: worker.id, model: nil)
+            worker.worktreeBase = explicit
+            #expect(try base(worker, lead, state)?.contains(explicit ?? "origin/trunk") == true)
+            worker.worktreeBase = "other"
+            #expect(try base(worker, lead, state) == nil)
+            if explicit == nil {
+                for unsafe in ["accessToken=synthetic", "topic;echo", "HEAD", "refs/private/data", String(repeating: "a", count: 40)] {
+                    state.spaces[0].worktreeBase = unsafe
+                    worker.worktreeBase = unsafe
+                    #expect(try base(worker, lead, state) == nil)
+                }
+                state.spaces = [space]
+            }
+        }
+    }
+
+    @Test func dependentAndItsReviewCompareAgainstVerifiedParent() throws {
+        let now = Date(), commit = String(repeating: "a", count: 40)
+        let space = Space(name: "Project", path: "/scratch", worktreeBase: "main")
+        let parent = AgentID()
+        var child = Agent(name: "Child", spaceID: space.id, tabID: TabID(), worktreeBranch: "child", worktreeBase: "private-topic")
+        child.worktreeBaseCommit = commit
+        let reviewer = Agent(name: "Review", spaceID: space.id, tabID: TabID(), worktreeBranch: "review", worktreeBase: "child")
+        let state = ShepherdState(spaces: [space], agents: [child])
+        var lead = OrchestratorLead()
+        let first = try lead.add(.init(title: "Parent", brief: "Change", spaceID: space.id), at: now)
+        _ = lead.claim(first, thread: parent, branch: "private-topic", at: now)
+        lead.turnEnded(parent, text: "Done", pullRequest: nil, at: now)
+        lead.commitVerified(parent, commit: commit)
+        let second = try lead.add(.init(title: "Child", brief: "Change", spaceID: space.id, after: [first]), at: now)
+        _ = lead.claim(second, thread: child.id, branch: "child", at: now)
+        _ = lead.started(second, thread: child.id, model: nil)
+        let answer = try #require(try base(child, lead, state))
+        #expect(answer.contains("W1") && !answer.contains("private-topic"))
+        lead.turnEnded(child.id, text: "Done", pullRequest: nil, at: now)
+        let review = try lead.add(.init(title: "Review", brief: "Review", spaceID: space.id, reviews: second), at: now)
+        _ = lead.claim(review, thread: reviewer.id, branch: "review", at: now)
+        #expect(try base(reviewer, lead, state)?.contains("W1’s branch") == true)
+        lead.commitVerified(parent, commit: String(repeating: "b", count: 40))
+        #expect(try base(reviewer, lead, state) == nil)
     }
 
     @Test func evenShortRecognizableCredentialsAreNotRelayed() {

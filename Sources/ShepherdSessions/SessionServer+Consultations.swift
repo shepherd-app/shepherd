@@ -88,7 +88,7 @@ extension SessionServer {
                 return true
             }
             let address = WorkerConsultation.Address(work: work, questionID: UUID(), attempt: source.consultationAttempt)
-            let route = ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item)
+            let route = ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item, state: store.state)
             let routine: ConsultationPolicy.Routine?
             let card: WorkerConsultation.Prompt
             var revision = false

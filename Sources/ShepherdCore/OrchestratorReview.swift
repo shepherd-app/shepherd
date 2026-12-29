@@ -109,6 +109,7 @@ extension OrchestratorLead {
         guard let index = work.firstIndex(where: { $0.threadID == thread }),
               [.working, .needsYou, .inReview].contains(work[index].state) else { return }
         // Losing freshness revokes proof, not an accepted or in-flight delivery.
+        work[index].pullRequest?.baseRefName = nil
         if let checks = work[index].pullRequest?.checks {
             work[index].checksBeforeGap = checks
             work[index].pullRequest?.checks = nil
