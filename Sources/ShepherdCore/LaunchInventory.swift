@@ -15,7 +15,7 @@ public struct LaunchInventory: Sendable {
             case .notInstalled: "Install or update this harness in Settings."
             case .incompatible: "Choose a harness that supports this kind of thread."
             case .noModels: "No models are available. Check the provider sign-in or local model setup."
-            case .unavailable: "Check the provider sign-in or local setup and choose an available provider/model."
+            case .unavailable: "The requested model isn’t offered. Choose an exact ID from the available models."
             case .checking: "Couldn’t verify the available models. Retry or specify a ready harness."
             case .unknownThinking: "This harness hasn’t reported reasoning levels for this model. Omit the level or choose a model with known support."
             case .unsupportedThinking: "Choose a reasoning level supported by this model."
@@ -27,12 +27,15 @@ public struct LaunchInventory: Sendable {
     public struct Choice: Equatable, Sendable {
         public let engine: AgentEngine
         public let model: String
+        /// Display only. Launch routing always uses the exact model ID.
+        public let name: String?
         /// nil means unknown, not all levels. A non-reasoning model offers only off.
         public let levels: [ThinkingLevel]?
         /// Unlike a legacy picker ID, this preserves an explicit Pi choice.
         public var qualified: String { engine.rawValue + ":" + model }
 
-        public init(engine: AgentEngine, model: String, levels: [ThinkingLevel]?) {
+        public init(engine: AgentEngine, model: String, levels: [ThinkingLevel]?, name: String? = nil) {
+            self.name = name
             self.engine = engine
             self.model = model
             self.levels = levels

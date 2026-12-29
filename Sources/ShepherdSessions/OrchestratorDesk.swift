@@ -137,6 +137,8 @@ final class OrchestratorDesk {
     private let startedAt = Date()
     /// Told to go on after this host's start. Once each.
     private var continued: Set<AgentID> = []
+    /// Threads whose pull request was refreshed while reconciling unverified work. Once per host run each.
+    private var refreshedPRs: Set<AgentID> = []
     /// Only for the first pump of a newly accepted batch. Never a property of persisted work.
     private struct Approval: Equatable, Sendable {
         let cwd: String
@@ -215,10 +217,15 @@ final class OrchestratorDesk {
                         Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
                     }
                 } else if item.state == .working {
+                    let workUpdatedAt = item.updatedAt.timeIntervalSince1970 * 1000
+                    let completionIsStale = worker.lastFailure == nil
+                        && worker.completedAt.map { $0 <= workUpdatedAt } == true
                     switch worker.status {
                     case .working, .blocked: working.insert(thread); continued.insert(thread)
                     case .done:
-                        if worker.lastFailure != nil {
+                        if completionIsStale {
+                            Task { await markContinuationPending(item, thread: thread, lead: agent.id) }
+                        } else if worker.lastFailure != nil {
                             Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
                         } else {
                             let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: worker.completedAt,
@@ -228,8 +235,10 @@ final class OrchestratorDesk {
                             Task { await turnEnded(thread, completion, lead: agent.id, work: item.id) }
                         }
                     case .idle:
-                        if worker.lastFailure != nil || worker.completedAt != nil {
+                        if worker.lastFailure != nil || worker.completedAt.map({ $0 > workUpdatedAt }) == true {
                             Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
+                        } else {
+                            Task { await markContinuationPending(item, thread: thread, lead: agent.id) }
                         }
                     }
                 }
@@ -238,6 +247,18 @@ final class OrchestratorDesk {
     }
 
     private var leads: [Agent] { server.state.agents.filter { $0.orchestrator != nil } }
+
+    private func markContinuationPending(_ item: OrchestratorWork, thread: AgentID, lead id: AgentID) async {
+        do {
+            try await change(id) { lead, now in
+                guard !lead.stopped, lead[item.id] == item else { return }
+                lead.pending(thread, "Waiting for the continuation", at: now)
+            }
+        } catch {
+            ShepherdLog.warning("orchestrator \(id): interrupted continuation could not be saved: \(error)")
+        }
+    }
+
     private func lead(_ id: AgentID) -> OrchestratorLead? { server.state.agents.first { $0.id == id }?.orchestrator }
     private func leadID(of thread: AgentID) -> AgentID? { leads.first { $0.orchestrator?.work(of: thread) != nil }?.id }
 
@@ -339,6 +360,8 @@ final class OrchestratorDesk {
     func perform(_ request: OrchestratorCall, from id: AgentID) async throws -> String {
         guard let current = lead(id) else { throw OrchestratorRefusal("This thread is not an Orchestrator.") }
         switch request {
+        case .models(let harness, let offset):
+            return try await server.orchestratorModels(from: id, harness: harness, offset: offset ?? 0)
         case .status(let work, let report, let offset):
             if let report {
                 guard let work, let item = current[work], let archive = item.reviewArchive,
@@ -377,13 +400,11 @@ final class OrchestratorDesk {
             for draft in drafts {
                 let space = try Self.space(draft.project, home: home, in: state)
                 var model = draft.model
-                var thinking = draft.thinking
                 if draft.speed == .fast {
                     model = model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? hosting.defaults().model
-                    thinking = thinking ?? hosting.defaults().thinking
                 }
                 ready.append((.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: model,
-                                    thinking: thinking, speed: draft.speed, reviews: draft.reviews), draft.after ?? []))
+                                    thinking: draft.thinking, speed: draft.speed, reviews: draft.reviews, baseBranch: draft.baseBranch), draft.after ?? []))
             }
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
             // Dry-run even dependency and review accounting before the first confirmation.
@@ -446,6 +467,7 @@ final class OrchestratorDesk {
             pump(id)
             return "Dispatched " + made.map { item in
                 "W\(item.id) \(item.title)" + (item.after.isEmpty ? "" : " (after " + item.after.map { "W\($0)" }.joined(separator: ", ") + ")")
+                    + (item.baseBranch.map { " (from \($0))" } ?? "")
             }.joined(separator: "; ")
                 + ". You will be told when each finishes. Don't poll: end your turn unless you have more to dispatch or tell the person."
         case .send(let work, let text):
@@ -473,7 +495,12 @@ final class OrchestratorDesk {
             case .unavailable:
                 throw OrchestratorRefusal("W\(work)'s thread could not be started, so it did not get this. Try again in a moment, or dispatch new work from its branch.")
             }
-            if reservation == nil { try await change(id) { lead, now in try lead.resumed(work, at: now) } }
+            if reservation == nil {
+                try await change(id) { lead, now in
+                    guard lead[work] == item else { return }
+                    lead.pending(thread, "Waiting for the continuation", at: now)
+                }
+            }
             lastSeen[thread] = Date()
             return "Sent to W\(work)."
         case .finish(let work, let outcome, let note):
@@ -636,8 +663,20 @@ final class OrchestratorDesk {
         let assignment: OrchestratorWork
         do {
             guard let claimed = try await change(id, { lead, now -> OrchestratorWork? in
-                guard lead[item.id] == item,
-                      lead.claim(item.id, thread: thread, branch: branch, reviewToken: review?.token, at: now) else { return nil }
+                guard lead[item.id] == item else { return nil }
+                // Its project is gone: fail inside this same mutation, so no running
+                // assignment is ever persisted on the way to the refusal.
+                guard let spaceName = space?.name else {
+                    guard lead.claim(item.id, thread: thread, branch: nil, reviewToken: review?.token, at: now) else { return nil }
+                    lead.couldNotStart(item.id, thread: thread, "Its project was removed from Shepherd.", at: now)
+                    return nil
+                }
+                if branch == nil, let need = lead.base(of: item) ?? lead.requiredCommit(of: item) {
+                    guard lead.claim(item.id, thread: thread, branch: nil, reviewToken: review?.token, at: now) else { return nil }
+                    lead.couldNotStart(item.id, thread: thread, "W\(item.id) must start from \(need), but \(spaceName) is not a git checkout.", at: now)
+                    return nil
+                }
+                guard lead.claim(item.id, thread: thread, branch: branch, reviewToken: review?.token, at: now) else { return nil }
                 return lead[item.id]
             }) else { return }
             assignment = claimed
@@ -670,6 +709,8 @@ final class OrchestratorDesk {
             var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: space.path, model: model,
                                                    thinking: item.thinking ?? defaults.thinking,
                                                    initialPrompt: prompt)
+            // Only an explicit pick (including Off) is a requirement at launch admission.
+            request.thinkingPicked = item.thinking != nil
             request.serviceTier = item.speed
             request.name = item.title
             request.agentID = thread
@@ -689,7 +730,10 @@ final class OrchestratorDesk {
                 request.requiredReviewHead = head
                 request.worktreeBase = head
                 request.worktreeFetchFirst = false
-            } else if branch != nil { request.worktreeBase = current.base(of: item) }
+            } else if branch != nil {
+                request.worktreeBase = current.base(of: item)
+                request.requiredBaseCommit = current.requiredCommit(of: item)
+            }
             let created = try await withCheckedThrowingContinuation { (done: CheckedContinuation<AgentID, Error>) in
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
             }
@@ -710,8 +754,23 @@ final class OrchestratorDesk {
                                            thread: thread, lead: id, model: model)
             }
         } catch {
-            let reason = (error as? RemoteCreateAgentError)?.message ?? String(describing: error)
-            await note(id) { lead, now in lead.couldNotStart(item.id, thread: thread, reason, at: now) }
+            // A checkout the base check refused is the parent's doing, not this work's: hold it and invalidate the
+            // stale evidence instead of failing it. Anything else failed on its own.
+            if let stale = await staleEvidence(item, for: id), !stale.isEmpty {
+                await note(id) { lead, now in
+                    for parent in stale where lead[parent.work]?.verifiedCommit == parent.required {
+                        lead.invalidateCommit(parent.thread, at: now)
+                    }
+                    if let index = lead.work.firstIndex(where: { $0.id == item.id }), lead.work[index].threadID == thread {
+                        lead.work[index].wait(at: now)
+                    }
+                }
+            } else {
+                let refusal = error as? RemoteCreateAgentError
+                let hint = refusal?.cause?.reason == .modelGone ? " Use orchestrator_models to check exact IDs before dispatching." : ""
+                let reason = (refusal?.message ?? String(describing: error)) + hint
+                await note(id) { lead, now in lead.couldNotStart(item.id, thread: thread, reason, at: now) }
+            }
             tell(id)
         }
     }
@@ -735,7 +794,7 @@ final class OrchestratorDesk {
         switch outcome {
         case .working:
             if let hook = beforeOpeningCommit { await hook(thread) }
-            let confirmedModel = await server.currentThreadModel(thread) ?? model
+            let confirmedModel = ProviderLimit.confirmedModel(await server.currentThreadModel(thread), requested: model)
             guard await confirmOpening(item: item, thread: thread, session: receipt.sessionID, lead: id, model: confirmedModel) else {
                 if let worker = server.state.agents.first(where: { $0.id == thread }),
                    worker.lastFailure != nil || worker.completedAt != nil {
@@ -750,11 +809,12 @@ final class OrchestratorDesk {
                 return
             }
         case .handled:
+            let confirmedModel = ProviderLimit.confirmedModel(await server.currentThreadModel(thread), requested: model)
             do {
                 let handled = try await changeState(id) { lead, state, now in
                     guard !lead.stopped, lead[item.id] == assignment,
                           Self.boundSession(thread, in: state) == receipt.sessionID else { return false }
-                    lead.handled(thread, model: model, at: now)
+                    lead.handled(thread, model: confirmedModel, at: now)
                     return true
                 }
                 if handled { tell(id) }
@@ -927,6 +987,23 @@ final class OrchestratorDesk {
         return state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: pane)?.sessionID
     }
 
+    /// After a checkout failed to start, the after-parents whose branch no longer has their verified commit. Each
+    /// carries the evidence it was checked against, so fresher evidence recorded meanwhile is never invalidated.
+    private func staleEvidence(_ item: OrchestratorWork, for id: AgentID) async -> [(work: Int, thread: AgentID, required: String)]? {
+        guard let current = lead(id) else { return nil }
+        var stale: [(work: Int, thread: AgentID, required: String)] = []
+        for parentID in item.after {
+            guard let parent = current[parentID], let required = parent.verifiedCommit, let thread = parent.threadID,
+                  let branch = parent.branch,
+                  let repo = server.state.spaces.first(where: { $0.id == parent.spaceID })?.path else { continue }
+            let contains = await Task.detached(priority: .userInitiated) {
+                GitWorktree.branchContains(repo: repo, branch: branch, commit: required)
+            }.value
+            if !contains { stale.append((parentID, thread, required)) }
+        }
+        return stale
+    }
+
     // MARK: What threads do
 
     /// A harness start failure belongs to the pane that owned the exiting session, never a later replacement.
@@ -974,15 +1051,18 @@ final class OrchestratorDesk {
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
         case .blocked:
             Task {
+                let proof = await verifyCommit(agent, lead: id)
                 // The person answers in that thread; the lead can't, so it isn't woken for it.
                 do {
-                    _ = try await changeState(id) { lead, state, now in
+                    let changed = try await changeState(id) { lead, state, now in
                         guard !lead.stopped,
                               state.agents.first(where: { $0.id == agent })?.status == .blocked,
                               lead.work(of: agent) != nil else { return false }
                         lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now)
+                        _ = Self.record(proof, for: agent, in: &lead, at: now)
                         return true
                     }
+                    if changed, case .verified = proof { pump(id) }
                 } catch { ShepherdLog.warning("orchestrator \(id): blocked worker status could not be saved: \(error)") }
             }
         case .done:
@@ -993,6 +1073,54 @@ final class OrchestratorDesk {
         }
     }
 
+    /// What the host could prove about a parent's branch. Nil means there is nothing to prove (no branch).
+    private enum ParentProof: Sendable {
+        /// Its owned checkout is ahead of its recorded start, at `tip`, on `liveBranch`.
+        case verified(tip: String, liveBranch: String?)
+        /// Its owned checkout has no commit beyond its start.
+        case empty
+        /// Its checkout is detached or switched away from its recorded branch: holds without releasing.
+        case mismatched
+        /// Nothing could be proved (no recorded start, no checkout, git failed): never evidence.
+        case unprovable
+    }
+
+    /// Proves what the thread's branch carries against the commit its checkout actually started from. Git runs off
+    /// the main actor against the owned checkout itself, never a possibly renamed or moved branch name — and a
+    /// missing start is unprovable, never silently replaced with another base.
+    private func verifyCommit(_ agent: AgentID, lead id: AgentID) async -> ParentProof? {
+        guard let item = lead(id)?.work(of: agent), let recorded = item.branch else { return nil }
+        guard let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path,
+              let thread = server.state.agents.first(where: { $0.id == agent }),
+              let checkout = thread.worktreePath, let start = thread.worktreeBaseCommit else { return .unprovable }
+        let proof = await Task.detached(priority: .userInitiated) {
+            GitWorktree.verifyCheckout(repo: repo, worktree: checkout, startCommit: start, recordedBranch: recorded)
+        }.value
+        guard let proof else { return .unprovable }
+        if proof.mismatched { return .mismatched }
+        return proof.ahead ? .verified(tip: proof.tip, liveBranch: proof.branch) : .empty
+    }
+
+    /// Records `proof` on the thread's work: the record follows a live rename, and only a verified tip releases
+    /// dependents. The thread's assignment is rechecked — a thread reassigned or gone meanwhile keeps nothing.
+    /// Returns whether the proof verified. Callers that surface empty/unprovable set the row's detail themselves.
+    private static nonisolated func record(_ proof: ParentProof?, for agent: AgentID, in lead: inout OrchestratorLead, at now: Date) -> Bool {
+        guard let proof, lead.work(of: agent) != nil else { return false }
+        switch proof {
+        case .verified(let tip, let liveBranch):
+            if let liveBranch { lead.reconcileBranch(agent, to: liveBranch, at: now) }
+            lead.commitVerified(agent, commit: tip)
+            return true
+        case .empty, .mismatched, .unprovable:
+            return false
+        }
+    }
+
+    private static nonisolated func setDetail(_ detail: String, for agent: AgentID, in lead: inout OrchestratorLead) {
+        guard let index = lead.work.firstIndex(where: { $0.threadID == agent }),
+              lead.work[index].detail != detail else { return }
+        lead.work[index].detail = detail
+    }
     private func turnCompleted(_ agent: AgentID, _ completion: OrchestratorTurnCompletion) {
         guard lead(agent) == nil, let id = leadID(of: agent),
               let item = lead(id)?.work(of: agent) else { return }
@@ -1079,6 +1207,8 @@ final class OrchestratorDesk {
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
             await noting?.value
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
+            let proof = await verifyCommit(agent, lead: id)
+            guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
             let server = self.server
             await note(id) { lead, now in
                 guard !lead.stopped, lead.work(of: agent)?.id == workID,
@@ -1086,6 +1216,16 @@ final class OrchestratorDesk {
                 if let item = lead[workID], item.brief != nil,
                    !lead.started(workID, thread: agent, model: item.model) { return }
                 lead.turnEnded(agent, text: text, pullRequest: nil, at: now)
+                guard !Self.record(proof, for: agent, in: &lead, at: now) else { return }
+                // Fallback details explain why followers hold; with no followers the turn's
+                // own report stays on the row.
+                guard lead.work.contains(where: { $0.after.contains(workID) }) else { return }
+                switch proof {
+                case .empty: Self.setDetail(OrchestratorWork.noCommitsDetail, for: agent, in: &lead)
+                case .mismatched: Self.setDetail(OrchestratorWork.offBranchDetail, for: agent, in: &lead)
+                case .unprovable: Self.setDetail(OrchestratorWork.unprovableDetail, for: agent, in: &lead)
+                case .verified, .none: break
+                }
             }
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
             await markReportSeen(agent, lead: id, completedStamp: completion.completedAt)
@@ -1238,12 +1378,24 @@ final class OrchestratorDesk {
                 guard await stillWanted() else { return false }
                 continue
             }
-            let modelNow = liveWork.model ?? server.state.agents.first { $0.id == agent }.flatMap { thread in
+            let modelNow = server.state.agents.first { $0.id == agent }.flatMap { thread in
                 thread.model.flatMap { $0.isEmpty ? nil : (thread.engine ?? .pi).qualified($0) }
-            } ?? item.model ?? currentModel
+            } ?? liveWork.model ?? item.model ?? currentModel
             let next = ProviderLimit.fallbacks(from: liveLead.fallbackModels, off: modelNow, available: available)
                 .first(where: { !attempted.contains($0) })
-            guard let next else { return await needsPerson(OrchestratorText.limitUnmoved) }
+            guard let next else {
+                // No model left to try: the worker waits for the person, but a proven
+                // commit still releases dependents.
+                let proof = await verifyCommit(agent, lead: id)
+                guard await stillWanted() else { return false }
+                await note(id) { lead, now in
+                    guard !lead.stopped, lead.work(of: agent)?.id == workID else { return }
+                    _ = Self.record(proof, for: agent, in: &lead, at: now)
+                }
+                let moved = await needsPerson(OrchestratorText.limitUnmoved)
+                if case .verified = proof, moved, lead(id)?.stopped == false { pump(id) }
+                return moved
+            }
             attempted.insert(next)
             await fallbackCheckpoint?(.beforeSwitch(next))
             guard await stillWanted(), let refreshedLead = lead(id),
@@ -1446,10 +1598,39 @@ final class OrchestratorDesk {
                 guard let site, let fresh = Self.callbackSite(of: agent, on: server), fresh == site,
                       let branch = fresh.branch, branch == link.headRefName else { return }
             }
-            guard seen != item.pullRequest || seen.merged else { return }
-            guard (try? await change(id, { lead, now in lead.pullRequestSeen(agent, seen, at: now) })) == true else { return }
-            await close(agent, of: id)
-            pump(id)
+            // A head adopts only when the live branch still contains it: a cached head from
+            // before a reset must never restore an invalidated commit. A contained new head
+            // supersedes the old verified one when it descends from it — or when the old one
+            // is gone from the branch, which is recovery, not an overwrite. Anything else
+            // (diverged, older, uncontained) fails closed on the recorded evidence.
+            var adopt: String? = nil
+            let checked = item.verifiedCommit
+            if let head = seen.head, GitWorktree.isCommitOID(head), head != checked,
+               let branch = item.branch,
+               let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path {
+                let decision = await Task.detached(priority: .userInitiated) {
+                    guard GitWorktree.branchContains(repo: repo, branch: branch, commit: head) else { return false }
+                    guard let verified = checked else { return true }
+                    if !GitWorktree.branchContains(repo: repo, branch: branch, commit: verified) { return true }
+                    return GitWorktree.isAncestor(repo: repo, ancestor: verified, commit: head)
+                }.value
+                if decision { adopt = head }
+            }
+            // An unchanged pull request with a newly verifiable head still reconciles.
+            guard seen != item.pullRequest || seen.merged || adopt != nil else { return }
+            let outcome = try? await change(id, { lead, now in
+                let merged = lead.pullRequestSeen(agent, seen, at: now)
+                // Revalidate after the awaits: same thread on the same branch, and the
+                // evidence we checked is still the evidence on record.
+                if let adopt, let live = lead.work(of: agent), live.threadID == agent,
+                   live.branch == item.branch, live.verifiedCommit == checked {
+                    lead.commitVerified(agent, commit: adopt)
+                }
+                return (merged, lead.work(of: agent)?.verifiedCommit != checked)
+            })
+            guard let outcome else { return }
+            if outcome.0 { await close(agent, of: id) }
+            if outcome.0 || outcome.1 { pump(id) }
         }
     }
 
@@ -1663,6 +1844,66 @@ final class OrchestratorDesk {
         }
     }
 
+    /// Work resting without a verified commit reconciles from safe evidence: a recorded pull-request head the
+    /// live branch still contains is adopted, otherwise its pull request is refreshed once per host run and its
+    /// checkout verified. What stays unprovable says so on its row, with what to do — never a silent wait.
+    private func reconcileUnverified(_ id: AgentID) async {
+        guard let current = lead(id), !current.stopped else { return }
+        let candidates = current.work.filter {
+            [.inReview, .needsYou].contains($0.state) && $0.branch != nil && $0.verifiedCommit == nil
+        }
+        guard !candidates.isEmpty else { return }
+        for item in candidates where item.pullRequest?.head != nil {
+            guard let thread = item.threadID,
+                  let head = item.pullRequest?.head, GitWorktree.isCommitOID(head),
+                  let branch = item.branch,
+                  let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path else { continue }
+            // A cached head adopts only while the branch contains it: after local ancestry loss
+            // the same head comes back every tick and must never restore what was invalidated.
+            let contains = await Task.detached(priority: .userInitiated) {
+                GitWorktree.branchContains(repo: repo, branch: branch, commit: head)
+            }.value
+            guard contains else { continue }
+            await note(id) { lead, _ in
+                // Revalidate after the await: same thread on the same branch, still unverified.
+                guard lead[item.id]?.threadID == thread, lead[item.id]?.branch == branch,
+                      lead[item.id]?.verifiedCommit == nil else { return }
+                lead.commitVerified(thread, commit: head)
+            }
+        }
+        let rest = (lead(id)?.work ?? []).filter {
+            [.inReview, .needsYou].contains($0.state) && $0.branch != nil && $0.verifiedCommit == nil && $0.pullRequest?.head == nil
+        }
+        guard !rest.isEmpty else { return }
+        Task {
+            for item in rest {
+                guard let thread = item.threadID else { continue }
+                if refreshedPRs.insert(thread).inserted {
+                    await server.pullRequestLinks?.refresh(thread)
+                    await noting?.value
+                }
+                guard let fresh = lead(id)?[item.id], fresh.threadID == thread, fresh.verifiedCommit == nil else { continue }
+                let proof = await verifyCommit(thread, lead: id)
+                switch proof {
+                case .verified:
+                    await note(id) { lead, now in
+                        guard lead[item.id]?.threadID == thread, lead[item.id]?.verifiedCommit == nil else { return }
+                        _ = Self.record(proof, for: thread, in: &lead, at: now)
+                    }
+                    pump(id)
+                case .empty where lead(id)?[item.id]?.detail != OrchestratorWork.noCommitsDetail:
+                    await note(id) { lead, _ in Self.setDetail(OrchestratorWork.noCommitsDetail, for: thread, in: &lead) }
+                case .mismatched where lead(id)?[item.id]?.detail != OrchestratorWork.offBranchDetail:
+                    await note(id) { lead, _ in Self.setDetail(OrchestratorWork.offBranchDetail, for: thread, in: &lead) }
+                case .unprovable where lead(id)?[item.id]?.detail != OrchestratorWork.unprovableDetail:
+                    await note(id) { lead, _ in Self.setDetail(OrchestratorWork.unprovableDetail, for: thread, in: &lead) }
+                case .verified, .empty, .mismatched, .unprovable, .none:
+                    break
+                }
+            }
+        }
+    }
+
     /// Once a minute, and as the host starts: work that waited out a restart, deleted threads, quiet ones, and news not delivered yet.
     func tick() async {
         server.queue.async { [server] in server.pruneReviewReports() }
@@ -1713,6 +1954,15 @@ final class OrchestratorDesk {
                     tell(leadAgent.id)
                     continue
                 }
+                if item.state == .working, item.brief == nil, agent.status == .idle || agent.status == .done {
+                    let workUpdatedAt = item.updatedAt.timeIntervalSince1970 * 1000
+                    if agent.lastFailure != nil || agent.completedAt.map({ $0 > workUpdatedAt }) == true {
+                        await recoverSettled(thread, item: item, worker: agent, lead: leadAgent.id)
+                    } else {
+                        await markContinuationPending(item, thread: thread, lead: leadAgent.id)
+                    }
+                    continue
+                }
                 guard !current.stopped, item.state == .working, agent.status != .blocked, !item.reminded,
                       item.reviews == nil || current.isCurrentReviewer(item) else { continue }
                 if lastSeen[thread] == nil { lastSeen[thread] = Date() }
@@ -1723,6 +1973,7 @@ final class OrchestratorDesk {
                     await note(leadAgent.id) { lead, now in lead.quiet(thread, minutes: Int(quiet / 60), at: now) }
                 }
             }
+            await reconcileUnverified(leadAgent.id)
             tell(leadAgent.id, reconcile: true)
             pump(leadAgent.id)
         }
@@ -1732,6 +1983,19 @@ final class OrchestratorDesk {
 
 /// A provider's limit, from the words of a failed turn.
 enum ProviderLimit {
+    /// Pi and some adapters report only the model ID, while a dispatched assignment retains `provider/id`. Keep the
+    /// provider from that assignment when the live ID confirms it; otherwise use the live model as authoritative.
+    static func confirmedModel(_ live: String?, requested: String?) -> String? {
+        guard let live, !live.isEmpty else { return requested.map(canonical) }
+        guard let requested, !requested.isEmpty else { return canonical(live) }
+        let actual = AgentEngine.parse(live)
+        let assigned = AgentEngine.parse(requested)
+        let assignedID = assigned.model.split(separator: "/").last.map(String.init)
+        let sameModel = actual.model == assigned.model
+            || (!actual.model.contains("/") && assignedID == actual.model)
+        return actual.engine == assigned.engine && sameModel ? canonical(requested) : canonical(live)
+    }
+
     static func isLimit(_ message: String) -> Bool {
         message.range(of: #"rate.?limit|usage.?limit|quota|too many requests|\b429\b|resource.?exhausted|out of (usage )?credits"#,
                       options: [.regularExpression, .caseInsensitive]) != nil

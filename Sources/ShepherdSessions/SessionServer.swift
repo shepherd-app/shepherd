@@ -9357,7 +9357,9 @@ public final class SessionServer: @unchecked Sendable {
                     return
                 }
                 // Reviews need RPC acceptance with the reserved operation, not a socket write.
-                if review == nil, let client = clients.values.first(where: { $0.agentID == agentID }) {
+                if review == nil, let client = clients.values.first(where: {
+                    $0.agentID == agentID && connection($0, speaksFor: agentID)
+                }) {
                     nextPeerDeliveryID += 1
                     let id = nextPeerDeliveryID
                     guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
@@ -11437,7 +11439,8 @@ public final class SessionServer: @unchecked Sendable {
     /// The branch card's Rename branch…, Switch branch… and Change base…: what Shepherd records for
     /// a worktree agent's branch and base, so the branch card and Delete Worktree act on the branch
     /// the worktree is really on. Only a worktree agent has them; nil leaves a field as it is.
-    public func setAgentWorktree(_ agentID: AgentID, branch: String? = nil, base: String? = nil) async throws {
+    /// `baseCommit` is the commit a new checkout actually started from, recorded once when it is made.
+    public func setAgentWorktree(_ agentID: AgentID, branch: String? = nil, base: String? = nil, baseCommit: String? = nil) async throws {
         try await mutateStateOffQueue { state in
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
@@ -11451,6 +11454,9 @@ public final class SessionServer: @unchecked Sendable {
             }
             if let base = base?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty {
                 state.agents[index].worktreeBase = base
+            }
+            if let baseCommit, GitWorktree.isCommitOID(baseCommit) {
+                state.agents[index].worktreeBaseCommit = baseCommit
             }
         }
     }

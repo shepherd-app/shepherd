@@ -90,6 +90,19 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         let brief = draft.brief.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !brief.isEmpty else { throw OrchestratorRefusal("Give the work a title and a brief.") }
         for id in draft.after where self[id] == nil { throw OrchestratorRefusal("There is no W\(id) to wait for.") }
+        var baseBranch: String?
+        if let asked = draft.baseBranch {
+            guard let valid = OrchestratorWork.validatedBaseBranch(asked) else {
+                throw OrchestratorRefusal("“\(asked)” isn’t a branch to start from. Name an existing branch, without options or revision syntax.")
+            }
+            baseBranch = valid
+        }
+        if baseBranch != nil, !draft.after.isEmpty {
+            throw OrchestratorRefusal("Give “\(title)” either after or baseBranch, not both: after builds on other work here, baseBranch starts from an existing branch.")
+        }
+        if baseBranch != nil, draft.reviews != nil {
+            throw OrchestratorRefusal("“\(title)” reviews W\(draft.reviews!), so it already starts from the change under review: leave baseBranch out.")
+        }
         if let target = draft.reviews {
             guard let index = work.firstIndex(where: { $0.id == target }) else { throw OrchestratorRefusal("There is no W\(target) to review.") }
             guard work[index].state == .inReview else { throw OrchestratorRefusal("W\(target) is already settled, so there is nothing to review. A review can only follow work that finished a turn.") }
@@ -118,6 +131,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         item.thinking = draft.thinking
         item.speed = draft.speed
         item.after = Array(Set(draft.after)).sorted()
+        item.baseBranch = baseBranch
         item.reviews = draft.reviews
         item.reviewingHead = draft.reviews.flatMap { self[$0]?.pullRequest?.head }
         work.append(item)
@@ -129,25 +143,46 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         stopped ? [] : work.filter { $0.state == .waiting && $0.threadID == nil && blocker(of: $0) == nil }
     }
 
-    /// The first thing `item` waits for, in words, or nil. Work it follows only has to have a branch to build on and a
-    /// thread that isn't writing to it: it need not be merged.
+    /// The first thing `item` waits for, in words, or nil. Work it follows need not be merged, but a turn that ended on
+    /// an error or before committing holds everything built on it: only a branch with a verified commit releases dependents.
     public func blocker(of item: OrchestratorWork) -> String? {
         for id in item.after {
             guard let earlier = self[id] else { continue }
             switch earlier.state {
-            case .merged, .done, .inReview: continue
+            case .merged, .done: continue
+            case .inReview:
+                if earlier.branch != nil, earlier.verifiedCommit == nil { return "Waiting for W\(id) (no verified commit yet)" }
+                continue
             case .waiting, .working: return "Waiting for W\(id)"
-            case .needsYou: return "Waiting for W\(id), which needs you"
+            case .needsYou:
+                if earlier.verifiedCommit != nil, earlier.branch != nil { continue }
+                return "Waiting for W\(id), which needs you"
             case .stopped, .failed: return "W\(id) didn’t finish"
             }
         }
         return nil
     }
 
-    /// The branch `item` starts from: the latest unmerged work it follows, or the work it reviews. Nil starts from the project's base.
+    /// The latest followed work with a verified commit to build on, if any.
+    private func verifiedParent(of item: OrchestratorWork) -> OrchestratorWork? {
+        item.after.reversed().compactMap { self[$0] }.first {
+            $0.branch != nil && $0.verifiedCommit != nil && ($0.state == .inReview || $0.state == .needsYou)
+        }
+    }
+
+    /// The branch `item` starts from: its own base, the latest followed work with a verified commit, or the work it
+    /// reviews. Nil starts from the project's base.
     public func base(of item: OrchestratorWork) -> String? {
         if let target = item.reviews { return item.reviewingHead ?? self[target]?.branch }
-        return item.after.reversed().compactMap { self[$0] }.first { $0.state == .inReview && $0.branch != nil }?.branch
+        if let base = item.baseBranch { return base }
+        return verifiedParent(of: item)?.branch
+    }
+
+    /// The commit a dependent's checkout must still contain when it starts from `base(of:)`: the verified tip of the
+    /// parent it builds on. Nil starts from a name alone (an explicit base, or a parent past verifying).
+    public func requiredCommit(of item: OrchestratorWork) -> String? {
+        guard item.reviews == nil, item.baseBranch == nil else { return nil }
+        return verifiedParent(of: item)?.verifiedCommit
     }
 
     /// Asked again as its thread is about to be made: false when it must not start after all. The thread is recorded before it
@@ -311,6 +346,34 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         tell(work[index].id, .failed, reason, at: now)
     }
 
+    /// The host verified the thread's branch carries `commit` beyond what it started from. What follows it may start.
+    /// Only a full commit id is evidence; anything else is ignored.
+    public mutating func commitVerified(_ thread: AgentID, commit: String) {
+        guard OrchestratorWork.isCommitOID(commit), let index = work.firstIndex(where: { $0.threadID == thread }) else { return }
+        work[index].verifiedCommit = commit
+        OrchestratorWork.clearVerificationDetail(&work[index])
+    }
+
+    /// The thread's branch no longer has its verified commit (reset or replaced): what follows it is held until it
+    /// verifies again. The lead hears, with what to do.
+    public mutating func invalidateCommit(_ thread: AgentID, at now: Date) {
+        guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].verifiedCommit != nil else { return }
+        work[index].verifiedCommit = nil
+        work[index].detail = "Its branch no longer has the verified commit"
+        work[index].updatedAt = now
+        tell(work[index].id, .failed,
+             "W\(work[index].id) “\(work[index].title)” no longer has its verified commit on its branch, so work after it is held. Have it commit and push again, or dispatch new work from its branch.", at: now)
+    }
+
+    /// Its branch is really called `name` now (renamed outside Shepherd): the record follows it, so verification and
+    /// dependents use the live name. Only a branch-shaped name is taken.
+    public mutating func reconcileBranch(_ thread: AgentID, to name: String, at now: Date) {
+        guard let index = work.firstIndex(where: { $0.threadID == thread }),
+              OrchestratorWork.validatedBaseBranch(name) == name, work[index].branch != name else { return }
+        work[index].branch = name
+        work[index].updatedAt = now
+    }
+
     /// Only the person can move it on (a question in its thread, or a limit with no approved model left).
     public mutating func needsPerson(_ thread: AgentID, _ reason: String, tellLead: Bool, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }), [.working, .waiting, .failed].contains(work[index].state) else { return }
@@ -343,6 +406,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func pullRequestSeen(_ thread: AgentID, _ seen: OrchestratorPullRequest, at now: Date) -> Bool {
         guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].kind == .change else { return false }
         let before = work[index].pullRequest
+        // A head is recorded, never adopted: only the desk verifies one, after checking the
+        // live branch still contains it — a cached head must never restore an invalidated commit.
         guard before != seen || (seen.merged && work[index].state != .merged) else { return false }
         guard work[index].state != .merged else { return false }
         let samePR = before?.url == seen.url && before?.number == seen.number
@@ -590,9 +655,11 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         public var after: [Int]
         /// Work this reviews.
         public var reviews: Int?
+        /// An existing branch or ref to start from. Never with `after` or `reviews`.
+        public var baseBranch: String?
 
         public init(title: String, brief: String, kind: Kind = .change, spaceID: SpaceID, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [Int] = [], reviews: Int? = nil) {
+                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [Int] = [], reviews: Int? = nil, baseBranch: String? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
@@ -602,6 +669,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
             self.speed = speed
             self.after = after
             self.reviews = reviews
+            self.baseBranch = baseBranch
         }
     }
 
@@ -622,6 +690,11 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var thinking: ThinkingLevel?
     public var speed: ServiceTier?
     public var after: [Int] = []
+    /// An existing branch or ref this started from instead of the project's base. Never with `after`.
+    public var baseBranch: String?
+    /// The tip its branch verifiably carried beyond what it started from: what releases work after it, and what a
+    /// dependent's checkout must still contain when it starts. A name alone is never evidence.
+    public var verifiedCommit: String?
     public var reviews: Int?
     /// Host-only bodies share a namespace with the target, even after one of the work rows ages out.
     public var reviewArchive: UUID?
@@ -679,6 +752,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         threadID = nil
         reviewOperations = nil
         branch = nil
+        verifiedCommit = nil
         set(.waiting, "", at: now)
     }
 
@@ -687,8 +761,42 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         return String(line.trimmingCharacters(in: CharacterSet(charactersIn: "#*- ").union(.whitespaces)).prefix(160))
     }
 
+    /// A full commit id (40 or 64 hex): the only shape stored as evidence. Mirrors `GitWorktree.isCommitOID`,
+    /// which this module cannot see.
+    public static func isCommitOID(_ value: String) -> Bool {
+        (value.count == 40 || value.count == 64) && value.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+
+    /// Row details the host sets when verification comes back negative. Cleared as soon as fresher evidence verifies.
+    public static let noCommitsDetail = "Its branch has no commits yet."
+    public static let offBranchDetail = "Its worktree is not on its branch — have it switch back."
+    public static let unprovableDetail = "No verified commit on its branch — have it push and open a pull request, or dispatch new work from its branch."
+
+    /// Drops a verification detail superseded by fresh evidence. Anything else on the row stays.
+    static func clearVerificationDetail(_ work: inout OrchestratorWork) {
+        if work.detail == noCommitsDetail || work.detail == offBranchDetail || work.detail == unprovableDetail { work.detail = "" }
+    }
+
+    /// The trimmed `ref` when it is safe to start a worktree from: shaped like a branch name, never flag-like
+    /// (`-...`), traversing (`..`), or carrying revision syntax (`@{`, `~`, `^`, `:`). Git itself stays the final
+    /// arbiter — an unknown but well-shaped ref fails safely when the worktree is made — so this only refuses what
+    /// no branch could be. Nil refuses.
+    public static func validatedBaseBranch(_ ref: String) -> String? {
+        let name = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 250, !name.hasPrefix("-"), !name.hasPrefix("/"), !name.hasSuffix("/"),
+              !name.hasSuffix("."), !name.hasSuffix(".lock"), name != "@",
+              !name.contains("//"), !name.contains(".."), !name.contains("@{") else { return nil }
+        guard !name.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
+        for scalar in name.unicodeScalars {
+            guard scalar.value >= 0x20, scalar.value != 0x7F, !"~^:?*[\\".unicodeScalars.contains(scalar) else { return nil }
+        }
+        guard !name.split(separator: "/").contains(where: { $0.hasPrefix(".") }) else { return nil }
+        return name
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, reviews, reviewRounds
+        case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, baseBranch, verifiedCommit
+        case reviews, reviewRounds
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, checksBeforeGap, reviewArchive, reviewStorageFailed
         case reviewSending, reviewOperations, reviewWrite, obsoleteReviewThrough
         case pullRequest, brief, reminded, createdAt, updatedAt
@@ -709,6 +817,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
         speed = try? c.decodeIfPresent(ServiceTier.self, forKey: .speed)
         after = try c.decodeIfPresent([Int].self, forKey: .after) ?? []
+        baseBranch = try c.decodeIfPresent(String.self, forKey: .baseBranch)
+        verifiedCommit = try c.decodeIfPresent(String.self, forKey: .verifiedCommit)
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
         reviewOperations = try c.decodeIfPresent([UUID].self, forKey: .reviewOperations)
         reviewSending = try c.decodeIfPresent(UUID.self, forKey: .reviewSending)

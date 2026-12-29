@@ -700,6 +700,7 @@ struct ThreadHostingTests {
             let request = try #require(requests.last)
             #expect(request.serviceTier == work.speed)
             #expect(request.thinking == (work.thinking ?? .medium))
+            #expect(request.thinkingPicked == (work.thinking != nil))
             #expect(request.initialPrompt?.hasPrefix(work.brief) == true)
             let env = try String(contentsOf: launched, encoding: .utf8)
             #expect(env.contains("SHEPHERD_CODEX_SERVICE_TIER=\(expected.rawValue)\n"))
@@ -736,6 +737,11 @@ struct ThreadHostingTests {
         }
         #expect(questions.count == 2)
         #expect(requests.count == 4)
+
+        tier = .fast
+        try await launch(.init(title: "Fast default effort", brief: "No effort pick", kind: .research, speed: .fast),
+                         expected: .fast, requireFast: true)
+        #expect(questions.count == 2)
 
         // No sign-in, no binding: refused before any approval even with a Fast default.
         #expect(FileManager.default.createFile(atPath: codex.folder.appendingPathComponent("signed-out").path, contents: nil))

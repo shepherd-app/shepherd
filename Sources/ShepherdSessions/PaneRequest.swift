@@ -19,6 +19,9 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var worktreeFetchFirst: Bool?
     /// Host-only assertion on a new review checkout, checked before its harness starts.
     var requiredReviewHead: String?
+    /// Host-only assertion on a new worktree: its base must still contain this commit (an orchestrator parent's
+    /// verified tip). Checked when the checkout is made; the add fails with nothing left behind when it does not.
+    var requiredBaseCommit: String?
     public var worktreeBranch: String?
     /// `worktreeBranch` exists (local, or "origin/x"): the new worktree checks it out as it is.
     public var worktreeBranchExists = false
@@ -99,7 +102,18 @@ public struct RemoteCreateAgentRequest: Sendable {
 /// wire verbatim.
 public struct RemoteCreateAgentError: Error, Sendable {
     public let message: String
-    public init(_ message: String) { self.message = message }
+    /// Host-only context for the desk. Only the message crosses the wire.
+    let cause: NativeStartCause?
+
+    public init(_ message: String) {
+        self.message = message
+        cause = nil
+    }
+
+    init(_ failure: AgentStartFailure) {
+        message = failure.message
+        cause = failure.cause
+    }
 }
 import ShepherdCore
 import ShepherdProtocol

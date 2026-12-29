@@ -49,6 +49,7 @@ extension RPCThreadState {
         private let timeout: TimeInterval
         private let withdrawFailedOpening: Bool
         private let permitsOpening: (@Sendable () -> Bool)?
+        private let startingTurnSequence: Int
         private var deadline = UUID()
         private var waiting = false
         private var served = false
@@ -61,6 +62,7 @@ extension RPCThreadState {
             timeout = launch.timeout
             withdrawFailedOpening = launch.withdrawFailedOpening
             permitsOpening = launch.permitsOpening
+            startingTurnSequence = thread.turnSequence
             self.thread = thread
             events.yield(.pending)
             arm()
@@ -117,6 +119,7 @@ extension RPCThreadState {
         func retired(_ operation: UUID) {
             guard operation == openingID else { return }
             if command != nil { finish(.handled) }
+            else if let thread, thread.turnSequence > startingTurnSequence { finish(.working) }
             else { finish(.failed("The harness accepted the opening message but did not confirm a turn.")) }
         }
 
