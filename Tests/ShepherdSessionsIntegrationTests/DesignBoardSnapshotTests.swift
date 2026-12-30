@@ -16,7 +16,7 @@ struct DesignBoardSnapshotTests {
     static let card = #"<div data-el="Checkout funnel" style="width: 390px; height: 844px;"><h2>Checkout funnel</h2><dc-import name="Part"></dc-import></div>"#
     static let piece = #"<div>Part</div>"#
 
-    private func design(_ h: ScratchServer) async throws -> DesignID {
+    private func design(_ h: ScratchServer, supportBytes: Int = 0) async throws -> DesignID {
         let id = DesignID()
         _ = try await h.server.createDesign(Design(id: id, name: "Checkout", agentID: nil, createdAt: 1_000))
         _ = try await h.server.writeDesignBoard(id, path: Self.board, source: DesignTests.board(root: Self.card))
@@ -25,7 +25,16 @@ struct DesignBoardSnapshotTests {
             Self.board.rawValue: .object(["x": .number(0), "y": .number(0), "w": .number(390), "h": .number(844)]),
             Self.part.rawValue: .object(["x": .number(470), "y": .number(0), "w": .number(200), "h": .number(100)]),
         ])]))
+        if supportBytes > 0 {
+            let folder = try #require(h.server.designs.projectFolder(for: id))
+            try Data(repeating: 0x41, count: supportBytes).write(to: folder.appendingPathComponent("notes.css"))
+        }
         return id
+    }
+
+    private func show(_ h: ScratchServer, _ pi: PiAgent, _ design: DesignID) async throws -> UUID {
+        let answer = try await h.server.showDesignBoard(agentID: pi.agent.id, designID: design, path: Self.board, source: nil, title: nil)
+        return try #require(answer.lookedAt?.payload)
     }
 
     private func drawing(_ h: ScratchServer) {
@@ -215,5 +224,130 @@ struct DesignBoardSnapshotTests {
         payload.sourceSHA = nil
         try await h.server.designReferencePayloads.save(payload)
         #expect(await h.server.designBoardSnapshot(agentID: pi.agent.id, payloadID: id) == nil)
+    }
+
+    @Test func shownCopyWithoutGrantServesAndGrantsNothing() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        drawing(h)
+        let pi = try await PiAgent.launch(on: h)
+        let design = try await design(h)
+        let copy = try await show(h, pi, design)
+        #expect(h.server.state.agents.first { $0.id == pi.agent.id }?.designGrants.isEmpty == true, "a card never adds a grant")
+        let snap = try #require(await h.server.designBoardSnapshot(agentID: pi.agent.id, payloadID: copy))
+        #expect(snap.payload.shown == true)
+        #expect(snap.files.sources[Self.board] == DesignTests.board(root: Self.card))
+        #expect(h.server.state.agents.first { $0.id == pi.agent.id }?.designGrants.isEmpty == true, "reading issues no grant either")
+    }
+
+    @Test func shownAccessRequiresOrdinaryDesignUse() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let design = try await design(h)
+        let state = h.server.state
+        let me = try #require(state.agents.first { $0.id == pi.agent.id })
+        #expect(SessionServer.allowsOrdinaryDesignToolUse(me, in: state), "ordinary and lead chats pass")
+        var owned = me
+        owned.designID = design
+        #expect(!SessionServer.allowsOrdinaryDesignToolUse(owned, in: state), "a design's agent fails")
+        var coordinated = me
+        coordinated.coordinatorFor = ProjectID()
+        #expect(!SessionServer.allowsOrdinaryDesignToolUse(coordinated, in: state), "a coordinator fails")
+        var watched = me
+        watched.automationOrigin = AutomationOrigin(automationID: AutomationID())
+        var withWatched = state
+        withWatched.agents.append(watched)
+        #expect(!SessionServer.allowsOrdinaryDesignToolUse(watched, in: withWatched), "an automation fails")
+    }
+
+    @Test func foreignReferenceFails() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        drawing(h)
+        let pi = try await PiAgent.launch(on: h)
+        let design = try await design(h)
+        let copy = try await show(h, pi, design)
+        var payload = try #require(await h.server.designReferencePayloads.load(agentID: pi.agent.id, payload: copy))
+        let remote = try #require(DesignReference(host: .remote(UUID()), designID: design, board: Self.board, revision: payload.revision))
+        payload.reference = remote
+        try await h.server.designReferencePayloads.save(payload)
+        #expect(await h.server.designBoardSnapshot(agentID: pi.agent.id, payloadID: copy) == nil)
+    }
+
+    @Test func chunkedSnapshotRoundtripBelowFrameLimits() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        drawing(h)
+        let pi = try await PiAgent.launch(on: h)
+        let design = try await design(h, supportBytes: 1_100_000)
+        let copy = try await show(h, pi, design)
+        let service = RemoteDesignService(server: h.server)
+        guard case .referenceBoardSnapshot(let payload, files: let inline) =
+                try await service.answer(.referenceBoardSnapshot(agentID: pi.agent.id, payloadID: copy)) else {
+            Issue.record("wrong result"); return
+        }
+        #expect(inline == nil, "encoded files past one chunk budget defer to pieces")
+        var wire = Data()
+        var expected: (sha: String, total: Int)?
+        var frames = 0
+        repeat {
+            let result = try await service.answer(.referenceBoardSnapshotChunk(agentID: pi.agent.id, payloadID: copy, offset: wire.count))
+            guard case .chunk(let piece) = result else { Issue.record("wrong piece"); return }
+            #expect(piece.offset == wire.count)
+            #expect(expected.map { $0 == (piece.sha256, piece.total) } ?? true)
+            expected = (piece.sha256, piece.total)
+            let frame = try NDJSON.encode(RemoteReply.design(id: 1, result: result))
+            #expect(frame.count - 1 <= NDJSON.maxPayloadBytes, "every real frame fits the remote frame")
+            frames += frame.count - 1
+            wire.append(piece.data)
+        } while wire.count < expected!.total
+        #expect(frames > NDJSON.maxPayloadBytes, "the frames total past 1 MiB without moving any limit")
+        #expect(FleetSyncProtocol.hash(wire) == expected?.sha)
+        let files = try BoardSnapshotWire.decode(wire)
+        #expect(files.boards == [Self.board])
+        #expect(files.support["notes.css"]?.count == 1_100_000)
+        guard case .referenceKept(let fresh, _, _) = try await service.answer(.referenceKept(agentID: pi.agent.id, payloadID: copy)) else {
+            Issue.record("wrong recheck"); return
+        }
+        #expect(fresh.id == payload.id && fresh.sourceSHA == payload.sourceSHA)
+    }
+
+    @Test func revocationBetweenChunksAborts() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        drawing(h)
+        let pi = try await PiAgent.launch(on: h)
+        let design = try await design(h, supportBytes: 300_000)
+        let copy = try await sendBoard(h, pi, design)
+        let service = RemoteDesignService(server: h.server)
+        guard case .chunk(let first) = try await service.answer(.referenceBoardSnapshotChunk(agentID: pi.agent.id, payloadID: copy, offset: 0)) else {
+            Issue.record("wrong piece"); return
+        }
+        #expect(first.total > RemoteProtocol.designChunkBytes)
+        await h.server.withdrawDesignReferences([copy], from: pi.agent.id)
+        await #expect(throws: (any Error).self) {
+            try await service.answer(.referenceBoardSnapshotChunk(agentID: pi.agent.id, payloadID: copy, offset: first.data.count))
+        }
+    }
+
+    @Test func tamperBetweenChunksAborts() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        drawing(h)
+        let pi = try await PiAgent.launch(on: h)
+        let design = try await design(h, supportBytes: 300_000)
+        let copy = try await show(h, pi, design)
+        let service = RemoteDesignService(server: h.server)
+        guard case .chunk(let first) = try await service.answer(.referenceBoardSnapshotChunk(agentID: pi.agent.id, payloadID: copy, offset: 0)) else {
+            Issue.record("wrong piece"); return
+        }
+        let (folder, name, bytes) = try await keptSource(h, pi.agent.id, copy)
+        var altered = bytes
+        altered[altered.startIndex] ^= 0xFF
+        try altered.write(to: folder.appendingPathComponent(name), options: .atomic)
+        await #expect(throws: (any Error).self) {
+            try await service.answer(.referenceBoardSnapshotChunk(agentID: pi.agent.id, payloadID: copy, offset: first.data.count))
+        }
     }
 }
