@@ -69,6 +69,8 @@ extension ShepherdViewModel {
             rowVisibility: { [weak self] in self?.mentionPictureVisibility($0, visible: $1, consumer: $2) },
             open: { [weak self] in self?.openDesignReference($0) },
             showBeside: { [weak self] in self?.showBoardBeside(.local(agentID), $0) },
+            fullScreen: { [weak self] in self?.showBoardBeside(.local(agentID), $0, fullScreen: true) },
+            original: remote.original,
             settle: remote.settle,
             attach: { [weak self] reference in
                 guard let self else { return }
@@ -85,7 +87,8 @@ extension ShepherdViewModel {
                     self.remoteActionError = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 }
             },
-            startDesign: { [weak self] in self?.openNewDesign() })
+            startDesign: { [weak self] in self?.openNewDesign() },
+            boardSnapshot: remote.boardSnapshot)
         if let host = localHost {
             // Every design's rows: the host reads them all (`mentionCatalog`).
             let library = host.designs
@@ -180,12 +183,16 @@ extension ShepherdViewModel {
     /// the card shows so here too).
     func paneBoard(_ owner: SidePaneOwner) -> DesignReferenceChips.Board? {
         guard let shown = subagentInspector.boards[owner] else { return nil }
-        // Only the chips the thread already has: a view's read never makes them.
-        let chips: DesignReferenceChips? = switch owner {
-        case .local(let id): referenceChips[id]
-        case .remote(let ref): remoteReferenceChips[ref]
+        return shown.copy.flatMap { paneReferences(owner)?.boards[$0] } ?? shown
+    }
+
+    /// Only the chips the thread already has. Reading the pane never creates a thread.
+    func paneReferences(_ owner: SidePaneOwner) -> DesignReferenceChips? {
+        guard settings.designToolEnabled else { return nil }
+        switch owner {
+        case .local(let id): return referenceChips[id]
+        case .remote(let ref): return remoteReferenceChips[ref]
         }
-        return shown.copy.flatMap { chips?.boards[$0] } ?? shown
     }
 
     /// The Design tab's Discard and Apply to design, on a board the agent drew.

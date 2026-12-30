@@ -78,6 +78,8 @@ enum RemoteDesignSamples {
         .referencePicture(agentID: AgentID(rawValue: "thread"), payloadID: comment, offset: 262_144),
         .referenceFreshness(DesignReference(designID: design, board: board, revision: 7)!),
         .referenceLookedAt(agentID: AgentID(rawValue: "thread"), ref: "shepherd-design-ref://local/design-1/A@7", aspects: [.summary]),
+        .referenceBoardSnapshot(agentID: AgentID(rawValue: "thread"), payloadID: comment),
+        .referenceBoardSnapshotChunk(agentID: AgentID(rawValue: "thread"), payloadID: comment, offset: 3),
         .settleBoardProposal(agentID: AgentID(rawValue: "thread"), payloadID: comment, accept: true),
         .threadNotes(designID: design),
         .removeThreadNote(designID: design, noteID: comment),
@@ -154,6 +156,8 @@ enum RemoteDesignSamples {
         .referenceFreshness(.current),
         .referenceLookedAt(DesignReferenceLookedAt.make(keptPayload, aspects: [.summary])),
         .referenceLookedAt(nil),
+        .referenceBoardSnapshot(keptPayload, files: DesignExportFiles(index: index, boards: [board], members: [board], sources: [board: "<x-dc></x-dc>"])),
+        .referenceBoardSnapshot(keptPayload, files: nil),
         .referencePinned(RemoteDesignReferencePin(reference: DesignReference(designID: design, board: board, revision: 7)!,
                                                   label: "Checkout funnel › A · Funnel first", design: "Checkout funnel",
                                                   boardTitle: "A · Funnel first", pageTitle: nil, elementLabel: nil, elementName: nil,
@@ -220,7 +224,7 @@ struct RemoteDesignMessageTests {
         case .list, .index, .boards, .file, .asset, .comments, .addComment, .replyToComment, .resolveComment, .writeBoards,
              .updateIndex, .duplicateBoard, .restoreVersions, .system, .watch, .create, .sendMarkup, .settleProposals,
              .delete, .undoDelete, .ensureAgent, .duplicate, .removeFromRecents, .systemFile, .renameSystem, .duplicateSystem,
-             .deleteSystem, .resyncSystem, .buildSystem, .deleteSystemBuild, .pinReference, .referenceKept, .referencePicture, .referenceFreshness, .referenceLookedAt, .importBegin, .importChunk, .importFinish, .importCancel, .importPrepare, .importConfirm, .importDiscard, .mentionCatalog, .settleBoardProposal, .threadNotes, .removeThreadNote,
+             .deleteSystem, .resyncSystem, .buildSystem, .deleteSystemBuild, .pinReference, .referenceKept, .referencePicture, .referenceFreshness, .referenceLookedAt, .referenceBoardSnapshot, .referenceBoardSnapshotChunk, .importBegin, .importChunk, .importFinish, .importCancel, .importPrepare, .importConfirm, .importDiscard, .mentionCatalog, .settleBoardProposal, .threadNotes, .removeThreadNote,
              .gitState, .gitPreview, .gitShare, .gitOpen, .gitCommit, .gitPush, .gitPull, .gitDropMerge, .gitResolveMerge, .gitStopMerge:
             Wire.caseName(request)
         }
@@ -230,15 +234,15 @@ struct RemoteDesignMessageTests {
         switch result {
         case .listing, .index, .files, .chunk, .comments, .comment, .written, .boardsWritten, .duplicated, .system, .created,
              .markupSent, .proposalsSettled, .deleted, .agent, .designDuplicated, .systemChanged, .systemSynced,
-             .referencePinned, .importStarted, .referenceKept, .referenceFreshness, .referenceLookedAt, .ok, .threadNotes,
+             .referencePinned, .importStarted, .referenceKept, .referenceFreshness, .referenceLookedAt, .referenceBoardSnapshot, .ok, .threadNotes,
              .gitState, .gitPreview, .gitOpened, .gitPulled, .importPrepared, .importFailed, .mentionCatalog:
             Wire.caseName(result)
         }
     }
 
     @Test func samplesCoverEveryCase() {
-        #expect(Set(S.requests.map(Self.caseName)).count == 56)
-        #expect(Set(S.results.map(Self.caseName)).count == 32)
+        #expect(Set(S.requests.map(Self.caseName)).count == 58)
+        #expect(Set(S.results.map(Self.caseName)).count == 33)
     }
 
     @Test(arguments: S.pushes)
@@ -293,7 +297,7 @@ struct RemoteDesignMessageTests {
                 #expect(request.capability == RemoteProtocol.designReferencesCapability)
                 #expect(!request.writes)
                 #expect(request.designID == S.design)
-            case .referenceKept, .referencePicture, .referenceLookedAt, .mentionCatalog:
+            case .referenceKept, .referencePicture, .referenceLookedAt, .referenceBoardSnapshot, .referenceBoardSnapshotChunk, .mentionCatalog:
                 #expect(request.capability == RemoteProtocol.designReferencesCapability)
                 #expect(!request.writes)
                 #expect(request.designID == nil)

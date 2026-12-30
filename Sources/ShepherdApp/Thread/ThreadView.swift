@@ -502,6 +502,8 @@ struct ThreadView: View {
         // The tray's controls: it changes only when the thread is switched to or away from (and
         // when the host's support does), and redraws the tray's rows.
         .environment(\.threadActionsEnabled, active && store.supports("subagents"))
+        // Inline boards draw live only while the thread is on screen.
+        .environment(\.threadBoardExplorerActive, active)
         // The images the host names, fetched on demand; pressing one opens the viewer (set once per window).
         .environment(\.threadImages, store.supportedActions.contains("images") ? store.images : nil)
         .transformEnvironment(\.viewImages) { opener in

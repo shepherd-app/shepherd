@@ -410,6 +410,149 @@ import Testing
         #expect(lead.awaitingAttention.isEmpty)
     }
 
+    func holdFixture() throws -> (OrchestratorLead, [Int], Int, AgentID) {
+        var lead = OrchestratorLead()
+        var dependents: [Int] = []
+        for (index, name) in ["A", "B", "C"].enumerated() {
+            let thread = AgentID()
+            let id = try lead.add(.init(title: name, brief: "Do it", spaceID: space), at: now)
+            _ = lead.claim(id, thread: thread, branch: name, at: now)
+            _ = lead.started(id, thread: thread, model: nil)
+            lead.turnEnded(thread, text: "Opened", pullRequest: .init(
+                number: index + 1, url: name, merged: false, head: "head\(index)", checks: .absent, availability: .open), at: now)
+            dependents.append(id)
+        }
+        let workerThread = AgentID()
+        let worker = try lead.add(.init(title: "Worker", brief: "Do it", spaceID: space), at: now)
+        _ = lead.claim(worker, thread: workerThread, branch: "worker", at: now)
+        return (lead, dependents, worker, workerThread)
+    }
+
+    @Test func verificationHoldLinksThreeDependentsToOnePendingWorker() throws {
+        var (lead, dependents, worker, _) = try holdFixture()
+        #expect(lead[worker]?.isPending == true)
+        for (offset, id) in dependents.enumerated() {
+            try lead.markReview(id, head: "head\(offset)", action: .verifying,
+                                evidence: "Waiting on integration", waitingOn: worker, at: now)
+            #expect(lead.reviewStage(for: id, agents: []) == .waitingOnWork)
+            #expect(lead[id]?.state == .inReview)
+        }
+        // Re-marking moves or clears the link; the hold never settles the work itself.
+        try lead.markReview(dependents[0], head: "head0", action: .verifying, evidence: "Waiting on integration",
+                            waitingOn: dependents[1], at: now)
+        #expect(lead[dependents[0]]?.reviewMark?.waitingOn == dependents[1])
+        try lead.markReview(dependents[0], head: "head0", action: .verifying, evidence: "Running suite", at: now)
+        #expect(lead[dependents[0]]?.reviewMark?.waitingOn == nil)
+        #expect(lead.reviewStage(for: dependents[0], agents: []) == .verifying)
+    }
+
+    @Test func verificationHoldValidationRejectsSelfUnknownCyclesAndOtherActions() throws {
+        var (lead, dependents, worker, _) = try holdFixture()
+        let (a, b, c) = (dependents[0], dependents[1], dependents[2])
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.markReview(a, head: "head0", action: .verifying, evidence: "Hold", waitingOn: a, at: now)
+        }
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.markReview(a, head: "head0", action: .verifying, evidence: "Hold", waitingOn: 99, at: now)
+        }
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.markReview(a, head: "stale", action: .verifying, evidence: "Hold", waitingOn: worker, at: now)
+        }
+        for action in [OrchestratorReviewMark.Action.changesRequested, .readyToMerge] {
+            #expect(throws: OrchestratorRefusal.self) {
+                try lead.markReview(a, head: "head0", action: action, evidence: "Hold", proof: .local, waitingOn: worker, at: now)
+            }
+        }
+        try lead.markReview(a, head: "head0", action: .verifying, evidence: "Hold", waitingOn: b, at: now)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.markReview(b, head: "head1", action: .verifying, evidence: "Hold", waitingOn: a, at: now)
+        }
+        try lead.markReview(b, head: "head1", action: .verifying, evidence: "Hold", waitingOn: c, at: now)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.markReview(c, head: "head2", action: .verifying, evidence: "Hold", waitingOn: a, at: now)
+        }
+        #expect(lead[a]?.reviewMark?.waitingOn == b && lead[b]?.reviewMark?.waitingOn == c)
+        #expect(lead[c]?.reviewMark == nil)
+    }
+
+    @Test func workerFailureResurfacesHoldsWithoutSettlingThem() throws {
+        var (lead, dependents, worker, workerThread) = try holdFixture()
+        for (offset, id) in dependents.enumerated() {
+            try lead.markReview(id, head: "head\(offset)", action: .verifying, evidence: "Waiting on integration", waitingOn: worker, at: now)
+        }
+        lead.updates.removeAll()
+        #expect(lead.unattended().map(\.id).sorted() == dependents)
+        lead.couldNotStart(worker, thread: workerThread, "Host lost", at: now)
+        for id in dependents {
+            #expect(lead[id]?.state == .inReview)
+            #expect(lead[id]?.reviewMark?.waitingOn == worker)
+            #expect(lead[id]?.reminded == false)
+        }
+        lead.updates.removeAll()
+        #expect(Set(lead.awaitingAttention.map(\.id)).isSuperset(of: dependents))
+    }
+
+    @Test func workerCompletionResurfacesHoldsWithoutApprovingThem() throws {
+        var (lead, dependents, worker, workerThread) = try holdFixture()
+        for (offset, id) in dependents.enumerated() {
+            try lead.markReview(id, head: "head\(offset)", action: .verifying, evidence: "Waiting on integration", waitingOn: worker, at: now)
+        }
+        lead.updates.removeAll()
+        _ = lead.unattended()
+        _ = lead.started(worker, thread: workerThread, model: nil)
+        lead.turnEnded(workerThread, text: "Opened", pullRequest: .init(
+            number: 9, url: "worker", merged: false, head: "whead", checks: .absent, availability: .open), at: now)
+        for id in dependents {
+            #expect(lead[id]?.state == .inReview)
+            #expect(lead.reviewStage(for: id, agents: []) == .waitingOnWork)
+            #expect(lead[id]?.reminded == false)
+        }
+        lead.updates.removeAll()
+        _ = lead.unattended()
+        var seen = OrchestratorPullRequest(number: 9, url: "worker", merged: false, head: "whead", checks: .passed, availability: .open)
+        lead.pullRequestSeen(workerThread, seen, at: now)
+        seen.merged = true
+        let mergedNews = lead.pullRequestSeen(workerThread, seen, at: now)
+        #expect(mergedNews)
+        for id in dependents {
+            #expect(lead[id]?.state == .inReview, "a settled dependency never merges its waiters")
+            #expect(lead[id]?.reviewMark?.action == .verifying)
+            #expect(lead[id]?.reminded == false)
+        }
+    }
+
+    @Test func verificationHoldSurvivesRestartButNotStaleHeads() throws {
+        var (lead, dependents, worker, workerThread) = try holdFixture()
+        _ = lead.started(worker, thread: workerThread, model: nil)
+        lead.turnEnded(workerThread, text: "Opened", pullRequest: .init(
+            number: 9, url: "worker", merged: false, head: "whead", checks: .absent, availability: .open), at: now)
+        for (offset, id) in dependents.enumerated() {
+            try lead.markReview(id, head: "head\(offset)", action: .verifying, evidence: "Waiting on integration", waitingOn: worker, at: now)
+        }
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        for id in dependents {
+            #expect(lead[id]?.reviewMark?.waitingOn == worker)
+            #expect(lead.reviewStage(for: id, agents: []) == .waitingOnWork)
+        }
+        let restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(restored == lead)
+        // The worker moves on: the link stays, and the waiters hear again.
+        lead.updates.removeAll()
+        _ = lead.unattended()
+        lead.pullRequestSeen(workerThread, .init(number: 9, url: "worker", merged: false, head: "whead2",
+                                                checks: .absent, availability: .open), at: now)
+        for id in dependents {
+            #expect(lead[id]?.reviewMark?.waitingOn == worker)
+            #expect(lead[id]?.reminded == false)
+        }
+        // A waiter's own new head clears its hold like any other mark.
+        let waiter = try #require(lead[dependents[0]]?.threadID)
+        lead.pullRequestSeen(waiter, .init(number: 1, url: "A", merged: false, head: "head0b",
+                                          checks: .absent, availability: .open), at: now)
+        #expect(lead[dependents[0]]?.reviewMark == nil)
+        #expect(lead.reviewStage(for: dependents[0], agents: []) == .awaitingReview)
+    }
+
     @Test func remoteReviewerIsCurrentForVerifiedPinnedHead() throws {
         var lead = OrchestratorLead()
         let producer = try lead.add(.init(title: "Ship", brief: "Run", spaceID: space, host: "Studio"), at: now)

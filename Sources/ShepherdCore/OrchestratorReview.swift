@@ -1,8 +1,9 @@
 import Foundation
 
-/// A presentation refinement, never a dependency or settlement state.
+/// A presentation refinement, never a settlement state. `waitingOnWork` presents the lead's own declared
+/// verification link, not an automatic dependency: the work stays `inReview` until the lead moves it on.
 public enum OrchestratorReviewStage: String, Sendable {
-    case awaitingReview, reviewing, changesRequested, verifying, readyToMerge, merged
+    case awaitingReview, reviewing, changesRequested, verifying, waitingOnWork, readyToMerge, merged
     case noPullRequest, closed, failed, checksFailed
 }
 
@@ -24,6 +25,17 @@ public struct OrchestratorReviewMark: Hashable, Codable, Sendable {
     public let head: String
     public let action: Action
     public let evidence: String
+    /// Only with `verifying`: the other work on this lead whose completion the verification waits on.
+    /// A declared hold, never approval, and never evidence that anything runs. Missing on older marks.
+    public let waitingOn: Int?
+
+    public init(proof: Proof?, head: String, action: Action, evidence: String, waitingOn: Int? = nil) {
+        self.proof = proof
+        self.head = head
+        self.action = action
+        self.evidence = evidence
+        self.waitingOn = waitingOn
+    }
 }
 
 extension OrchestratorLead {
@@ -47,13 +59,13 @@ extension OrchestratorLead {
         guard let mark = item.reviewMark, mark.head == pull.head else { return .awaitingReview }
         switch mark.action {
         case .changesRequested: return .changesRequested
-        case .verifying: return .verifying
+        case .verifying: return mark.waitingOn == nil ? .verifying : .waitingOnWork
         case .readyToMerge: return pull.allowsReadiness(mark.proof) ? .readyToMerge : .awaitingReview
         }
     }
 
     public mutating func markReview(_ id: Int, head: String, action: OrchestratorReviewMark.Action,
-                                    evidence: String, proof: OrchestratorReviewMark.Proof? = nil, at now: Date) throws(OrchestratorRefusal) {
+                                    evidence: String, proof: OrchestratorReviewMark.Proof? = nil, waitingOn: Int? = nil, at now: Date) throws(OrchestratorRefusal) {
         let note = OrchestratorWork.firstLine(evidence)
         guard !stopped, let index = work.firstIndex(where: { $0.id == id }), work[index].state == .inReview,
               let pull = work[index].pullRequest, !pull.merged, pull.availability != .closed,
@@ -66,12 +78,38 @@ extension OrchestratorLead {
         guard action != .readyToMerge || pull.allowsReadiness(proof) else {
             throw OrchestratorRefusal("Readiness requires a fresh open non-draft PR, no failed, unknown or pending checks, and proof: github (all passed) or local (name actual passing checks on this head).")
         }
+        if let waitingOn {
+            guard action == .verifying else {
+                throw OrchestratorRefusal("waitingOn links a verifying hold to the work it waits on; changesRequested and readyToMerge stand on their own head.")
+            }
+            guard waitingOn != id else { throw OrchestratorRefusal("W\(id) cannot wait on itself.") }
+            guard self[waitingOn] != nil else { throw OrchestratorRefusal("There is no W\(waitingOn) on this lead to wait on.") }
+            var seen: Set<Int> = [id]
+            var cursor = waitingOn
+            while let next = self[cursor]?.reviewMark?.waitingOn {
+                guard seen.insert(next).inserted else {
+                    throw OrchestratorRefusal("Waiting on W\(waitingOn) would cycle back to W\(id).")
+                }
+                cursor = next
+            }
+        }
         retireWaitingReviews(of: id, at: now)
-        let sameAction = work[index].reviewMark?.action == action
-        work[index].reviewMark = .init(proof: proof, head: head, action: action, evidence: note)
-        if sameAction { return }
+        let mark = OrchestratorReviewMark(proof: proof, head: head, action: action, evidence: note, waitingOn: waitingOn)
+        let unchanged = work[index].reviewMark == mark
+        work[index].reviewMark = mark
+        if unchanged { return }
         work[index].updatedAt = now
         work[index].reminded = false
+        rearmVerificationWaiters(of: id, at: now)
+    }
+
+    /// Verification linked to `target` names it, so when it moves its waiters hear again. This only re-arms
+    /// the reminder; it never approves, merges or dispatches anything.
+    mutating func rearmVerificationWaiters(of target: Int, at now: Date) {
+        for i in work.indices where work[i].reviewMark?.waitingOn == target {
+            work[i].reminded = false
+            work[i].updatedAt = now
+        }
     }
 
     mutating func invalidateReview(of id: Int, preserveDelivery: Bool = false) {
@@ -117,6 +155,7 @@ extension OrchestratorLead {
         if work[index].reviewMark?.action == .readyToMerge {
             work[index].reviewMark = nil
         }
+        rearmVerificationWaiters(of: work[index].id, at: work[index].updatedAt)
     }
 
     public mutating func pullRequestAbsent(_ thread: AgentID) {
@@ -125,6 +164,7 @@ extension OrchestratorLead {
         invalidateReview(of: work[index].id)
         work[index].checksBeforeGap = nil
         work[index].pullRequest = nil
+        rearmVerificationWaiters(of: work[index].id, at: work[index].updatedAt)
     }
 
     /// Revision identity alone doesn't guarantee that a queued reviewer can ever start.

@@ -423,3 +423,13 @@ struct AutomationModelTests {
         #expect(state.automations.isEmpty)
     }
 }
+
+@Suite("Orchestrator work coding")
+struct OrchestratorWorkCodingTests {
+    @Test func aRetainedCheckoutPathRoundTripsAndDefaultsToNil() throws {
+        var work = try Fixture.decode(OrchestratorWork.self, #"{"id":1,"title":"t","spaceID":"s","createdAt":1,"updatedAt":1}"#)
+        #expect(work.retainedCheckoutPath == nil, "older states keep no path")
+        work.retainedCheckoutPath = "/tmp/shop-worker"
+        #expect(try Fixture.roundTrip(work).retainedCheckoutPath == "/tmp/shop-worker")
+    }
+}

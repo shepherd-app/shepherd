@@ -260,8 +260,10 @@ struct DesignReferenceService: Sendable {
                 payload.height = entry?.h
                 payload.boardSHA = first.source.sha256
                 let name = DesignReferenceFileNames.source(pinned)
-                sources[name] = Data(first.source.source.utf8)
-                payload.source = .init(name: name, bytes: first.source.source.utf8.count)
+                let keptData = Data(first.source.source.utf8)
+                sources[name] = keptData
+                payload.source = .init(name: name, bytes: keptData.count)
+                payload.sourceSHA = FleetHash(of: keptData).hex
                 request.boards = [.init(path: board, source: first.source.source, isCurrent: first.isCurrent,
                                         picture: DesignReferenceFileNames.image(pinned), html: DesignReferenceFileNames.html(pinned))]
                 if pinned.element != nil {
@@ -471,6 +473,134 @@ struct DesignReferenceService: Sendable {
         let compared = heldAll ? current : current.filter { board in held.contains { $0.board == board.board } }
         let lines = DesignReferenceReading.designChangeLines(before: before, after: compared)
         return lines.isEmpty && !renderChanged ? .current : .updatedSince(latest: snapshot.revision, changes: lines)
+    }
+
+    // MARK: Board explorer snapshot
+
+    /// A pinned board's explorer snapshot: the kept copy plus its root and necessary pinned
+    /// dependencies at the exact pinned revision. Fail-closed (nil) on any mismatch, revocation,
+    /// eviction, oversize or malformed input. Never reads live files. Every served byte traces
+    /// to either the proof-checked kept source or a content-hash-verified pin object
+    /// (`pinnedRender` throws on any object mismatch); the renderSHA match below binds the
+    /// bundle's composition to the revision the copy recorded. All hashes run over exact file
+    /// bytes; text is only rendered from bytes already proven. Decoded files stay under
+    /// `RemoteProtocol.boardSnapshotMaxBytes`; larger copies fall back to their picture.
+    func boardSnapshot(agentID: AgentID, payloadID: UUID, state: ShepherdState) async -> (payload: DesignReferencePayload, files: DesignExportFiles)? {
+        guard let payload = await server.designReferencePayloads.load(agentID: agentID, payload: payloadID),
+              payload.id == payloadID, payload.agentID == agentID else { return nil }
+        guard let agent = state.agents.first(where: { $0.id == agentID }),
+              !state.isDesignAgent(agent), agent.designID == nil else { return nil }
+        // Authorization, rechecked on every read; no read here ever issues a grant. A sent
+        // copy travels on its grant; proposals and written boards are the thread's own work.
+        // Shown copies carry no grant by design ("a card never adds a grant"), so interacting
+        // with one requires the viewing thread to hold current ordinary Design access — the
+        // same gate that allowed showing it. Revoked (gone), disabled, unproven or foreign
+        // copies fail below.
+        let ownWork = payload.proposal != nil || payload.written != nil
+        if !ownWork, payload.shown != true {
+            guard agent.designGrants.contains(where: { $0.payload == payloadID }) else { return nil }
+        } else if payload.shown == true, !ownWork {
+            guard SessionServer.allowsOrdinaryDesignToolUse(agent, in: state) else { return nil }
+        }
+        guard payload.reference.host == .local,
+              payload.reference.kind == .board,
+              let root = payload.reference.board,
+              let revision = payload.reference.revision,
+              revision == payload.revision else { return nil }
+        guard let width = payload.width, let height = payload.height,
+              width.isFinite, height.isFinite, width > 0, height > 0,
+              width <= 8000, height <= 8000 else { return nil }
+        guard let file = payload.source,
+              file.name == DesignReferenceFileNames.source(payload.reference),
+              file.bytes > 0, file.bytes <= DesignImport.maxFileBytes,
+              let data = await server.designReferencePayloads.read(agentID: agentID, payload: payloadID, file: file.name),
+              data.count == file.bytes,
+              let kept = String(data: data, encoding: .utf8),
+              kept.utf8.count == file.bytes else { return nil }
+        // The kept root's proof: proposals (no boardSHA) require the source hash recorded at
+        // capture, so same-length substituted bytes never authorize; anything else matches the
+        // recorded source hash, else the long-standing boardSHA. Length alone proves nothing.
+        let keptSHA = FleetHash(of: data).hex
+        if payload.proposal != nil {
+            guard let expected = payload.sourceSHA, keptSHA == expected else { return nil }
+        } else {
+            guard let expected = payload.sourceSHA ?? payload.boardSHA, keptSHA == expected else { return nil }
+        }
+        let designID = payload.reference.designID
+        let isDraft = payload.proposal?.kind == .draft
+        let render: (files: DesignExportFiles, sha256: String, systems: [DesignSystemInstalled])?
+        if isDraft {
+            render = try? await server.designs.pinnedRender(designID, revision: revision, boards: [])
+        } else {
+            render = try? await server.designs.pinnedRender(designID, revision: revision, boards: [root])
+        }
+        guard let base = render?.files, let pinSHA = render?.sha256 else { return nil }
+        // The bundle's composition matches the render the copy recorded, scoped the way capture
+        // scoped it; copies from before render fingerprints keep only their root anchor.
+        if let recorded = payload.renderSHA {
+            let composed: String?
+            if payload.page != nil {
+                composed = try? await server.designs.pinnedRenderSHA(designID, revision: revision, page: payload.page)
+            } else {
+                composed = pinSHA
+            }
+            guard composed == recorded else { return nil }
+        }
+        if isDraft {
+            guard base.sources[root] == nil, base.index.boards[root] == nil else { return nil }
+        } else if let proposal = payload.proposal, proposal.kind == .change {
+            // The board the change was drawn from, by its verified pin digest: no re-encoding.
+            guard let baseSHA = proposal.baseSHA,
+                  let pinned = try? await server.designs.pinnedBoard(designID, path: root, revision: revision),
+                  pinned.sha256 == baseSHA else { return nil }
+        } else {
+            guard let pinned = base.sources[root], pinned == kept else { return nil }
+        }
+        let members = DesignBundle.members([root]) { $0 == root ? kept : base.sources[$0] }
+        var sources: [DesignPath: String] = [:]
+        for path in members {
+            if path == root {
+                sources[path] = kept
+            } else if let text = base.sources[path] {
+                sources[path] = text
+            } else {
+                return nil
+            }
+        }
+        var index: DesignIndex
+        if isDraft {
+            guard let proposal = payload.proposal else { return nil }
+            index = DesignBundle.index(base.index, keeping: Set(members.filter { $0 != root }))
+            let entry = DesignIndex.Board(x: proposal.x ?? 0, y: proposal.y ?? 0, w: width, h: height,
+                                          title: payload.boardTitle ?? root.stem, page: proposal.page)
+            index.boards[root] = entry
+            index.order = [root] + index.order.filter { $0 != root }
+            index = index.inSync()
+        } else {
+            index = DesignBundle.index(base.index, keeping: Set(members))
+            guard index.boards[root] != nil else { return nil }
+            if payload.proposal?.kind == .change {
+                index.boards[root]?.w = width
+                index.boards[root]?.h = height
+                if let title = payload.boardTitle { index.boards[root]?.title = title }
+            }
+        }
+        var support: [String: Data] = [:]
+        for (path, bytes) in base.support {
+            guard DesignStore.isServable(path), bytes.count <= DesignImport.maxFileBytes else { return nil }
+            support[path] = bytes
+        }
+        let texts = members.compactMap { sources[$0] } + support.filter { $0.key.hasSuffix(".css") }.map { String(decoding: $0.value, as: UTF8.self) }
+        var assets: [String: DesignExportFiles.Asset] = [:]
+        for blob in Set(texts.flatMap(DesignBundle.blobIDs)).sorted() {
+            guard let asset = base.assets[blob], DesignBundle.isAssetName(asset.name),
+                  asset.data.count <= DesignImport.maxFileBytes else { return nil }
+            assets[blob] = asset
+        }
+        let total = sources.values.reduce(0) { $0 + $1.utf8.count } + support.values.reduce(0) { $0 + $1.count } + assets.values.reduce(0) { $0 + $1.data.count }
+        guard total <= RemoteProtocol.boardSnapshotMaxBytes else { return nil }
+        let files = DesignExportFiles(index: index, boards: [root], members: members, sources: sources, support: support, assets: assets)
+        return (payload, files)
     }
 
     // MARK: The @ picker

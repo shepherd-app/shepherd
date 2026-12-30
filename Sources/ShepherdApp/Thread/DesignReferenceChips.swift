@@ -48,11 +48,15 @@ final class DesignReferenceChips {
         var open: (DesignReference) -> Void = { _ in }
         /// A board card's picture: the board opens beside the thread, in the pane's Design tab.
         var showBeside: (Board) -> Void = { _ in }
+        var fullScreen: (Board) -> Void = { _ in }
+        var original: (DesignReference, String) async -> CGImage? = { _, _ in nil }
         /// Add to design or Apply to design (`true`), or Discard, on a board the agent drew.
         var settle: (UUID, Bool) async throws -> Void = { _, _ in }
         var attach: (DesignReference) async throws -> Void = { _ in }
         var sendLatest: (DesignReference) async throws -> Void = { _ in }
         var startDesign: (() -> Void)? = nil
+        /// A pinned board's explorer snapshot for this thread's copy, or nil to draw the picture.
+        var boardSnapshot: (UUID) async -> ThreadBoardSnapshot? = { _ in nil }
     }
 
     /// A sent chip once its copy is read.
@@ -93,6 +97,13 @@ final class DesignReferenceChips {
         /// The card's footer: the board's name with its design, over its meta.
         var title: String? = nil
         var footerMeta: [String]? = nil
+        var boardSHA: String?
+        var original: SHReferenceImage?
+
+        var designTarget: DesignReference? {
+            guard let proposal else { return reference.unpinned }
+            return proposal.state == .added ? reference.unpinned : nil
+        }
     }
 
     let agentID: AgentID
@@ -101,6 +112,17 @@ final class DesignReferenceChips {
     private(set) var sent: [UUID: Sent] = [:]
     /// Board cards, by the copy they draw.
     private(set) var boards: [UUID: Board] = [:]
+    private(set) var settling: Set<UUID> = []
+
+    /// Only a matching kept copy or a renderer at the same revision can stand in for Before.
+    func original(for board: Board) -> SHReferenceImage? {
+        guard board.proposal?.kind == .change, let sha = board.proposal?.baseSHA else { return nil }
+        if let kept = boards.values.first(where: {
+            $0.proposal == nil && $0.reference == board.reference && $0.boardSHA == sha && $0.picture != nil
+        }) { return kept.picture }
+        return board.original
+    }
+
     /// Composer chips' standing, by their reference's string.
     private(set) var pinned: [String: DesignReferenceFreshness] = [:]
     private(set) var lookedAt: [String: DesignReferenceLookedAt] = [:]
@@ -160,11 +182,12 @@ final class DesignReferenceChips {
 
     /// Reads a board card's copy, its picture and how it stands now.
     func loadBoard(_ id: UUID) async {
+        let started = generation
         let key = "board/\(id)/\(generation)"
         guard loading.insert(key).inserted else { return }
         defer { loading.remove(key) }
         async let freshness = io.freshness(id)
-        guard let kept = await io.payload(id) else { return }
+        guard let kept = await io.payload(id), kept.payload.agentID == agentID, kept.payload.id == id else { return }
         let payload = kept.payload
         // A board the agent drew isn't on the canvas to be compared with.
         let standing = payload.proposal == nil ? await freshness : .current
@@ -181,6 +204,7 @@ final class DesignReferenceChips {
         next.title = footer.title
         next.footerMeta = footer.meta
         next.showLatest = DesignReferencePresentation.showLatest(standing)
+        next.boardSHA = payload.boardSHA
         next.proposal = payload.proposal
         next.pictureURL = file.map { kept.folder.appendingPathComponent($0.name) }
         next.copy = id
@@ -196,19 +220,42 @@ final class DesignReferenceChips {
             next.picture = await Self.picture(kept.folder.appendingPathComponent(file.name), id: "board/\(id)",
                                               maxPixels: AppLayout.boardCardPicturePixels)
         }
+        guard started == generation else { return }
         if boards[id] != next { boards[id] = next }
+        if next.proposal?.kind == .change, let sha = next.proposal?.baseSHA, original(for: next) == nil,
+           let image = await io.original(next.reference, sha) {
+            // Only update the original. The proposal can settle while the image is being drawn.
+            boards[id]?.original = SHReferenceImage(id: "before/\(id)", image: Image(decorative: image, scale: 2))
+        }
     }
 
     /// Add to design, Apply to design or Discard on a board the agent drew, then the card reads
     /// its copy again. Nil when it went, else why not.
     func settle(_ id: UUID, accept: Bool) async -> String? {
+        guard boards[id]?.proposal?.state == .pending, settling.insert(id).inserted else { return nil }
+        defer { settling.remove(id) }
         do {
             try await io.settle(id, accept)
         } catch {
             return (error as? LocalizedError)?.errorDescription ?? (error as? CustomStringConvertible)?.description ?? "\(error)"
         }
+        generation += 1
         await loadBoard(id)
         return nil
+    }
+
+    /// A pinned board's explorer snapshot for this thread's copy: the kept manifest plus its root
+    /// and necessary pinned dependencies. Only this thread's own copy; any other thread, a
+    /// mismatched copy, a revoked grant, a missing proof or an older peer answers nil so the
+    /// explorer draws the picture. Matches `ThreadBoardSnapshot.Reader` for W523 to wire.
+    /// Rechecks the bundle before use rather than trusting the read alone.
+    func readBoardSnapshot(agentID: AgentID, copyID: UUID) async -> ThreadBoardSnapshot? {
+        guard agentID == self.agentID else { return nil }
+        guard let snapshot = await io.boardSnapshot(copyID),
+              snapshot.payload.agentID == agentID, snapshot.payload.id == copyID,
+              snapshot.verifiedFiles,
+              ShepherdViewModel.validatesBoardSnapshot(snapshot.payload, files: snapshot.files) else { return nil }
+        return snapshot
     }
 
     /// Reads how a composer chip's pinned version stands against its design now.

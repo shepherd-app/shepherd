@@ -65,6 +65,7 @@ private extension OrchestratorReviewStage {
         case .reviewing: "Reviewing"
         case .changesRequested: "Changes requested"
         case .verifying: "Verifying"
+        case .waitingOnWork: "Waiting on work"
         case .readyToMerge: "Ready to merge"
         case .merged: "Merged"
         case .noPullRequest: "No PR"
@@ -79,6 +80,27 @@ private extension OrchestratorReviewStage {
         case .reviewing, .verifying: .running
         case .failed, .checksFailed: .failed
         default: .quiet
+        }
+    }
+
+    /// A verification hold names its actual dependency and state. A hold on settled, failed or
+    /// cleared work wants the lead's attention; an open one only waits.
+    func waitingLine(target: Int, dependency: OrchestratorWork?) -> (text: String, tone: SHSidebarRow.Subtitle.Tone) {
+        switch dependency?.state {
+        case nil:
+            return ("Waiting on W\(target) · cleared", .attention)
+        case .merged:
+            return ("Waiting on W\(target) · merged", .attention)
+        case .done:
+            return ("Waiting on W\(target) · done", .attention)
+        case .failed:
+            return ("Waiting on W\(target) · failed", .attention)
+        case .needsYou:
+            return ("Waiting on W\(target) · needs you", .attention)
+        case .stopped:
+            return ("Waiting on W\(target) · stopped", .attention)
+        case .waiting, .working, .inReview:
+            return ("Waiting on W\(target)", .quiet)
         }
     }
 }
@@ -116,7 +138,8 @@ extension SidebarDerivation {
                         info.line = issue
                         info.workTone = .attention
                         info.spoken = true
-                    } else if let words = starting ? ("Starting", .quiet) : outcome(work, stage: stage, badge: badge) {
+                    } else if let words = starting ? ("Starting", .quiet)
+                        : outcome(work, stage: stage, badge: badge, dependency: work.reviewMark?.waitingOn.flatMap { lead[$0] }) {
                         info.line = words.text
                         info.workTone = words.tone
                         info.spoken = true
@@ -158,8 +181,15 @@ extension SidebarDerivation {
     }
 
     /// What an Orchestrator's work has come to, in the few words a row has room for; nil while its thread's own state says it all.
-    static func outcome(_ work: OrchestratorWork, stage: OrchestratorReviewStage?, badge: String? = nil)
+    static func outcome(_ work: OrchestratorWork, stage: OrchestratorReviewStage?, badge: String? = nil, dependency: OrchestratorWork? = nil)
         -> (text: String, tone: SHSidebarRow.Subtitle.Tone)? {
+        if stage == .waitingOnWork, let target = work.reviewMark?.waitingOn {
+            // A local badge already supplies the number in the row, help and VoiceOver.
+            let number = work.pullRequest.map { "#\($0.number)" }
+            let suffix = number == badge ? "" : number.map { " · " + $0 } ?? ""
+            let line = OrchestratorReviewStage.waitingOnWork.waitingLine(target: target, dependency: dependency)
+            return (line.text + suffix, line.tone)
+        }
         if let stage {
             // A local badge already supplies the number in the row, help and VoiceOver.
             let number = work.pullRequest.map { "#\($0.number)" }
@@ -198,7 +228,7 @@ extension SidebarDerivation {
         let personal = [part(.needsYou, "needs you")].compactMap { $0 }
         if lead.stopped { return ["Stopped"] + personal }
         let stages = lead.work.compactMap { lead.reviewStage(for: $0.id, agents: agents) }
-        let counts = Dictionary(grouping: stages, by: { $0 }).mapValues(\.count)
+        let counts = Dictionary(grouping: stages.filter { $0 != .waitingOnWork }, by: { $0 }).mapValues(\.count)
         let order: [OrchestratorReviewStage] = [.failed, .checksFailed, .changesRequested, .closed, .noPullRequest,
                                                .awaitingReview, .readyToMerge, .reviewing, .verifying]
         var parts = personal
@@ -206,6 +236,15 @@ extension SidebarDerivation {
             guard let count = counts[stage] else { continue }
             let word = stage == .noPullRequest ? "no PR" : stage == .closed ? "PR closed" : stage.title.lowercased()
             parts.append("\(count) \(word)")
+        }
+        // A verification hold is not running work: it names its actual dependency, never the verifying count.
+        let waiters = lead.work.compactMap { item -> Int? in
+            guard lead.reviewStage(for: item.id, agents: agents) == .waitingOnWork else { return nil }
+            return item.reviewMark?.waitingOn
+        }
+        for target in Set(waiters).sorted() {
+            let count = waiters.filter { $0 == target }.count
+            parts.append("\(count) waiting on W\(target)")
         }
         // A claimed thread is underway, not queued: pending launches read as working.
         parts += [count("working") { $0.state == .working || $0.isPending },

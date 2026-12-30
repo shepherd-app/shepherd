@@ -140,6 +140,24 @@ final class DesignRendering {
         return surface
     }
 
+    /// A proposal carries the original hash but no original image. Use the same synced files
+    /// as the canvas and reject the result if the source moved while the rasterizer was busy.
+    func original(_ reference: DesignReference, sha: String, source: RemoteDesignSource) async -> CGImage? {
+        guard let path = reference.board, let revision = reference.revision,
+              let snapshot = try? await source.sync().snapshot, snapshot.designID == reference.designID,
+              snapshot.revision == revision, snapshot.boards[path] == sha, let board = snapshot.index.boards[path],
+              let surface = surface(for: reference.designID) else { return nil }
+        return await withCheckedContinuation { continuation in
+            // Each caller owns its continuation, so a queued job must never replace another.
+            rasterizer.enqueue(.init(key: "before/\(UUID())", surface: surface, path: path,
+                                     size: CGSize(width: board.w, height: board.h), sha: sha, priority: .thumbnail,
+                                     wanted: { true }, maxEdge: Int(AppLayout.boardCardPicturePixels)) { image in
+                let current = source.index?.snapshot
+                continuation.resume(returning: current?.revision == revision && current?.boards[path] == sha ? image : nil)
+            })
+        }
+    }
+
     func host(for id: DesignID) -> DesignHost? {
         if let host = hosts[id] { return host }
         guard let surface = surface(for: id) else { return nil }

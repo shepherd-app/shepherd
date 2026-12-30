@@ -264,6 +264,7 @@ extension OrchestratorLead {
         guard let record = record.map({ remote.checkedOutcome($0, work: work[i]) }) else {
             if remote.uncertain == true { return false }
             work[i].set(.waiting, "Checking delivery; no receipt, not resending", at: now)
+            rearmVerificationWaiters(of: work[i].id, at: now)
             return true
         }
         guard record.id == dispatch, record.assignmentAttempt == remote.assignmentAttempt, record.orchestratorWork == id, record.targetHostID == remote.hostID,
@@ -309,6 +310,7 @@ extension OrchestratorLead {
             work[i].set(executing ? .working : .waiting, detail, at: now)
         }
         work[i].placement = .fleet(remote)
+        rearmVerificationWaiters(of: work[i].id, at: now)
         return true
     }
 }

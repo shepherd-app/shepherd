@@ -71,6 +71,7 @@ final class RightPaneState {
 
     /// The thread is gone: its pane with it.
     func forget(_ owner: SidePaneOwner) {
+        boards.removeValue(forKey: owner)
         if open.contains(owner) { open.remove(owner) }
         if tabs[owner] != nil { tabs.removeValue(forKey: owner) }
         if news[owner] != nil { news.removeValue(forKey: owner) }

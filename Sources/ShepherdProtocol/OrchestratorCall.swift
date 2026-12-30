@@ -12,7 +12,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
     case dispatch(work: [Dispatch], callID: String? = nil)
     case send(work: Int, text: String)
     case finish(work: Int, outcome: Outcome, note: String)
-    case review(work: Int, head: String, action: OrchestratorReviewMark.Action, evidence: String, proof: OrchestratorReviewMark.Proof? = nil)
+    case review(work: Int, head: String, action: OrchestratorReviewMark.Action, evidence: String, proof: OrchestratorReviewMark.Proof? = nil, waitingOn: Int? = nil)
     case setFallbacks(models: [String])
 
     // The worker can only open an advisory request, not nominate an owner, dialog or answer source.
