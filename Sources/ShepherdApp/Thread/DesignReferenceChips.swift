@@ -217,10 +217,13 @@ final class DesignReferenceChips {
     /// and necessary pinned dependencies. Only this thread's own copy; any other thread, a
     /// mismatched copy, a revoked grant, a missing proof or an older peer answers nil so the
     /// explorer draws the picture. Matches `ThreadBoardSnapshot.Reader` for W523 to wire.
+    /// Rechecks the bundle before use rather than trusting the read alone.
     func readBoardSnapshot(agentID: AgentID, copyID: UUID) async -> ThreadBoardSnapshot? {
         guard agentID == self.agentID else { return nil }
         guard let snapshot = await io.boardSnapshot(copyID),
-              snapshot.payload.agentID == agentID, snapshot.payload.id == copyID else { return nil }
+              snapshot.payload.agentID == agentID, snapshot.payload.id == copyID,
+              snapshot.verifiedFiles,
+              ShepherdViewModel.validatesBoardSnapshot(snapshot.payload, files: snapshot.files) else { return nil }
         return snapshot
     }
 

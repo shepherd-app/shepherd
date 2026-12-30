@@ -54,8 +54,14 @@ extension SessionServer {
             payload.proposal = proposal
             payload.boardPageTitle = entry.page.flatMap { index.pageName($0) }
             let sourceName = DesignReferenceFileNames.source(pinned)
-            try await payloads.write([sourceName: Data(source.utf8)], agentID: agentID, payload: id)
-            payload.source = .init(name: sourceName, bytes: source.utf8.count)
+            let keptData = Data(source.utf8)
+            try await payloads.write([sourceName: keptData], agentID: agentID, payload: id)
+            payload.source = .init(name: sourceName, bytes: keptData.count)
+            // Proof for the explorer's authorized reader: the drawn bytes and the base
+            // revision's render composition. Absent (a pin failure) the copy still cards,
+            // but explores only as its picture.
+            payload.sourceSHA = FleetHash(of: keptData).hex
+            payload.renderSHA = try? await designs.pinnedRenderSHA(pinned.designID, revision: resolved.revision)
             let drawn = try await captureDesignReference(DesignReferenceCaptureRequest(
                 reference: pinned, boards: [.init(path: path, source: source, isCurrent: false, picture: DesignReferenceFileNames.image(pinned),
                                                   html: DesignReferenceFileNames.html(pinned))],

@@ -258,8 +258,10 @@ struct DesignReferenceService: Sendable {
                 payload.height = entry?.h
                 payload.boardSHA = first.source.sha256
                 let name = DesignReferenceFileNames.source(pinned)
-                sources[name] = Data(first.source.source.utf8)
-                payload.source = .init(name: name, bytes: first.source.source.utf8.count)
+                let keptData = Data(first.source.source.utf8)
+                sources[name] = keptData
+                payload.source = .init(name: name, bytes: keptData.count)
+                payload.sourceSHA = FleetHash(of: keptData).hex
                 request.boards = [.init(path: board, source: first.source.source, isCurrent: first.isCurrent,
                                         picture: DesignReferenceFileNames.image(pinned), html: DesignReferenceFileNames.html(pinned))]
                 if pinned.element != nil {
@@ -478,7 +480,11 @@ struct DesignReferenceService: Sendable {
 
     /// A pinned board's explorer snapshot: the kept copy plus its root and necessary pinned
     /// dependencies at the exact pinned revision. Fail-closed (nil) on any mismatch, revocation,
-    /// eviction, oversize or malformed input. Never reads live files.
+    /// eviction, oversize or malformed input. Never reads live files. Every served byte traces
+    /// to either the proof-checked kept source or a content-hash-verified pin object
+    /// (`pinnedRender` throws on any object mismatch); the renderSHA match below binds the
+    /// bundle's composition to the revision the copy recorded. All hashes run over exact file
+    /// bytes; text is only rendered from bytes already proven.
     func boardSnapshot(agentID: AgentID, payloadID: UUID, state: ShepherdState) async -> (payload: DesignReferencePayload, files: DesignExportFiles)? {
         guard let payload = await server.designReferencePayloads.load(agentID: agentID, payload: payloadID),
               payload.id == payloadID, payload.agentID == agentID else { return nil }
@@ -502,10 +508,14 @@ struct DesignReferenceService: Sendable {
               data.count == file.bytes,
               let kept = String(data: data, encoding: .utf8),
               kept.utf8.count == file.bytes else { return nil }
-        if let sha = payload.boardSHA {
-            guard FleetHash(of: data).hex == sha else { return nil }
-        } else if payload.proposal == nil {
-            return nil
+        // The kept root's proof: proposals (no boardSHA) require the source hash recorded at
+        // capture, so same-length substituted bytes never authorize; anything else matches the
+        // recorded source hash, else the long-standing boardSHA. Length alone proves nothing.
+        let keptSHA = FleetHash(of: data).hex
+        if payload.proposal != nil {
+            guard let expected = payload.sourceSHA, keptSHA == expected else { return nil }
+        } else {
+            guard let expected = payload.sourceSHA ?? payload.boardSHA, keptSHA == expected else { return nil }
         }
         let designID = payload.reference.designID
         let isDraft = payload.proposal?.kind == .draft
@@ -515,13 +525,25 @@ struct DesignReferenceService: Sendable {
         } else {
             render = try? await server.designs.pinnedRender(designID, revision: revision, boards: [root])
         }
-        guard let base = render?.files else { return nil }
+        guard let base = render?.files, let pinSHA = render?.sha256 else { return nil }
+        // The bundle's composition matches the render the copy recorded, scoped the way capture
+        // scoped it; copies from before render fingerprints keep only their root anchor.
+        if let recorded = payload.renderSHA {
+            let composed: String?
+            if payload.page != nil {
+                composed = try? await server.designs.pinnedRenderSHA(designID, revision: revision, page: payload.page)
+            } else {
+                composed = pinSHA
+            }
+            guard composed == recorded else { return nil }
+        }
         if isDraft {
             guard base.sources[root] == nil, base.index.boards[root] == nil else { return nil }
         } else if let proposal = payload.proposal, proposal.kind == .change {
+            // The board the change was drawn from, by its verified pin digest: no re-encoding.
             guard let baseSHA = proposal.baseSHA,
-                  let pinned = base.sources[root],
-                  FleetHash(of: Data(pinned.utf8)).hex == baseSHA else { return nil }
+                  let pinned = try? await server.designs.pinnedBoard(designID, path: root, revision: revision),
+                  pinned.sha256 == baseSHA else { return nil }
         } else {
             guard let pinned = base.sources[root], pinned == kept else { return nil }
         }

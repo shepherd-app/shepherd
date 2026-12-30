@@ -158,18 +158,22 @@ extension ShepherdViewModel {
 
     /// A pinned board's explorer snapshot for the host's thread copy: the kept manifest plus its
     /// root and necessary pinned dependencies. Nil on any revocation, mismatch, oversize,
-    /// malformed or older-peer refusal so the explorer draws the picture.
+    /// malformed or older-peer refusal so the explorer draws the picture. `verifiedFiles` is
+    /// attested only here, on this success path, after every check below passed.
     private func remoteBoardSnapshot(_ host: UUID, _ agent: AgentID, _ id: UUID) async -> ThreadBoardSnapshot? {
         guard let library = remoteLibrary(host),
               let snapshot = try? await library.referenceBoardSnapshot(agentID: agent, payloadID: id),
               snapshot.payload.agentID == agent, snapshot.payload.id == id,
               Self.validatesBoardSnapshot(snapshot.payload, files: snapshot.files) else { return nil }
-        return ThreadBoardSnapshot(payload: snapshot.payload, files: snapshot.files)
+        return ThreadBoardSnapshot(payload: snapshot.payload, files: snapshot.files, verifiedFiles: true)
     }
 
     /// Client-side fail-closed checks for a host's snapshot: authorized copy, exact pinned board,
-    /// bounded sizes, path grammar and proof. Mirrors the host's own checks; the explorer's
-    /// `validatedSize` rechecks the root before drawing.
+    /// bounded sizes, path grammar and root proof. The host proves the whole bundle against its
+    /// content-addressed pins before serving (dependencies, support, assets and index included);
+    /// this side re-proves the root bytes and the bundle's shape and bounds, and the explorer's
+    /// `validatedSize` rechecks the root before drawing. Transport itself stays inside the trust
+    /// boundary (same-user signed host socket; remote behind a trusted network).
     nonisolated static func validatesBoardSnapshot(_ payload: DesignReferencePayload, files: DesignExportFiles) -> Bool {
         guard payload.reference.kind == .board,
               let root = payload.reference.board,
@@ -179,10 +183,14 @@ extension ShepherdViewModel {
               let file = payload.source, file.name == DesignReferenceFileNames.source(payload.reference),
               file.bytes > 0, file.bytes <= DesignImport.maxFileBytes,
               source.utf8.count == file.bytes else { return false }
-        if let sha = payload.boardSHA {
-            guard FleetHash(of: Data(source.utf8)).hex == sha else { return false }
-        } else if payload.proposal == nil {
-            return false
+        // Proposals carry no boardSHA, so they require the source hash recorded at capture;
+        // anything else matches the recorded source hash, else the long-standing boardSHA.
+        // Length alone proves nothing: same-length substituted bytes fail here.
+        let digest = FleetHash(of: Data(source.utf8)).hex
+        if payload.proposal != nil {
+            guard let expected = payload.sourceSHA, digest == expected else { return false }
+        } else {
+            guard let expected = payload.sourceSHA ?? payload.boardSHA, digest == expected else { return false }
         }
         guard files.members.contains(root),
               files.members.allSatisfy({ files.sources[$0] != nil }),
