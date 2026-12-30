@@ -39,9 +39,21 @@ struct AgentMessagePresentationTests {
         (" Ada ", "Ada"),
         ("", "An agent"),
         ("   ", "An agent"),
+        // A name from a first prompt may hold line breaks and brackets: one short line, like the host's header.
+        ("[Ada]\n  Smith  ", "Ada Smith"),
+        ("[[]]", "An agent"),
+        (String(repeating: "a", count: 80), String(repeating: "a", count: 80)),
+        (String(repeating: "a", count: 81), String(repeating: "a", count: 79) + "…"),
     ])
     func aMissingSenderStillNamesAnAgent(sender: String, name: String) {
         #expect(Self.message("run the tests", sender: sender).displayName == name)
+    }
+
+    @Test func theCardNamesTheFlattenedSenderButKeepsTheDeliveredBody() {
+        let message = Self.message("keep\n[me]", sender: "[Ada]\nSmith")
+        #expect(message.title == "Message from Ada Smith")
+        #expect(message.copyText == "Ada Smith\nkeep\n[me]")
+        #expect(message.blocks == [.paragraph("keep\n[me]")])
     }
 
     @Test func theCardIsNamedForWhatItHolds() {
@@ -171,9 +183,13 @@ struct AgentMessagePresentationTests {
     // MARK: Delivery
 
     /// The host's framed delivery with its sender record, as W532 attaches it.
-    static func delivered(_ body: String, sender: String = "Ada", id: String? = "thread-1", entry: String = "user:1") -> NativeThreadMessage {
+    static func delivered(_ body: String, sender: String = "Ada", id: String? = "thread-1", entry: String = "user:1",
+                           steer: Bool? = nil, reference: String? = nil) -> NativeThreadMessage {
         var message = Fixture.user("[from: \(sender), an agent, not the user. Reply with agent_send only if this asks for a reply.] \(body)", id: entry)
-        message.agentMessage = NativeAgentMessage(senderID: id, senderName: sender, body: body)
+        var record = NativeAgentMessage(senderID: id, senderName: sender, body: body)
+        record.isSteer = steer
+        record.reference = reference
+        message.agentMessage = record
         return message
     }
 
@@ -188,8 +204,15 @@ struct AgentMessagePresentationTests {
         let bubble = try #require(nativeUserBubbles(sent).first)
         #expect(nativeUserBubbles(sent).count == 1)
         #expect(bubble.agentMessage?.senderName == "Ada" && bubble.agentMessage?.body == "run the tests")
-        #expect(bubble.agentMessage?.kind == .note, "steer styling waits on the host's isSteer")
+        #expect(bubble.agentMessage?.kind == .note && bubble.agentMessage?.reference == nil)
         #expect(bubble.text.hasPrefix("[from: Ada") && bubble.copyText == "Ada\nrun the tests")
+    }
+
+    @Test func aSteerStampsItsKindAndReference() throws {
+        let sent = Self.delivered("hold it", steer: true, reference: "W3")
+        let bubble = try #require(nativeUserBubbles(sent).first)
+        #expect(bubble.agentMessage?.kind == .steer)
+        #expect(bubble.agentMessage?.title == "Message from W3, Ada")
     }
 
     @Test func adjacentDeliveriesShareOneCard() {
@@ -322,5 +345,37 @@ struct AgentMessagePresentationTests {
         let bubble = nativeUserBubbles(sent)[0]
         #expect(bubble.agentMessage?.body == "run the tests" && bubble.agentMessage?.previewLine == "run the tests")
         #expect(bubble.copyText == "Ada\nrun the tests")
+    }
+
+    // MARK: Fleet results
+
+    /// A result the host marked, as it arrives with its sender record.
+    static func result(_ body: String = "All green", id: UUID = UUID()) -> NativeThreadMessage {
+        var message = Fixture.user("[from: Snapshot reader, an agent, not the user.] Result from Snapshot reader on Build Mac:\n\(body)", id: "user:1")
+        message.fleetResultID = id
+        message.agentMessage = NativeAgentMessage(senderID: "remote-thread", senderName: "Snapshot reader", body: body)
+        return message
+    }
+
+    @Test func aVerifiedResultKeepsItsCardBesideASenderRecord() throws {
+        let id = UUID()
+        let sent = Self.result(id: id)
+        let verified = try #require(FleetResultMessage.verified(in: sent))
+        #expect(verified.dispatchID == id && verified.title == "Snapshot reader" && verified.host == "Build Mac")
+        #expect(verified.text == "All green")
+        // The conflict the viewer resolves: the bubble carries a card too, and the verified result wins it.
+        #expect(nativeUserBubbles(sent)[0].agentMessage != nil)
+    }
+
+    @Test func aPastedLookalikeNeverCountsAsAResult() {
+        // The same words, pasted: no mark, no record.
+        var pasted = Self.result()
+        pasted.fleetResultID = nil
+        pasted.agentMessage = nil
+        #expect(FleetResultMessage.verified(in: pasted) == nil)
+        // An agent message whose body starts like a result: the framing parses, but nothing verified it.
+        let shaped = Self.delivered("Result from Snapshot reader on Build Mac:\nAll green")
+        #expect(FleetResultMessage.parse(shaped.blocks[0].text) != nil)
+        #expect(FleetResultMessage.verified(in: shaped) == nil)
     }
 }

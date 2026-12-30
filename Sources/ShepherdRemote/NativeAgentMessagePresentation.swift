@@ -18,8 +18,7 @@ public enum NativeAgentMessageKind: Equatable, Hashable, Sendable {
 }
 
 /// What an agent-message card draws: the presentation model over the host's
-/// `ShepherdProtocol.NativeAgentMessage` (`senderID`, `senderName`, `body`,
-/// `isSteer: Bool?`, `reference: String?`). The boundary maps `isSteer == true` to `.steer`
+/// `ShepherdProtocol.NativeAgentMessage`. The boundary maps `isSteer == true` to `.steer`
 /// and anything else to `.note`; `.gone` is set only from the explicit verified
 /// closed-before-summary event once the host defines it, never from a missing sender or an
 /// unresolvable thread. A missing sender only suppresses Open thread; the delivered body
@@ -48,11 +47,10 @@ public struct NativeAgentMessageContent: Equatable, Hashable, Sendable {
         self.init(senderID: senderID, senderName: senderName, body: body, kind: isSteer == true ? .steer : .note, reference: reference)
     }
 
-    /// The host record's words as a card draws them. Steer styling and the sender reference
-    /// follow once the host's `isSteer`/`reference` additions land; until then every
-    /// delivered message reads as a note.
+    /// The host record's words as a card draws them.
     public init(_ delivered: NativeAgentMessage) {
-        self.init(senderID: delivered.senderID, senderName: delivered.senderName, body: delivered.body)
+        self.init(senderID: delivered.senderID, senderName: delivered.senderName, body: delivered.body,
+                  isSteer: delivered.isSteer, reference: delivered.reference)
     }
 }
 
@@ -68,10 +66,15 @@ public struct NativeAgentMessageItem: Equatable, Hashable, Sendable, Identifiabl
 }
 
 extension NativeAgentMessageContent {
-    /// The sender as the card names it. A name the sender left blank reads as an agent, never as nobody.
+    /// The sender as the card names it, everywhere it shows or is spoken: one short line that
+    /// cannot break the header, mirroring the host's own `AgentMessageFraming.label` rule
+    /// (Remote cannot import Sessions, so the rule is repeated here, not shared). A name the
+    /// sender left blank reads as an agent, never as nobody; the delivered body is untouched.
     public var displayName: String {
-        let name = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "An agent" : name
+        let flat = senderName.unicodeScalars.map { $0 == "[" || $0 == "]" ? " " : ($0.properties.isWhitespace ? " " : Character($0)) }
+        let words = String(flat).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        guard !words.isEmpty else { return "An agent" }
+        return words.count <= 80 ? words : String(words.prefix(79)) + "…"
     }
 
     /// The words the open row shows. A message whose thread closed before its summary arrived

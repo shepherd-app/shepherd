@@ -860,9 +860,16 @@ struct ThreadView: View {
     /// A user turn a dispatch wrote: the result a dispatched thread sent back, or the task a dispatched thread started with. Nil for any other.
     private func fleetMessage(_ row: NativeThreadRow, _ fleet: FleetThreadSurface) -> FleetMessageRow? {
         let bubbles = row.turn.bubbles
-        guard bubbles.count == 1, let bubble = bubbles.first, bubble.workReports.isEmpty, bubble.agentMessage == nil else { return nil }
+        guard bubbles.count == 1, let bubble = bubbles.first, bubble.workReports.isEmpty else { return nil }
         let time = bubble.sentAt.map { nativeClockText($0, meridiem: false) }
-        if let result = FleetResultMessage.parse(bubble.text, dispatchID: row.turn.messages.first?.fleetResultID) {
+        // A verified result first: it keeps its result card (Open thread, Review changes)
+        // even when the delivery also carries a sender record.
+        if let message = row.turn.messages.first, let result = FleetResultMessage.verified(in: message) {
+            return FleetMessageRow(kind: .result(result, fleet.card(for: result)), time: time, actions: fleet.actions)
+        }
+        // Otherwise the sender's card draws below.
+        guard bubble.agentMessage == nil else { return nil }
+        if let result = FleetResultMessage.parse(bubble.text) {
             return FleetMessageRow(kind: .result(result, fleet.card(for: result)), time: time, actions: fleet.actions)
         }
         // The first message of a thread another thread sent: the From box, over the words that were sent.
