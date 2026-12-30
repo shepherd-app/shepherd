@@ -2091,6 +2091,7 @@ final class OrchestratorDesk {
         defer { closing.remove(agent) }
         var retirement = AutomaticRetirement(owner: id, work: work, agent: item)
         let issue: String?
+        var retained: (path: String, reason: String)?
         do {
             if work.reviews != nil || work.reportDigests != nil {
                 guard let archive = work.reviewArchive else { throw OrchestratorReports.missingReport }
@@ -2109,27 +2110,53 @@ final class OrchestratorDesk {
                     throw OrchestratorRefusal("Checkout ownership changed.")
                 }
                 let head = work.pullRequest?.merged == true ? work.pullRequest?.head ?? "" : ""
-                retirement.checkout = try await Task.detached {
-                    try GitWorktree.AutomaticClose(repo: repo, path: path, branch: branch, pushedHead: head, policy: .orchestrator,
-                                                   createdBefore: work.reportedAt ?? work.updatedAt,
-                                                   createdAfter: item.startedBy.map { Date(timeIntervalSince1970: $0.at / 1000) },
-                                                   workerIdentity: item.workerCheckoutIdentity)
-                }.value
+                do {
+                    retirement.checkout = try await Task.detached {
+                        try GitWorktree.AutomaticClose(repo: repo, path: path, branch: branch, pushedHead: head, policy: .orchestrator,
+                                                       createdBefore: work.reportedAt ?? work.updatedAt,
+                                                       createdAfter: item.startedBy.map { Date(timeIntervalSince1970: $0.at / 1000) },
+                                                       workerIdentity: item.workerCheckoutIdentity)
+                    }.value
+                } catch let failure as GitWorktree.Failure where failure.contentBlocked {
+                    // Ownership proven, contents block disposal: the settled thread still retires from the
+                    // sidebar while its checkout and branch stay exactly as they are. The exact path and
+                    // reason stay in lead history below. Anything else keeps the thread too.
+                    retirement.retained = RetainedCheckout(repo: repo, path: path, branch: branch,
+                                                           workerIdentity: item.workerCheckoutIdentity)
+                    retained = (path, String(failure.message.prefix(256)))
+                }
             }
             let kept = try await server.retireAutomatically(retirement) {
                 self.server.orchestratorDesk === self && self.deliveryFence.allows(permit)
             }
-            issue = kept.map { "Kept local branch " + $0 }
+            if let retained {
+                issue = "Checkout kept: " + retained.reason
+            } else {
+                issue = kept.map { "Kept local branch " + $0 }
+            }
         } catch {
             let reason = (error as? OrchestratorRefusal)?.description ?? error.localizedDescription
-            let kept = server.state.agents.contains { $0.id == agent } ? "Thread kept: " : "Checkout kept: "
+            let goneAlready = !server.state.agents.contains { $0.id == agent }
+            if goneAlready {
+                // The thread retired before disposal failed: keep the exact checkout path with the
+                // reason instead of only the reason. A content block already recorded its own.
+                if retained == nil, retirement.checkout != nil, let path = item.worktreePath {
+                    retained = (path, String(reason.prefix(256)))
+                }
+            } else {
+                // The thread stays, so nothing is retained: its checkout is still its own.
+                retained = nil
+            }
+            let kept = goneAlready ? "Checkout kept: " : "Thread kept: "
             issue = kept + String(reason.prefix(256))
         }
         let gone = !server.state.agents.contains { $0.id == agent }
         guard gone || issue != work.retirementIssue else { return }
+        let retainedPath = retained?.path
         await note(id) { lead, now in
             guard let index = lead.work.firstIndex(of: work) else { return }
             lead.work[index].retirementIssue = issue
+            if let retainedPath { lead.work[index].retainedCheckoutPath = retainedPath }
             if gone { lead.threadGone(agent, at: now) }
         }
     }

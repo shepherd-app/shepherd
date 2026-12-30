@@ -44,6 +44,7 @@ enum OrchestratorText {
             parts.append("GitHub: no verified PR, checks: unknown")
         }
         if let issue = item.retirementIssue { parts.append(issue) }
+        if let path = item.retainedCheckoutPath { parts.append("retained checkout \(path)") }
         if let speed = item.speed { parts.append("requested speed: \(speed.rawValue)") }
         if let revision = reviewRevision(item, in: lead) { parts.append(revision) }
         return parts.joined(separator: " | ")
@@ -73,6 +74,7 @@ enum OrchestratorText {
         }
         if let commit = item.verifiedCommit { lines.append("Verified commit: \(commit)") }
         if let branch = item.branch { lines.append("Branch: \(branch)") }
+        if let path = item.retainedCheckoutPath { lines.append("Retained checkout: \(path)") }
         if let url = item.pullRequest?.url { lines.append("Pull request: \(url)") }
         if let thread = item.threadID { lines.append("Thread: \(thread.rawValue)") }
         if item.reviewArchive != nil {

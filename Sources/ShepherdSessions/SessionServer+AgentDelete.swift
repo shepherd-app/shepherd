@@ -2,12 +2,22 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
+/// Record-level binding for a checkout the host keeps in place: ownership was proven but its contents
+/// blocked disposal, so only the settled thread retires. Never authorizes touching the checkout.
+struct RetainedCheckout: Sendable, Equatable {
+    var repo: String
+    var path: String
+    var branch: String
+    var workerIdentity: String?
+}
+
 /// The exact thread and checkout accepted by the desk or the PR observer.
 struct AutomaticRetirement: Sendable {
     var owner: AgentID?
     var work: OrchestratorWork?
     let agent: Agent
     var checkout: GitWorktree.AutomaticClose?
+    var retained: RetainedCheckout?
 
     func matches(_ current: Agent, state: ShepherdState) -> Bool {
         guard current.id == agent.id, current.spaceID == agent.spaceID, current.tabID == agent.tabID,
@@ -29,6 +39,13 @@ struct AutomaticRetirement: Sendable {
                   current.worktreeBranch == checkout.branch,
                   (current.worktreeOriginalBranch ?? checkout.branch) == checkout.branch,
                   current.worktreePath.map({ $0 == checkout.path }) ?? true else { return false }
+        } else if let retained {
+            guard retained.workerIdentity != nil,
+                  state.spaces.first(where: { $0.id == current.spaceID })?.path == retained.repo,
+                  current.worktreeBranch == retained.branch,
+                  (current.worktreeOriginalBranch ?? retained.branch) == retained.branch,
+                  current.worktreePath == retained.path,
+                  current.workerCheckoutIdentity == retained.workerIdentity else { return false }
         } else if current.worktreeBranch != nil || current.worktreePath != nil { return false }
         if let owner, let work {
             guard let lead = state.agents.first(where: { $0.id == owner })?.orchestrator else { return false }
@@ -38,8 +55,8 @@ struct AutomaticRetirement: Sendable {
                 && current.startedBy?.agentID == owner && current.startedBy?.orchestratorWork == work.id
                 && current.orchestrator == nil && current.lastFailure == nil && current.startPhase == nil
                 && current.completedAt == agent.completedAt && current.spaceID == work.spaceID
-                && current.worktreeOriginalBranch == nil && work.branch == checkout?.branch
-                && current.workerCheckoutIdentity == checkout?.workerIdentity
+                && current.worktreeOriginalBranch == nil && work.branch == (checkout?.branch ?? retained?.branch)
+                && current.workerCheckoutIdentity == (checkout?.workerIdentity ?? retained?.workerIdentity)
                 && !state.agents.contains { $0.startedBy?.agentID == current.id }
         }
         // A PR observer must not bypass an Orchestrator's assignment checks.
@@ -57,7 +74,9 @@ extension RPCThreadState {
 }
 
 extension SessionServer {
-    /// Separate from confirmed deletion: no force, no replacement fingerprint.
+    /// Separate from confirmed deletion: no force, no replacement fingerprint. With a validated checkout the
+    /// checkout is disposed too; with only a retained binding the settled thread retires while its checkout
+    /// and branch stay untouched.
     @MainActor
     @discardableResult
     func retireAutomatically(_ retirement: AutomaticRetirement,

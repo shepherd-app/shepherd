@@ -986,6 +986,9 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     /// Number and digest of each committed review file. Nil means pre-index history.
     public var reviewEvidence: [Int: Data]?
     public var retirementIssue: String?
+    /// Exact checkout path kept in place when only disposal was blocked: the settled thread retired from the
+    /// sidebar while its checkout and branch stayed untouched. Nil when disposal succeeded or nothing was kept.
+    public var retainedCheckoutPath: String?
     public internal(set) var settledReview: OrchestratorReviewMark?
     public var awaitingMergedTurn: Bool?
     public var reviewStorageFailed: Bool?
@@ -1104,7 +1107,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, baseBranch, verifiedCommit
         case reviews, reviewRounds
-        case reportReceipt, reportedAt, reportDigests, reviewEvidence, retirementIssue, settledReview, awaitingMergedTurn
+        case reportReceipt, reportedAt, reportDigests, reviewEvidence, retirementIssue, retainedCheckoutPath, settledReview, awaitingMergedTurn
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, checksBeforeGap, reviewArchive, reviewStorageFailed
         case reviewSending, reviewOperations, reviewWrite, obsoleteReviewThrough
         case continuation
@@ -1145,6 +1148,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         reportDigests = try c.decodeIfPresent([Data].self, forKey: .reportDigests)
         reportedAt = try c.decodeIfPresent(Date.self, forKey: .reportedAt)
         retirementIssue = try c.decodeIfPresent(String.self, forKey: .retirementIssue)
+        retainedCheckoutPath = try c.decodeIfPresent(String.self, forKey: .retainedCheckoutPath)
         settledReview = try c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .settledReview)
         awaitingMergedTurn = try c.decodeIfPresent(Bool.self, forKey: .awaitingMergedTurn)
         reviewStorageFailed = try c.decodeIfPresent(Bool.self, forKey: .reviewStorageFailed)

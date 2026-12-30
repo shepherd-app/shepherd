@@ -13,8 +13,16 @@ import ShepherdProtocol
 public enum GitWorktree {
     public struct Failure: LocalizedError {
         public let message: String
+        /// Ownership was proven but the checkout's contents block disposal (unrecognized ignored outputs, uncommitted
+        /// work, commits kept only here, unverifiable index entries): a settled thread may retire while its checkout
+        /// and branch stay untouched. False keeps the thread too: ownership itself is unproven, or the checkout
+        /// changed under the check.
+        public let contentBlocked: Bool
         public var errorDescription: String? { message }
-        public init(message: String) { self.message = message }
+        public init(message: String, contentBlocked: Bool = false) {
+            self.message = message
+            self.contentBlocked = contentBlocked
+        }
     }
 
     /// Cheap probe for showing the sheet row. `.git` may be a directory (a
@@ -694,7 +702,9 @@ public enum GitWorktree {
             let attributes: [FileAttributeKey: Any]
             do { attributes = try FileManager.default.attributesOfItem(atPath: path.path) }
             catch CocoaError.fileReadNoSuchFile { add("deleted"); continue }
-            guard let type = attributes[.type] as? FileAttributeType else { throw Failure(message: "Cannot inspect checkout file") }
+            guard let type = attributes[.type] as? FileAttributeType else {
+                throw Failure(message: "Cannot inspect checkout file", contentBlocked: true)
+            }
             add(type.rawValue)
             add(String(describing: attributes[.posixPermissions]))
             if type == .typeSymbolicLink {
@@ -706,7 +716,7 @@ public enum GitWorktree {
             } else if type == .typeDirectory, try isEmptySubmodule(file, staged: staged, worktree: worktree) {
                 add("submodule")
             } else {
-                throw Failure(message: "Cannot safely fingerprint nested repository or special file: \(file)")
+                throw Failure(message: "Cannot safely fingerprint nested repository or special file: \(file)", contentBlocked: true)
             }
         }
         return digest.finalize().map { String(format: "%02x", $0) }.joined()
@@ -723,7 +733,7 @@ public enum GitWorktree {
         let folder = URL(fileURLWithPath: worktree).appendingPathComponent(file)
         guard try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty,
               !FileManager.default.fileExists(atPath: gitDirectory + "/modules") else {
-            throw Failure(message: "The submodule \(file) is checked out in this worktree, so it was kept: removing it could lose work inside the submodule.")
+            throw Failure(message: "The submodule \(file) is checked out in this worktree, so it was kept: removing it could lose work inside the submodule.", contentBlocked: true)
         }
         return true
     }
@@ -758,7 +768,7 @@ public enum GitWorktree {
         private static func inventory(_ path: String, lifetime: ClosedRange<Date>?, buildRoot: String) throws -> WorkerOutputs? {
             let ignored = try run(["-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
             guard !ignored.isEmpty else { return nil }
-            guard let lifetime else { throw Failure(message: "Checkout changed or contains ignored files.") }
+            guard let lifetime else { throw Failure(message: "Checkout changed or contains ignored files.", contentBlocked: true) }
             let tracked = try run(["-C", path, "ls-files", "--cached", "-z"])
             return try WorkerOutputs(path: path, ignored: ignored, tracked: Set(tracked.split(separator: "\0").map(String.init)), lifetime: lifetime, buildRoot: buildRoot)
         }
@@ -875,18 +885,18 @@ public enum GitWorktree {
             // and skip-worktree entries are S/s, including sparse checkouts.
             let entries = try run(["-C", path, "ls-files", "-v", "-z"])
             guard entries.split(separator: "\0").allSatisfy({ $0.hasPrefix("H ") }) else {
-                throw Failure(message: "Cannot verify hidden or nonstandard index entries.")
+                throw Failure(message: "Cannot verify hidden or nonstandard index entries.", contentBlocked: true)
             }
             let reason = switch policy {
             case .orchestrator: try OrchestratorDesk.closeBlocker(worktree: path, branch: branch, pushedHead: pushedHead)
             case .mergedPullRequest: try GitWorktree.closeBlocker(worktree: path, pushedHead: pushedHead)
             }
-            if let reason { throw Failure(message: reason) }
+            if let reason { throw Failure(message: reason, contentBlocked: true) }
             if policy == .orchestrator, tip != pushedHead {
                 // Patch equivalence cannot establish that a worker commit survives.
                 let unique = try run(["-C", path, "rev-list", "--count", "HEAD", "--not",
                                       "--exclude=" + branch, "--branches", "--remotes"])
-                guard unique == "0\n" else { throw Failure(message: "The worker has unique commits.") }
+                guard unique == "0\n" else { throw Failure(message: "The worker has unique commits.", contentBlocked: true) }
             }
             // Git can hide untracked files by configuration, and worktree remove
             // can discard ignored files even without --force.
