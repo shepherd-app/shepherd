@@ -10,17 +10,7 @@ extension NativeWorkReport {
     public var workLabel: String { "W\(work)" }
 
     /// The collapsed row's line: the report's first words, from the original start when the body is only its end.
-    public var previewLine: String {
-        let source = clippedSummary ?? body
-        for raw in source.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: "#>*- ").union(.whitespaces))
-            // A fence or a rule says nothing on its own.
-            guard !line.hasPrefix("```"), !line.hasPrefix("~~~"), line.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
-            let plain = try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-            return plain.map { String($0.characters) } ?? line
-        }
-        return ""
-    }
+    public var previewLine: String { nativePreviewLine(clippedSummary ?? body) }
 
     /// The report as Markdown blocks. A body that lost its start opens with "…", and in the fence it was cut inside of, so the rest
     /// does not read inside out.
