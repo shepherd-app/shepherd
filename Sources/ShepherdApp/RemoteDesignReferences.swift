@@ -205,7 +205,7 @@ extension ShepherdViewModel {
         }
         let total = files.sources.values.reduce(0) { $0 + $1.utf8.count } + files.support.values.reduce(0) { $0 + $1.count }
             + files.assets.values.reduce(0) { $0 + $1.data.count }
-        guard total <= 4 * 1024 * 1024 else { return false }
+        guard total <= RemoteProtocol.boardSnapshotMaxBytes else { return false }
         return true
     }
 

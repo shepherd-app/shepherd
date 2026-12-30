@@ -9568,9 +9568,16 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func isOrdinaryDesignToolUser(_ agent: Agent) -> Bool {
-        agent.designID == nil && agent.coordinatorFor == nil && !store.state.isDesignAgent(agent)
+        Self.allowsOrdinaryDesignToolUse(agent, in: store.state)
+    }
+
+    /// An ordinary or lead chat with Design access: no design of its own, not a coordinator or a
+    /// design's agent, and interactive (a loop's Solutions thread excepted). Shared by the tool
+    /// gate and the explorer's shown-copy reads so the two can never drift apart.
+    static func allowsOrdinaryDesignToolUse(_ agent: Agent, in state: ShepherdState) -> Bool {
+        agent.designID == nil && agent.coordinatorFor == nil && !state.isDesignAgent(agent)
             // A loop's Solutions thread may draw an option's mockup.
-            && (!Self.unattendedAgentIDs(in: store.state).contains(agent.id) || agent.automationOrigin?.loopStep?.step == .solutions)
+            && (!Self.unattendedAgentIDs(in: state).contains(agent.id) || agent.automationOrigin?.loopStep?.step == .solutions)
     }
 
     /// Server queue: the ordinary thread behind a request that makes designs or design systems
