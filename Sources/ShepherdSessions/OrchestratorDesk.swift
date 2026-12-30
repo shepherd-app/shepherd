@@ -2609,7 +2609,11 @@ final class OrchestratorDesk {
             }
         case .idle, .done:
             let workUpdatedAt = item.updatedAt.timeIntervalSince1970 * 1000
-            if worker.lastFailure != nil || worker.completedAt.map({ $0 > workUpdatedAt }) == true {
+            // lastFailure is retained until the next working/done report, so a bare failure proves
+            // nothing about this follow-up — acting on it would re-report a failure the lead already
+            // heard, or re-drive a quota fallback. Only a stamp newer than the pending row shows a
+            // turn ended for it; anything else waits for the timeout below.
+            if worker.completedAt.map({ $0 > workUpdatedAt }) == true {
                 await recoverSettled(thread, item: item, worker: worker, lead: id)
                 return
             }
