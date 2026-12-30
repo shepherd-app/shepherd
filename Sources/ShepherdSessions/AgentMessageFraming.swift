@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 
 /// What a thread reads when another agent messages or steers it (`agent_send`, `agent_steer`):
 /// the text arrives as a user message, so the first words say it is an agent's and not the
@@ -13,6 +14,18 @@ public enum AgentMessageFraming {
         "[from: \(label(sender)), an agent, not the user. Reply with agent_send only if this asks for a reply.] \(text)"
     }
 
+    /// `text` under the header naming `sender`, with the trusted record the host carries
+    /// beside the delivery (`senderID` when the sender's thread is known, `reference` when
+    /// the receiving lead's record verifies the sender as its worker). The one place that
+    /// binds the two, so the record and the words cannot disagree. The delivery stamps
+    /// whether it steered; callers never set that here.
+    public static func framedMessage(from sender: String, senderID: String? = nil, reference: String? = nil, _ text: String)
+        -> (text: String, agent: NativeAgentMessage) {
+        var agent = NativeAgentMessage(senderID: senderID, senderName: sender, body: text)
+        agent.reference = reference
+        return (framed(from: sender, text), agent)
+    }
+
     /// A name as one short line that cannot close the header early: an agent's name comes from
     /// its first prompt, so it may hold line breaks and brackets.
     static func label(_ name: String) -> String {
@@ -20,5 +33,14 @@ public enum AgentMessageFraming {
         let words = String(flat).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
         guard !words.isEmpty else { return "an agent" }
         return words.count <= nameLimit ? words : String(words.prefix(nameLimit - 1)) + "…"
+    }
+}
+
+extension NativeAgentMessage {
+    /// Whether `text` is exactly this message under the host's framing: the whole prompt, so a
+    /// pasted copy of the same words elsewhere never matches by text alone. Never parses a
+    /// prefix out of prose; the record comes only from the delivery that carried it.
+    func proves(_ text: String) -> Bool {
+        text == AgentMessageFraming.framed(from: senderName, body)
     }
 }

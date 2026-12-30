@@ -791,21 +791,46 @@ struct QueueTests {
         let held = NativeThreadRequest.send(expectedSessionID: ready.piSessionID, generation: ready.generation,
             operationID: heldID, text: "remote message held during startup", delivery: .followUp)
 
-        let results = try await pi.thread { thread -> [NativeThreadResult] in
-            thread.pauseServableForTest()
-            var values: [NativeThreadResult] = []
-            for index in 0..<RPCThreadState.operationTableSize + 8 {
-                let request = index == 0 ? held : NativeThreadRequest.send(expectedSessionID: ready.piSessionID,
-                    generation: ready.generation, operationID: UUID(), text: "remote held \(index)", delivery: .followUp)
-                thread.handle(request, holdsSendsWhileStarting: true, transportAuthorization: { true }, remoteHeld: true) {
-                    values.append($0)
+        // Each send's completion fires only once its staging lands, after the server queue
+        // visit that registered it: await it outside the queue, in send order.
+        func staged(_ request: NativeThreadRequest) async throws -> NativeThreadResult {
+            try await withCheckedThrowingContinuation { continuation in
+                Task {
+                    do {
+                        _ = try await pi.thread { thread in
+                            thread.handle(request, holdsSendsWhileStarting: true, transportAuthorization: { true }, remoteHeld: true) {
+                                continuation.resume(returning: $0)
+                            }
+                        }
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                 }
             }
-            thread.handle(held, holdsSendsWhileStarting: true, transportAuthorization: { true }, remoteHeld: true) {
-                values.append($0)
-            }
-            return values
         }
+
+        try await pi.thread { $0.pauseServableForTest() }
+        var results = [try await staged(held)]
+        // The stub's session report settles into the agent record on its own queue visits,
+        // tripped by the first staging, and the checkpoint follows it: no pressure until
+        // the two agree on the session, or a staging in the gap fails under a renamed one.
+        let recovery = host.dir.appendingPathComponent("agent-recovery", isDirectory: true)
+        try await eventually("the record and checkpoint to agree on the session") {
+            let record = try? await host.server.commitStateOffQueue { $0.agents.first { $0.id == pi.agent.id }?.piSessionID }
+            guard let session = record ?? nil else { return false }
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: recovery.path)) ?? []
+            for file in files where file.hasSuffix(".json") {
+                guard let data = try? Data(contentsOf: recovery.appendingPathComponent(file)),
+                      let checkpoint = try? JSONDecoder().decode(AgentRecoveryStore.Checkpoint.self, from: data) else { continue }
+                if checkpoint.sessionID == session { return true }
+            }
+            return false
+        }
+        for index in 1..<RPCThreadState.operationTableSize + 8 {
+            results.append(try await staged(NativeThreadRequest.send(expectedSessionID: ready.piSessionID,
+                generation: ready.generation, operationID: UUID(), text: "remote held \(index)", delivery: .followUp)))
+        }
+        results.append(try await staged(held))
         #expect(results.count == RPCThreadState.operationTableSize + 9)
         #expect(results.allSatisfy { $0.failureCode == nil })
         let opening = try await pi.thread { $0.openingPrompts }

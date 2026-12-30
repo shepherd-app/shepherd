@@ -132,6 +132,7 @@ public enum NativeMountedCost {
         case .steer(_, let text, _, _, _): line + text.utf8.count * textByte
         // Closed until pressed, as an activity line is.
         case .workReports(_, let reports, _): reports.count * 2 * line
+        case .agentMessages(_, let messages, _): messages.count * 2 * line
         case .thinking, .note, .goalRecord, .hook, .error, .retrying, .compaction, .question: line
         }
     }
@@ -159,12 +160,13 @@ public enum NativeMountedCost {
     static func row(presentation: Int) -> Int { rowBase + presentation }
 
     static func userWords(_ turn: NativeTurn) -> Int {
-        var bytes = 0, reports = 0
+        var bytes = 0, cards = 0
         for message in turn.messages {
             let returned = message.workReports.count
-            if returned > 0 { reports += returned; continue }
+            if returned > 0 { cards += returned; continue }
+            if message.agentMessage != nil { cards += 1; continue }
             for block in message.blocks where block.kind == .text { bytes += block.text.utf8.count }
         }
-        return bytes * textByte + reports * 2 * line
+        return bytes * textByte + cards * 2 * line
     }
 }

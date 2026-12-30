@@ -65,6 +65,9 @@ public struct NativeTurnPresentation: Equatable, Sendable {
         case steer(id: String, text: String, sentAt: Double?, images: Int, imageRefs: [NativeImageRef] = [])
         /// What dispatched threads sent back, read mid-turn: their cards, never the person's bubble. `id` is the delivery's.
         case workReports(id: String, reports: [NativeWorkReport], sentAt: Double?)
+        /// Messages other agents sent, read mid-turn: their cards, never the person's bubble.
+        /// Adjacent ones share one card; `id` and `sentAt` are the first's.
+        case agentMessages(id: String, messages: [NativeAgentMessageItem], sentAt: Double?)
         /// A compaction where it happened, and what the agent kept.
         case compaction(NativeCompactionRow)
         /// A question pi asked, where it asked, and the user's answer (QuestionAnswered).
@@ -73,7 +76,8 @@ public struct NativeTurnPresentation: Equatable, Sendable {
         public var id: String {
             switch self {
             case .thinking(let id, _, _, _, _, _), .prose(let id, _, _), .subagents(let id, _), .note(let id, _), .images(let id, _), .goalRecord(let id, _), .hook(let id, _), .error(let id, _, _, _),
-                 .steer(let id, _, _, _, _), .activity(let id, _), .retrying(let id, _), .workReports(let id, _, _): id
+                 .steer(let id, _, _, _, _), .activity(let id, _), .retrying(let id, _), .workReports(let id, _, _),
+                 .agentMessages(let id, _, _): id
             case .compaction(let row): "compaction:" + row.id
             case .question(let row): "question:" + row.id
             }
@@ -151,7 +155,7 @@ public struct NativeTurnPresentation: Equatable, Sendable {
             case .activity: worked = true; hidden.insert(item.id)
             case .thinking, .prose, .note, .images, .goalRecord, .hook: hidden.insert(item.id)
             case .error(_, _, _, let folded): if folded { hidden.insert(item.id) }
-            case .subagents, .steer, .workReports, .question, .compaction, .retrying: break
+            case .subagents, .steer, .workReports, .agentMessages, .question, .compaction, .retrying: break
             }
         }
         return worked ? NativeWorkFold(hidden: hidden) : nil
@@ -262,6 +266,7 @@ public func nativeTurnPresentation(
         case error([NativeThreadMessage])
         case steer(String, Double?, Int, [NativeImageRef])
         case workReports(NativeUserBubble)
+        case agentMessages([(NativeAgentMessageItem, Double?)])
         case compaction(NativeCompactionRow)
         case question(NativeQuestionRecordRow)
     }
@@ -287,6 +292,12 @@ public func nativeTurnPresentation(
         if message.role == "user" {
             if message.workReportBatch != nil, let delivery = nativeUserBubbles(message).first, !delivery.workReports.isEmpty {
                 raw.append(.workReports(delivery))
+                continue
+            }
+            let bubbles = nativeUserBubbles(message)
+            if bubbles.count == 1, let agent = bubbles[0].agentMessage {
+                let next = (NativeAgentMessageItem(id: bubbles[0].id, content: agent), bubbles[0].sentAt)
+                if case .agentMessages(let list)? = raw.last { raw[raw.count - 1] = .agentMessages(list + [next]) } else { raw.append(.agentMessages([next])) }
                 continue
             }
             let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
@@ -501,6 +512,9 @@ public func nativeTurnPresentation(
         case .workReports(let delivery):
             flushStretch()
             items.append(.workReports(id: delivery.id, reports: delivery.workReports, sentAt: delivery.sentAt))
+        case .agentMessages(let list):
+            flushStretch()
+            items.append(.agentMessages(id: list[0].0.id, messages: list.map(\.0), sentAt: list[0].1))
         case .compaction(let row):
             flushStretch()
             items.append(.compaction(row))

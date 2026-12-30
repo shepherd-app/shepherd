@@ -76,7 +76,7 @@ struct FleetDispatchHost: @unchecked Sendable {
     /// The fleet policy settings the app last reported (`fleetThreadsCanSend`, `fleetThreadCap`, the weights).
     var settings: @Sendable () -> HostSettings? = { nil }
     /// Delivers `text` to a thread as a task (`pushMessage`): false when its pi isn't connected.
-    var wakeParent: @Sendable (AgentID, String, UUID) async -> Bool = { _, _, _ in false }
+    var wakeParent: @Sendable (AgentID, String, UUID, NativeAgentMessage?) async -> Bool = { _, _, _, _ in false }
     /// The model a thread takes when it names none ("anthropic/claude-x"), for the provider whose limit holds it; nil when pi has none set.
     var defaultModel: @Sendable () -> String? = { nil }
     /// Starts a thread as a client's create does (`SessionServer.startFleetThread`): its model is resolved against what this Mac can
@@ -1920,10 +1920,10 @@ final class FleetDispatch: @unchecked Sendable {
             return save()
         }
         delivering.insert(id)
-        let text = Self.resultMessage(record)
+        let sent = Self.resultDelivery(record)
         let wake = host.wakeParent
         Task.detached { [weak self] in
-            let delivered = await wake(parent, text, id)
+            let delivered = await wake(parent, sent.text, id, sent.agent)
             self?.queue.async {
                 guard let self else { return }
                 self.delivering.remove(id)
@@ -1943,6 +1943,12 @@ final class FleetDispatch: @unchecked Sendable {
     /// The text a parent is woken with: the thread's last message, framed as another agent's words, and
     /// the facts of its branch.
     static func resultMessage(_ record: FleetDispatchRecord) -> String {
+        resultDelivery(record).text
+    }
+
+    /// The result wake and the trusted record the host carries beside it. The sender is the
+    /// dispatched thread, known by its remote id when one was named.
+    static func resultDelivery(_ record: FleetDispatchRecord) -> (text: String, agent: NativeAgentMessage) {
         let place = record.targetHostName ?? "another Mac"
         var body = "Result from \(record.title) on \(place):\n\(record.resultText ?? "")"
         if let facts = record.resultBranchFacts, facts.head != nil {
@@ -1965,7 +1971,9 @@ final class FleetDispatch: @unchecked Sendable {
                 body += " Uncommitted in the checkout on \(place): \(total) \(total == 1 ? "file" : "files") (\(parts.joined(separator: ", "))). Counts include any edits sent with the dispatch."
             }
         }
-        return AgentMessageFraming.framed(from: "\(record.title) on \(place)", body)
+        let sender = "\(record.title) on \(place)"
+        return (AgentMessageFraming.framed(from: sender, body),
+                NativeAgentMessage(senderID: record.remoteAgentID?.rawValue, senderName: sender, body: body))
     }
 
     /// `agentID`'s model was given `output` by `fleet_wait` or `fleet_read`: notes the results that are in it whole. One cut short, or

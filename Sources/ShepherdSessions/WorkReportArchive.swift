@@ -4,13 +4,26 @@ import ShepherdProtocol
 import ShepherdRemote
 
 extension NativeThreadMessage {
-    /// A worker send ID is evidence of delivery only together with its matching receipt.
-    mutating func restoreDelivery(operation: UUID?, batch: NativeWorkReportBatch?) {
+    /// A worker send ID is evidence of delivery only together with its matching receipt. A
+    /// report batch wins over an agent record: the host never sets both, and a row showing
+    /// both would read one delivery as two.
+    mutating func restoreDelivery(operation: UUID?, batch: NativeWorkReportBatch?, agent: NativeAgentMessage? = nil) {
+        let text = blocks.filter { $0.kind == .text }.map(\.text).joined()
         if let batch {
-            guard role == "user", !batch.reports(in: blocks.filter { $0.kind == .text }.map(\.text).joined()).isEmpty else { return }
+            guard role == "user", !batch.reports(in: text).isEmpty else { return }
+            operationID = operation
+            workReportBatch = batch
+            agentMessage = nil
+            return
+        }
+        if let agent {
+            guard role == "user", agent.proves(text) else { return }
+            operationID = operation
+            workReportBatch = nil
+            agentMessage = agent
+            return
         }
         operationID = operation
-        workReportBatch = batch
     }
 }
 
@@ -70,12 +83,22 @@ extension ThreadOriginStore {
     /// Marks the rows this host delivered as reports, from the session's recent origins and then its receipts. Reads files: not on
     /// the server queue. A row keeps its batch only when the batch proves its text.
     func restoreReports(in rows: inout [NativeThreadMessage], sessionID: String) {
-        let batches = Dictionary(loadSession(sessionID: sessionID).entries.compactMap { entry in
+        let entries = loadSession(sessionID: sessionID).entries
+        let batches = Dictionary(entries.compactMap { entry in
             entry.record.workReportBatch.map { (entry.id, $0) }
+        }, uniquingKeysWith: { $1 })
+        let agents = Dictionary(entries.compactMap { entry in
+            entry.record.agentMessage.map { (entry.id, $0) }
         }, uniquingKeysWith: { $1 })
         for index in rows.indices where rows[index].role == "user" {
             rows[index].workReportBatch = batches[rows[index].entryID]
             if rows[index].workReports.isEmpty { rows[index].workReportBatch = nil }
+            rows[index].agentMessage = agents[rows[index].entryID]
+            if let agent = rows[index].agentMessage,
+               !agent.proves(rows[index].blocks.filter { $0.kind == .text }.map(\.text).joined()) {
+                rows[index].agentMessage = nil
+            }
+            if rows[index].workReportBatch != nil { rows[index].agentMessage = nil }
         }
         reports(sessionID).restore(in: &rows)
     }

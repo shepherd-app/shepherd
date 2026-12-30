@@ -3455,7 +3455,7 @@ final class RPCThreadState {
                 let record = origins[value.entryID]
                 value.projectInput = value.projectInput ?? record?.projectInput
                 value.restoreDelivery(operation: operationsByEntry[value.entryID] ?? record?.operationID,
-                                      batch: record?.workReportBatch)
+                                      batch: record?.workReportBatch, agent: record?.agentMessage)
             }
         }
     }

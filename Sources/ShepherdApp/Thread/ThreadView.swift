@@ -325,6 +325,7 @@ struct ThreadView: View {
                         .environment(\.compactionExpansion, store.compactions)
                         .environment(\.turnErrorExpansion, store.errors)
                         .environment(\.workReportExpansion, store.workReports)
+                        .environment(\.agentMessageExpansion, store.agentMessages)
                         // A local agent's images and file links resolve in its folder; a remote agent's files are not here
                         // (its host sends the images: `SHProsePictures`).
                         .environment(\.shProseFileRoot, workingDirectory.map {
@@ -863,7 +864,14 @@ struct ThreadView: View {
         let bubbles = row.turn.bubbles
         guard bubbles.count == 1, let bubble = bubbles.first, bubble.workReports.isEmpty else { return nil }
         let time = bubble.sentAt.map { nativeClockText($0, meridiem: false) }
-        if let result = FleetResultMessage.parse(bubble.text, dispatchID: row.turn.messages.first?.fleetResultID) {
+        // A verified result first: it keeps its result card (Open thread, Review changes)
+        // even when the delivery also carries a sender record.
+        if let message = row.turn.messages.first, let result = FleetResultMessage.verified(in: message) {
+            return FleetMessageRow(kind: .result(result, fleet.card(for: result)), time: time, actions: fleet.actions)
+        }
+        // Otherwise the sender's card draws below.
+        guard bubble.agentMessage == nil else { return nil }
+        if let result = FleetResultMessage.parse(bubble.text) {
             return FleetMessageRow(kind: .result(result, fleet.card(for: result)), time: time, actions: fleet.actions)
         }
         // The first message of a thread another thread sent: the From box, over the words that were sent.

@@ -60,9 +60,30 @@ struct UserTurn: View, Equatable {
         var sentAt: Double?
     }
 
-    let bubbles: [Bubble]
+    /// One block of the turn as it draws: a bubble, or a card of adjacent agent messages.
+    enum Block: Equatable {
+        case bubble(Bubble)
+        case agents(id: String, messages: [NativeAgentMessageItem], sentAt: Double?)
+
+        /// A card stands clear of its neighbour; bubbles in a row sit close.
+        var isCard: Bool {
+            switch self {
+            case .bubble(let bubble): !bubble.workReports.isEmpty
+            case .agents: true
+            }
+        }
+    }
+
+    let blocks: [Block]
     /// How many images the host named across the turn's bubbles.
-    private var sentImages: Int { bubbles.reduce(0) { $0 + $1.imageRefs.count } }
+    private var sentImages: Int {
+        blocks.reduce(0) {
+            switch $1 {
+            case .bubble(let bubble): $0 + bubble.imageRefs.count
+            case .agents: $0
+            }
+        }
+    }
     /// "From the queue · N" above the bubbles, when the queue delivered them.
     var fromQueue: Int?
     /// Follows the last time and always shows: "from parent" in a child's transcript.
@@ -71,13 +92,18 @@ struct UserTurn: View, Equatable {
 
     /// A thread's user turn: each bubble with its own time.
     init(turn: NativeTurn, hover: MessageHover? = nil) {
-        self.init(bubbles: turn.bubbles.map { bubble in
-            // Its chips stand for the line saying how many references went with it.
-            Bubble(text: bubble.references.isEmpty ? bubble.text
-                       : DesignReferenceFence.withoutHumanLine(bubble.text, count: bubble.references.count),
-                   images: bubble.images, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
-                   references: bubble.references, elements: bubble.elements, imageRefs: bubble.imageRefs, command: bubble.command,
-                   capture: bubble.capture, workReports: bubble.workReports, sentAt: bubble.sentAt)
+        self.init(blocks: turn.blocks.map { block in
+            switch block {
+            case .bubble(let bubble):
+                // Its chips stand for the line saying how many references went with it.
+                .bubble(Bubble(text: bubble.references.isEmpty ? bubble.text
+                                   : DesignReferenceFence.withoutHumanLine(bubble.text, count: bubble.references.count),
+                               images: bubble.images, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
+                               references: bubble.references, elements: bubble.elements, imageRefs: bubble.imageRefs, command: bubble.command,
+                               capture: bubble.capture, workReports: bubble.workReports, sentAt: bubble.sentAt))
+            case .agents(let id, let messages, let sentAt):
+                .agents(id: id, messages: messages, sentAt: sentAt)
+            }
         }, fromQueue: turn.fromQueue, note: turn.sendingNote, hover: hover)
     }
 
@@ -94,14 +120,18 @@ struct UserTurn: View, Equatable {
 
     /// `hover` seeds the pointer state, for previews and tests.
     init(bubbles: [Bubble], fromQueue: Int? = nil, note: String? = nil, hover: MessageHover? = nil) {
-        self.bubbles = bubbles
+        self.init(blocks: bubbles.map(Block.bubble), fromQueue: fromQueue, note: note, hover: hover)
+    }
+
+    init(blocks: [Block], fromQueue: Int? = nil, note: String? = nil, hover: MessageHover? = nil) {
+        self.blocks = blocks
         self.fromQueue = fromQueue
         self.note = note
         _hover = State(initialValue: hover ?? MessageHover())
     }
 
     static func == (lhs: UserTurn, rhs: UserTurn) -> Bool {
-        lhs.bubbles == rhs.bubbles && lhs.fromQueue == rhs.fromQueue && lhs.note == rhs.note
+        lhs.blocks == rhs.blocks && lhs.fromQueue == rhs.fromQueue && lhs.note == rhs.note
     }
 
     var body: some View {
@@ -111,51 +141,71 @@ struct UserTurn: View, Equatable {
             VStack(alignment: .trailing, spacing: AppLayout.activitySpacing) {
                 // By position, not entry: an echo and the message pi saves for it have different
                 // entries, and the bubble must stay one view to settle in place (70% → 100%).
-                ForEach(Array(bubbles.enumerated()), id: \.offset) { index, bubble in
-                    let last = index == bubbles.count - 1
-                    // No board draws a sent message's page elements as chips (the user's decision,
-                    // 2026-09-29): only the composer's chip and the queue row's stand for them.
-                    VStack(alignment: .trailing, spacing: SH.Space.s) {
-                        if !bubble.workReports.isEmpty {
-                            WorkReportCard<HighlightedCodeBlock>(reports: bubble.workReports, at: bubble.sentAt).equatable()
-                        } else if let capture = bubble.capture {
-                            // The images it carries are the agent's (its contact sheet and frames): never drawn here.
-                            SHUserBubble(capture.note, attachments: [],
-                                         timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
-                                CaptureCardHead(capture: capture, refs: bubble.imageRefs)
-                            }
-                        } else {
-                        SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
-                                     timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
-                            if let command = bubble.command {
-                                SentCommandLine(command: command)
-                                ForEach(command.additionalSkills, id: \.name) { skill in SentCommandLine(command: skill) }
-                            }
-                            if !bubble.references.isEmpty { SentReferenceChips(records: bubble.references) }
-                            // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
-                            if !bubble.imageRefs.isEmpty {
-                                SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
-                            }
-                        }
-                        // On macOS, combining selectable text with a hidden timestamp
-                        // can leave a plain bubble with no spoken text.
-                        }
-                    }
-                    // A card stands clear of its neighbour; bubbles in a row sit close.
-                    .padding(.top, index > 0 && !(bubble.workReports.isEmpty && bubbles[index - 1].workReports.isEmpty) ? SH.Space.m : 0)
-                    .opacity(bubble.pending && bubble.workReports.isEmpty ? 0.7 : 1)
-                    .shAnimation(.hover, value: bubble.pending)
+                ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                    let last = index == blocks.count - 1
+                    blockView(block, last: last)
+                        // A card stands clear of its neighbour; bubbles in a row sit close.
+                        .padding(.top, index > 0 && (block.isCard || blocks[index - 1].isCard) ? SH.Space.m : 0)
+                        .opacity(blockOpacity(block))
+                        .shAnimation(.hover, value: blockPending(block))
                 }
             }
             // The neutral count of the images the turn carries (ThreadImagesSent), from the images the host actually named; a turn whose images it
             // did not name keeps its "Image" chips and says nothing here. No verb: pi's saved image has no file name and no producer.
-            if sentImages > 0, !bubbles.contains(where: { $0.capture != nil }) {
+            if sentImages > 0, !blocks.contains(where: { if case .bubble(let bubble) = $0 { bubble.capture != nil } else { false } }) {
                 SHActivityLine(kind: .images, label: nativeCount(sentImages, "image"), meta: "")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .messageHover(hover)
+    }
+
+    /// A send pi has not read yet stands at 70%; a card always stands full.
+    private func blockOpacity(_ block: Block) -> Double {
+        if case .bubble(let bubble) = block, bubble.pending, bubble.workReports.isEmpty { return 0.7 }
+        return 1
+    }
+
+    private func blockPending(_ block: Block) -> Bool {
+        if case .bubble(let bubble) = block { return bubble.pending }
+        return false
+    }
+
+    @ViewBuilder private func blockView(_ block: Block, last: Bool) -> some View {
+        switch block {
+        case .bubble(let bubble):
+            // No board draws a sent message's page elements as chips (the user's decision,
+            // 2026-09-29): only the composer's chip and the queue row's stand for them.
+            VStack(alignment: .trailing, spacing: SH.Space.s) {
+                if !bubble.workReports.isEmpty {
+                    WorkReportCard<HighlightedCodeBlock>(reports: bubble.workReports, at: bubble.sentAt).equatable()
+                } else if let capture = bubble.capture {
+                    // The images it carries are the agent's (its contact sheet and frames): never drawn here.
+                    SHUserBubble(capture.note, attachments: [],
+                                 timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
+                        CaptureCardHead(capture: capture, refs: bubble.imageRefs)
+                    }
+                } else {
+                SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
+                             timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
+                    if let command = bubble.command {
+                        SentCommandLine(command: command)
+                        ForEach(command.additionalSkills, id: \.name) { skill in SentCommandLine(command: skill) }
+                    }
+                    if !bubble.references.isEmpty { SentReferenceChips(records: bubble.references) }
+                    // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
+                    if !bubble.imageRefs.isEmpty {
+                        SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
+                    }
+                }
+                // On macOS, combining selectable text with a hidden timestamp
+                // can leave a plain bubble with no spoken text.
+                }
+            }
+        case .agents(_, let messages, let sentAt):
+            AgentMessageCard<HighlightedCodeBlock>(messages: messages, at: sentAt).equatable()
+        }
     }
 }
 
@@ -524,6 +574,8 @@ struct AgentTurn: View, Equatable {
             SteeredBubble(text: text, images: images, refs: refs, time: sentAt.map { nativeClockText($0) }, hover: hover)
         case .workReports(_, let reports, let sentAt):
             WorkReportCard<HighlightedCodeBlock>(reports: reports, at: sentAt).equatable()
+        case .agentMessages(_, let messages, let sentAt):
+            AgentMessageCard<HighlightedCodeBlock>(messages: messages, at: sentAt).equatable()
         case .compaction(let row):
             CompactionItem(row: row)
         case .question(let row):

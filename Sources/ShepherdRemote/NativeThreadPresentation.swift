@@ -94,6 +94,12 @@ public struct NativeTurn: Identifiable, Equatable, Sendable {
         guard isUser else { return [] }
         return messages.flatMap(nativeUserBubbles)
     }
+
+    /// A user turn's blocks: its bubbles with adjacent agent messages as one card each.
+    public var blocks: [NativeUserBlock] {
+        guard isUser else { return [] }
+        return nativeUserBlocks(bubbles)
+    }
 }
 
 /// One bubble of a user turn: a message, or one queued message inside a delivered one.
@@ -128,6 +134,48 @@ public struct NativeUserBubble: Equatable, Identifiable, Sendable {
     /// Nonempty replaces this bubble's text with ordered worker cards. The bubble ID is
     /// the batch UUID; text remains the full prompt for clients without a card renderer.
     public var workReports: [NativeWorkReport] = []
+    /// Set replaces this bubble's text with another agent's card. Text remains the full
+    /// delivered message for clients without a card renderer.
+    public var agentMessage: NativeAgentMessageContent? = nil
+}
+
+/// One block of a user turn as the thread draws it: a bubble, or a card of the adjacent
+/// agent messages the turn carries.
+public enum NativeUserBlock: Equatable, Sendable, Identifiable {
+    case bubble(NativeUserBubble)
+    case agents(id: String, messages: [NativeAgentMessageItem], sentAt: Double?)
+
+    public var id: String {
+        switch self {
+        case .bubble(let bubble): bubble.id
+        case .agents(let id, _, _): id
+        }
+    }
+}
+
+/// Bubbles in order, with each run of adjacent agent messages as one card. A turn with no
+/// agent message comes back as its bubbles alone.
+public func nativeUserBlocks(_ bubbles: [NativeUserBubble]) -> [NativeUserBlock] {
+    var blocks: [NativeUserBlock] = []
+    var run: [NativeAgentMessageItem] = []
+    var runSentAt: Double?
+    func close() {
+        guard let first = run.first else { return }
+        blocks.append(.agents(id: first.id, messages: run, sentAt: runSentAt))
+        run = []
+        runSentAt = nil
+    }
+    for bubble in bubbles {
+        guard let agent = bubble.agentMessage else {
+            close()
+            blocks.append(.bubble(bubble))
+            continue
+        }
+        if run.isEmpty { runSentAt = bubble.sentAt }
+        run.append(NativeAgentMessageItem(id: bubble.id, content: agent))
+    }
+    close()
+    return blocks
 }
 
 extension NativeThreadMessage {
@@ -236,6 +284,16 @@ public func nativeUserBubbles(_ message: NativeThreadMessage) -> [NativeUserBubb
             return [NativeUserBubble(id: batch.id.uuidString, text: text, sentAt: message.timestamp, images: 0,
                                      pending: pending, workReports: reports)]
         }
+    }
+    // Only the host's structured record makes a card, never the words: a person's paste
+    // of the same text carries none and falls through to a plain bubble below.
+    if let delivered = message.agentMessage {
+        let agent = NativeAgentMessageContent(delivered)
+        // The operation survives the pending row and pi's saved message both, so the card
+        // keeps its identity (and its open state) from the queue into history.
+        let id = message.operationID?.uuidString ?? message.entryID
+        return [NativeUserBubble(id: id, text: text, sentAt: message.timestamp, images: 0,
+                                 pending: pending, agentMessage: agent)]
     }
     // pi expands a command over the whole message, so one sent from the queue is one bubble too:
     // its part holds what was typed, not what pi read.

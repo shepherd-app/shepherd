@@ -113,7 +113,7 @@ public enum PiSessionPreview {
                 row.typedCommand = metadata[row.entryID]?.command
                 row.fleetResultID = metadata[row.entryID]?.fleetResultID
                 let record = metadata[row.entryID]
-                row.restoreDelivery(operation: record?.operationID, batch: record?.workReportBatch)
+                row.restoreDelivery(operation: record?.operationID, batch: record?.workReportBatch, agent: record?.agentMessage)
                 row.projectInput = row.projectInput ?? metadata[row.entryID]?.projectInput
             }
         }
