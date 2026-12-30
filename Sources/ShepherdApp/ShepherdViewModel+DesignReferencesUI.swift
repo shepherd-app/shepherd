@@ -87,7 +87,8 @@ extension ShepherdViewModel {
                     self.remoteActionError = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 }
             },
-            startDesign: { [weak self] in self?.openNewDesign() })
+            startDesign: { [weak self] in self?.openNewDesign() },
+            boardSnapshot: remote.boardSnapshot)
         if let host = localHost {
             // Every design's rows: the host reads them all (`mentionCatalog`).
             let library = host.designs

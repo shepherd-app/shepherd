@@ -22,14 +22,17 @@ struct BoardCardView<Fallback: View>: View {
                 if let label = board.lineLabel {
                     SHActivityLine(kind: .drew, label: label, meta: board.lineMeta ?? "", status: .done)
                 }
+                let read: ThreadBoardSnapshot.Reader = { agent, copy in
+                    await references.readBoardSnapshot(agentID: agent, copyID: copy)
+                }
                 SHBoardCard(design: board.design, board: board.board, meta: board.footerMeta ?? board.meta, note: failure ?? board.note,
                             size: board.size, picture: board.picture.map { .picture($0.image) } ?? (board.hasPicture ? .loading : .missing),
                             open: { references.io.fullScreen(board) }, title: board.title,
                             header: board.header.map { SHBoardCardHeader(label: $0.label, tag: $0.tag) },
                             before: board.comparison(in: references),
-                            explorer: board.isExplorable(with: references.io.boardSnapshot)
+                            explorer: board.isExplorable(with: read)
                                 ? AnyView(ThreadBoardExplorer(board: board, placement: .inline,
-                                                              active: explorerActive, read: references.io.boardSnapshot))
+                                                              active: explorerActive, read: read))
                                 : nil) {
                     Button("Open beside") { references.io.showBeside(board) }.buttonStyle(.shBoardLink(quiet: true))
                     Button { references.io.fullScreen(board) } label: {
@@ -107,9 +110,13 @@ struct BoardPane: View {
         return shown
     }
 
+    private var read: ThreadBoardSnapshot.Reader? {
+        guard let references else { return nil }
+        return { agent, copy in await references.readBoardSnapshot(agentID: agent, copyID: copy) }
+    }
+
     var body: some View {
         let pending = board.proposal?.state == .pending && settle != nil
-        let read = references?.io.boardSnapshot
         SHBoardPane(design: board.design, board: board.board, meta: board.meta, size: board.size,
                     picture: (fullPicture ?? board.picture)?.image, open: board.designTarget == nil ? nil : open,
                     expand: expand, before: board.comparison(in: references),

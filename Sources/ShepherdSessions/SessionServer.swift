@@ -9492,6 +9492,13 @@ public final class SessionServer: @unchecked Sendable {
         return (payload, folder)
     }
 
+    /// A pinned board's explorer snapshot: the authorized thread's kept copy plus its root and
+    /// necessary pinned dependencies at the exact pinned revision. Nil on any revocation, mismatch,
+    /// eviction, oversize or malformed input; the caller falls back to the picture.
+    public func designBoardSnapshot(agentID: AgentID, payloadID: UUID) async -> (payload: DesignReferencePayload, files: DesignExportFiles)? {
+        await DesignReferenceService(server: self).boardSnapshot(agentID: agentID, payloadID: payloadID, state: state)
+    }
+
     /// How a sent chip stands against its design now (DesignRefStates): current, updated since
     /// (the design's revision now and what changed, from the copy sent), or deleted. Reads off
     /// the main thread and the server's queue.

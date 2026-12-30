@@ -201,6 +201,16 @@ public final class RemoteDesignLibrary {
         return data
     }
 
+    /// A pinned board's explorer snapshot (`referenceBoardSnapshot`): the kept copy's manifest
+    /// plus its root and necessary pinned dependencies. Throws on any refusal; the caller falls
+    /// back to the picture.
+    public func referenceBoardSnapshot(agentID: AgentID, payloadID: UUID) async throws -> (payload: DesignReferencePayload, files: DesignExportFiles) {
+        guard case .referenceBoardSnapshot(let payload, let files) = try await request(.referenceBoardSnapshot(agentID: agentID, payloadID: payloadID)) else {
+            throw RemoteDesignSource.unexpected
+        }
+        return (payload, files)
+    }
+
     // MARK: The @ picker (design.references.v1)
 
     /// What a host thread's @ picker lists: the host's designs as listed (references named as the

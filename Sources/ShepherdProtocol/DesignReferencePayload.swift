@@ -178,6 +178,11 @@ public struct DesignReferencePayload: Codable, Hashable, Sendable, Identifiable 
     public var elementStyles: File?
     /// The board's source as it was sent.
     public var source: File?
+    /// SHA-256 (lower-case hex) of the kept source file's exact bytes, recorded at capture.
+    /// The explorer's authorized reader requires it for proposals (which have no boardSHA) and
+    /// matches it for any copy that carries it; absent in older copies, which proposals then
+    /// fail closed to their picture. Never accept it from anywhere but the kept manifest.
+    public var sourceSHA: String? = nil
     /// The tokens note: every token with its value and `file:line`, every component.
     public var tokensNote: File?
     /// The CSS properties the piece declares (its elements' inline styles), in order of first use:

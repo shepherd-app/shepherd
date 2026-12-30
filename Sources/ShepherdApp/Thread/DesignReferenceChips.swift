@@ -50,14 +50,13 @@ final class DesignReferenceChips {
         var showBeside: (Board) -> Void = { _ in }
         var fullScreen: (Board) -> Void = { _ in }
         var original: (DesignReference, String) async -> CGImage? = { _, _ in nil }
-        /// A board's host-authorized files for the interactive explorer. Nil until the host
-        /// supplies them: the card and pane draw the picture alone until then.
-        var boardSnapshot: ThreadBoardSnapshot.Reader? = nil
         /// Add to design or Apply to design (`true`), or Discard, on a board the agent drew.
         var settle: (UUID, Bool) async throws -> Void = { _, _ in }
         var attach: (DesignReference) async throws -> Void = { _ in }
         var sendLatest: (DesignReference) async throws -> Void = { _ in }
         var startDesign: (() -> Void)? = nil
+        /// A pinned board's explorer snapshot for this thread's copy, or nil to draw the picture.
+        var boardSnapshot: (UUID) async -> ThreadBoardSnapshot? = { _ in nil }
     }
 
     /// A sent chip once its copy is read.
@@ -243,6 +242,20 @@ final class DesignReferenceChips {
         generation += 1
         await loadBoard(id)
         return nil
+    }
+
+    /// A pinned board's explorer snapshot for this thread's copy: the kept manifest plus its root
+    /// and necessary pinned dependencies. Only this thread's own copy; any other thread, a
+    /// mismatched copy, a revoked grant, a missing proof or an older peer answers nil so the
+    /// explorer draws the picture. Matches `ThreadBoardSnapshot.Reader` for W523 to wire.
+    /// Rechecks the bundle before use rather than trusting the read alone.
+    func readBoardSnapshot(agentID: AgentID, copyID: UUID) async -> ThreadBoardSnapshot? {
+        guard agentID == self.agentID else { return nil }
+        guard let snapshot = await io.boardSnapshot(copyID),
+              snapshot.payload.agentID == agentID, snapshot.payload.id == copyID,
+              snapshot.verifiedFiles,
+              ShepherdViewModel.validatesBoardSnapshot(snapshot.payload, files: snapshot.files) else { return nil }
+        return snapshot
     }
 
     /// Reads how a composer chip's pinned version stands against its design now.
