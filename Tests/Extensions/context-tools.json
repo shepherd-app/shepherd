@@ -336,7 +336,7 @@
       "verdicts": {
         "thread": "keep"
       },
-      "reason": "Registered only once the thread holds a design reference."
+      "reason": "Design tools expose design_show immediately. design_get and design_note wait for a sent reference."
     },
     {
       "tools": [

@@ -166,9 +166,9 @@ public enum ShepherdToolHook {
     /// A result already stands, so its event only says it went unreviewed.
     static func unreached(_ event: String?) -> ToolHookAnswer {
         guard let event, event.hasPrefix("PostToolUse") else {
-            return .deny("Shepherd's hooks couldn't be reached, so this call was blocked.")
+            return .deny("Shepherd's internal hook connection is unavailable, so this call was blocked.")
         }
-        return .json(event, ["additionalContext": "Shepherd's hooks couldn't be reached, so this tool's result wasn't reviewed."])
+        return .json(event, ["additionalContext": "Shepherd's internal hook connection is unavailable, so this tool's result wasn't reviewed."])
     }
 
     /// How a hook asks before it fails closed and blocks the call: a burst of hooks, or a listener still binding,

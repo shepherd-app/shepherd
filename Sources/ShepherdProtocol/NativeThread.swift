@@ -921,6 +921,22 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
     /// The tools whose result names a board card's copy in `details.board`.
     public static let designBoardTools: Set<String> = ["design_show", "board_write", "board_edit"]
 
+    /// MCP harnesses preserve text blocks but may drop Pi's details. Only design_show emits
+    /// this receipt, and the ID still resolves solely against the receiving thread's copies.
+    public static func boardReceipt(_ id: UUID, text: String) -> String {
+        "shepherd-board://\(id.uuidString)\n\(text)"
+    }
+
+    static func takeBoardReceipt(toolName: String?, isError: Bool?, content: inout [RPCContentBlock]) -> UUID? {
+        let prefix = "shepherd-board://"
+        guard toolName == "design_show", isError != true, content.count == 1,
+              case .text(let text) = content[0], text.hasPrefix(prefix),
+              let newline = text.firstIndex(of: "\n"),
+              let id = UUID(uuidString: String(text[..<newline].dropFirst(prefix.count))) else { return nil }
+        content = [.text(String(text[text.index(after: newline)...]))]
+        return id
+    }
+
     /// The copy a board tool's `details` names, else nil (a failed call, another tool).
     public static func designBoard(toolName: String?, details: JSONValue?, isError: Bool?) -> UUID? {
         guard let toolName, designBoardTools.contains(toolName), isError != true,

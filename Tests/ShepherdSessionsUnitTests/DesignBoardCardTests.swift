@@ -28,6 +28,44 @@ struct DesignBoardCardTests {
         #expect(result?.designBoard == Self.copy)
     }
 
+    @Test func nativeMCPReceiptIsConsumedOnlyForASuccessfulShow() throws {
+        let receipt = NativeThreadMessage.boardReceipt(Self.copy, text: "Showed it.")
+        for (name, failed) in [("design_show", false), ("design_show", true), ("board_render", false), ("design_get", false)] {
+            let frame: [String: Any] = ["type": "tool_execution_end", "toolCallId": "call", "toolName": name,
+                                        "result": ["content": [["type": "text", "text": receipt]]], "isError": failed]
+            let data = try JSONSerialization.data(withJSONObject: frame)
+            guard case .toolExecutionEnd(_, _, let result, _, _) = try JSONDecoder().decode(RPCEvent.self, from: data) else {
+                Issue.record("missing end"); return
+            }
+            let shown = name == "design_show" && !failed
+            #expect(result?.designBoard == (shown ? Self.copy : nil))
+            #expect(result?.content == [.text(shown ? "Showed it." : receipt)])
+        }
+    }
+
+    @Test func nestedHistoryKeepsOnlySuccessfulShowCards() throws {
+        let entries = [("design_show", "ok"), ("board_render", "ok"), ("design_show", "error")]
+        let calls = entries.enumerated().map { ["id": String($0.offset), "name": $0.element.0, "status": $0.element.1] }
+        let details = calls.map { ["id": $0["id"]!, "board": Self.copy.uuidString, "output": "Done"] }
+        let frame: [String: Any] = ["role": "toolResult", "toolCallId": "parent", "toolName": "codemode",
+                                    "nestedCalls": ["calls": calls, "complete": true], "details": ["calls": details]]
+        let message = try JSONDecoder().decode(RPCMessage.self, from: JSONSerialization.data(withJSONObject: frame))
+        let rows = RPCThreadState.nestedRows(message, parentEntryID: "parent")
+        #expect(rows.map(\.designBoard) == [Self.copy, nil, nil])
+    }
+
+    @Test func inspectionImagesStayOutOfTheTranscriptEvenInAMixedScript() {
+        let image = RPCContentBlock.image(mimeType: "image/png", data: "AQ==")
+        for name in ["board_render", "board_interact"] {
+            let raw = RPCMessage(role: "toolResult", content: [.text("OK"), image], toolName: name)
+            let row = RPCThreadState.project(entryID: "t", message: raw)
+            #expect(row.blocks.map(\.text) == ["OK"])
+        }
+        let mixed = RPCMessage(role: "toolResult", content: [image, image], toolName: "codemode",
+                               details: .object(["inspectionImages": .array([.number(0)])]))
+        #expect(RPCThreadState.project(entryID: "t", message: mixed).blocks.count == 1)
+    }
+
     @Test func anotherToolAFailedCallOrABadIDDrawNoCard() throws {
         for message in [try history("design_get", details: ["board": Self.copy.uuidString]),
                         try history("design_show", details: ["board": Self.copy.uuidString], isError: true),

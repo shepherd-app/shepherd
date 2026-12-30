@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { withPi, script, until } from "./fixtures/pi-rpc-harness.mjs";
+import { fakeShepherd } from "./fixtures/fake-shepherd.mjs";
 
 const status = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../Extensions/shepherd-status.ts");
 const setting = (on) => ({
@@ -271,4 +272,26 @@ test("a script cannot ask the person: its deadline would drop the question", { t
     assert.match(JSON.stringify(end.result.content), /Call ask_user directly, outside codemode/);
     assert.ok(!turn.events.some((e) => e.type === "extension_ui_request" && e.method === "input"), "no question was opened");
   });
+});
+
+test("nested design_show retains its card outside the model's output without a sent reference", { timeout: 60000 }, async (t) => {
+  const board = "0D3B2C1A-0000-4000-8000-000000000003";
+  const host = await fakeShepherd("sh-show-", (frame) => frame.type === "designShow"
+    ? { type: "designReference", answer: { text: "Shown", lookedAt: { payload: board } } } : undefined);
+  try {
+    await withPi(t, {
+      args: [...hosted.args, "-e", path.join(path.dirname(status), "shepherd-design-refs.ts")],
+      env: { ...hosted.env, SHEPHERD_SOCKET: host.socketPath, SHEPHERD_DESIGN_TOOLS: "1" },
+      settings: setting(true),
+      onRequest: script([tool('return await tools.design_show({designID:"d1",path:"A.dc.html"})')]),
+    }, async (pi) => {
+      const turn = await pi.prompt();
+      const reply = await pi.request({ type: "get_messages" });
+      const result = reply.data.messages.find((m) => m.role === "toolResult" && m.toolName === "codemode");
+      assert.equal(result?.details?.calls?.[0]?.board, board, JSON.stringify(result));
+      assert.ok(!JSON.stringify(turn.requests.at(-1).messages).includes(board));
+    });
+  } finally {
+    await host.close();
+  }
 });

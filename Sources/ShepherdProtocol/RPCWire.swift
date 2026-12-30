@@ -766,6 +766,7 @@ public struct RPCMessage: Codable, Hashable, Sendable {
             } else if let toolName, NativeThreadMessage.designBoardTools.contains(toolName) {
                 designBoard = NativeThreadMessage.designBoard(toolName: toolName, details: try? c.decodeIfPresent(JSONValue.self, forKey: .details),
                                                               isError: isError)
+                    ?? NativeThreadMessage.takeBoardReceipt(toolName: toolName, isError: isError, content: &content)
             }
             projectAction = NativeProjectAction.receipt(toolName: toolName, details: details, content: content, isError: isError)
         case "compactionSummary", "branchSummary":
@@ -1114,7 +1115,11 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
             var result = try c.decodeIfPresent(RPCToolResult.self, forKey: .result)
             if let value = result {
                 result?.projectAction = NativeProjectAction.receipt(toolName: name, details: value.details, content: value.content, isError: isError)
-                result?.designBoard = NativeThreadMessage.designBoard(toolName: name, details: value.details, isError: isError)
+                if var boardResult = result, NativeThreadMessage.designBoardTools.contains(name) {
+                    boardResult.designBoard = NativeThreadMessage.designBoard(toolName: name, details: value.details, isError: isError)
+                        ?? NativeThreadMessage.takeBoardReceipt(toolName: name, isError: isError, content: &boardResult.content)
+                    result = boardResult
+                }
             }
             self = .toolExecutionEnd(
                 toolCallId: try c.decodeIfPresent(String.self, forKey: .toolCallId) ?? "",

@@ -98,7 +98,12 @@ public final class DesignReferencePayloadStore: @unchecked Sendable {
                     continue
                 }
                 let copies = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-                for copy in copies where UUID(uuidString: copy).map({ !kept.contains($0) && self.loadOnQueue(agentID: agent, payload: $0)?.proposal == nil }) ?? true {
+                for copy in copies {
+                    if let id = UUID(uuidString: copy) {
+                        if kept.contains(id) { continue }
+                        let card = self.loadOnQueue(agentID: agent, payload: id)
+                        if card?.proposal != nil || card?.written != nil || card?.shown == true { continue }
+                    }
                     try? FileManager.default.removeItem(at: folder.appendingPathComponent(copy))
                 }
             }

@@ -11,6 +11,8 @@ struct LaunchFence: Sendable {
     let resume: PiResume?
     var kestrelResume: KestrelResume?
     var replacing: SessionID?
+    /// Only an adopted engine refresh replaces a particular stopped RPC generation.
+    var refreshGeneration: String?
 
     static func prepared(_ original: Agent, in state: ShepherdState, replacing: SessionID? = nil) throws -> (Agent, LeafPane) {
         guard let current = state.agents.first(where: { $0.id == original.id }),

@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { jiti, root } from "./fixtures/jiti-loader.mjs";
 const { default: install, carriesReferences } = await jiti.import(path.join(root, "Extensions/shepherd-design-refs.ts"));
 
-const KEYS = ["SHEPHERD_AGENT_ID", "SHEPHERD_SOCKET", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_ID"];
+const KEYS = ["SHEPHERD_AGENT_ID", "SHEPHERD_SOCKET", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_ID", "SHEPHERD_DESIGN_TOOLS"];
 
 const withEnv = (values, body) => swapEnv(KEYS, values, body);
 
@@ -23,11 +23,11 @@ const REF = "shepherd-design-ref://local/d1/A.dc.html#2:0/1@4";
 const FENCED = `${PREAMBLE}\n<design-ref nonce="0123456789ab">\n{"ref":"${REF}"}\n</design-ref nonce="0123456789ab">\n\nBuild it.`;
 
 /** The extension against a stand-in socket that answers each frame with `answer(frame)`. */
-async function withRefs(mode, answer, body) {
+async function withRefs(mode, answer, body, targeted = false) {
   const { dir, socketPath, frames, close } = await fakeShepherd("sh-refs-", (frame, { dir }) => answer(frame, dir));
   const pi = fakePi();
   try {
-    await withEnv({ SHEPHERD_AGENT_ID: "a1", SHEPHERD_SOCKET: socketPath, SHEPHERD_DESIGN_REFS: mode }, async () => {
+    await withEnv({ SHEPHERD_AGENT_ID: "a1", SHEPHERD_SOCKET: socketPath, SHEPHERD_DESIGN_REFS: mode, SHEPHERD_DESIGN_TOOLS: targeted ? "1" : "0" }, async () => {
       install(pi.api);
       await body(pi, frames, dir);
     });
@@ -186,4 +186,22 @@ test("design_show with a source sends the drawn board and names the kept copy", 
     assert.equal("title" in frames[1], false, "a change carries no title");
     await assert.rejects(tool.execute("call-3", { ref: REF, source: "<div></div>" }), /\(missing_support_script\)/);
   });
+});
+
+test("design tools can show and propose before any grant, then reuse the same tool for sent copies", async () => {
+  const board = "0D3B2C1A-0000-4000-8000-000000000003";
+  await withRefs("on", () => ({ type: "designReference", answer: { text: "Shown", lookedAt: { payload: board } } }), async (pi, frames) => {
+    assert.deepEqual([...pi.tools.keys()], ["design_show"]);
+    const show = pi.tools.get("design_show");
+    const target = { designID: "d1", path: "A.dc.html" };
+    for (const args of [target, { ...target, source: "change" }, { designID: "d1", source: "draft", title: "B" }]) {
+      const result = await show.execute("call", args);
+      assert.deepEqual(result.details, { board });
+      assert.deepEqual(frames.at(-1), { type: "designShow", agentID: "a1", id: frames.length, ...args });
+    }
+    await assert.rejects(show.execute("call", { ...target, ref: REF }), /Use ref/);
+    for (const handler of pi.handlers.input) handler({ text: FENCED });
+    assert.equal(pi.tools.get("design_show"), show);
+    assert.equal(pi.tools.size, 3);
+  }, true);
 });
