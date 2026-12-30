@@ -448,10 +448,11 @@ export default function shepherdStatus(pi: ExtensionAPI) {
           promptGuidelines: [...(tool.promptGuidelines ?? []), "Shepherd limits each script to 5 minutes and 128 tool calls. Direct classifier and image-model APIs are disabled."],
           async execute(id, input, signal, update, ctx) {
             let calls = 0, remaining = 32 * 1024;
-            const outputs = new Map<string, { output: string; outputTruncated: boolean; startedAt: number; timestamp: number }>();
+            const outputs = new Map<string, { output: string; outputTruncated: boolean; board?: string; startedAt: number; timestamp: number }>();
             const code = boundedCodemodeSource(input.code);
             const deadline = Date.now() + scriptTimeoutMs(code);
             const images: { type: "image"; data: string; mimeType: string }[] = [];
+            const inspectionImages: number[] = [];
             let imagesLeftOut = 0, stop = false;
             // The context's tools are non-enumerable getters; spreading it loses them.
             const boundedContext = Object.create(ctx, { executeTool: { async value(...args: Parameters<typeof ctx.executeTool>) {
@@ -471,8 +472,10 @@ export default function shepherdStatus(pi: ExtensionAPI) {
               let budget = Math.min(8 * 1024, remaining);
               for (const block of outcome.result.content ?? []) {
                 if (block.type === "image" && typeof block.data === "string") {
-                  if (images.length < MAX_SCRIPT_IMAGES) images.push({ type: "image", data: block.data, mimeType: block.mimeType });
-                  else imagesLeftOut++;
+                  if (images.length < MAX_SCRIPT_IMAGES) {
+                    if (args[0] === "board_render" || args[0] === "board_interact") inspectionImages.push(images.length);
+                    images.push({ type: "image", data: block.data, mimeType: block.mimeType });
+                  } else imagesLeftOut++;
                 }
                 if (block.type !== "text") { outputTruncated = true; continue; }
                 const text = (output ? "\n" : "") + block.text;
@@ -483,7 +486,9 @@ export default function shepherdStatus(pi: ExtensionAPI) {
                 budget -= used; remaining -= used;
                 outputTruncated ||= head.length < text.length;
               }
-              outputs.set(outcome.toolCall.id, { output, outputTruncated, startedAt, timestamp: Date.now() });
+              const board = args[0] === "design_show" ? outcome.result.details?.board : undefined;
+              outputs.set(outcome.toolCall.id, { output, outputTruncated, startedAt, timestamp: Date.now(),
+                ...(typeof board === "string" && board.length === 36 ? { board } : {}) });
               // Pi drops a nested result's terminate (a hook's stop, a wait the person interrupted); called directly it ends the turn.
               stop ||= outcome.result?.terminate === true;
               return outcome;
@@ -491,6 +496,7 @@ export default function shepherdStatus(pi: ExtensionAPI) {
             const result = await tool.execute(id, { ...input, code }, signal, update, boundedContext);
             const leftOut = imagesLeftOut ? [{ type: "text" as const, text: `${imagesLeftOut} more image${imagesLeftOut === 1 ? "" : "s"} from nested calls left out (at most ${MAX_SCRIPT_IMAGES} per script).` }] : [];
             return { ...result, ...(stop ? { terminate: true } : {}), content: [...(result.content ?? []), ...leftOut, ...images], details: { ...result.details,
+              ...(inspectionImages.length ? { inspectionImages } : {}),
               calls: result.details.calls.map((call) => ({ ...call, ...outputs.get(call.id) })),
             } };
           },

@@ -1554,7 +1554,7 @@ final class RPCThreadState {
                 stoppedCalls.insert(id)
             }
             upsertTool(id: id, name: name, args: nil, content: result?.content ?? [], isError: isError, status: stopped ? "aborted" : "complete", projectAction: result?.projectAction,
-                       designBoard: result?.designBoard)
+                       designBoard: result?.designBoard, details: result?.details)
             if !stopped { beginHarnessStep() }
             onToolFinished?(name)
             // A call a script made answers the script, not the model.
@@ -4198,11 +4198,12 @@ final class RPCThreadState {
     }
 
     private func upsertTool(id: String, name: String, args: JSONValue?, content: [RPCContentBlock], isError: Bool?, status: String,
-                            projectAction: NativeProjectAction? = nil, designBoard: UUID? = nil, argumentBytes: Int? = nil) {
+                            projectAction: NativeProjectAction? = nil, designBoard: UUID? = nil, details: JSONValue? = nil, argumentBytes: Int? = nil) {
         let index = live.firstIndex { $0.kind == .tool(id) }
         let previous = index.map { live[$0].value }
         var message = RPCMessage(role: "toolResult", content: content, toolName: name, toolCallId: id, isError: isError, projectAction: projectAction)
         message.designBoard = designBoard
+        if name == "codemode" { message.details = details }
         var value = Self.project(entryID: "provisional:tool:\(id)", message: message, args: args, running: status == "running")
         if value.argumentsText == nil { value.argumentsText = previous?.argumentsText }
         value.status = status
@@ -5299,9 +5300,12 @@ final class RPCThreadState {
                 text += "\nOutput excerpt limited to 8,192 characters per call and 32,768 per script. Remaining output was not saved."
             }
             if call.argumentsBytes != nil { text += "\nPi omitted this call's arguments because they exceeded its metadata limit." }
-            let raw = RPCMessage(role: "toolResult", content: text.isEmpty ? [] : [.text(text)], toolName: call.name,
+            var raw = RPCMessage(role: "toolResult", content: text.isEmpty ? [] : [.text(text)], toolName: call.name,
                                  toolCallId: call.id, isError: call.status == "error", stopReason: stopped ? "aborted" : "complete",
                                  timestamp: detail?["timestamp"]?.doubleValue)
+            if call.name == "design_show", call.status == "ok", !stopped {
+                raw.designBoard = NativeThreadMessage.designBoard(toolName: call.name, details: detail, isError: false)
+            }
             var row = project(entryID: "\(parentEntryID):nested:\(call.id)", message: raw, args: call.arguments)
             row.startedAt = detail?["startedAt"]?.doubleValue
             adjust(&row, raw)
@@ -5449,6 +5453,13 @@ final class RPCThreadState {
                 // what a reader sees is normalized, the growing text as much as the settled one.
                 result.blocks.append(NativeThreadBlock(kind: .thinking, text: clip(thinking[blockIndex] ?? RPCContentBlock.normalizedThinking(text))))
             case .image:
+                // Design inspection images go to the model. Preserve indices of unrelated script images.
+                if message.role == "toolResult",
+                   message.toolName == "board_render" || message.toolName == "board_interact"
+                    || (message.toolName == "codemode" && message.details?["inspectionImages"]?.arrayValue?.contains(.number(Double(imageIndex))) == true) {
+                    imageIndex += 1
+                    continue
+                }
                 // Metadata only, never the bytes: the client fetches them (`NativeThreadRequest.image`).
                 var block = NativeThreadBlock(kind: .unsupportedImage, text: clip("[Image unavailable in native thread]"))
                 if let meta = images[ThreadImages.key(entryID: entryID, index: imageIndex)] {

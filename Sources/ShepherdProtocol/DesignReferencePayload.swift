@@ -173,6 +173,8 @@ public struct DesignReferencePayload: Codable, Hashable, Sendable, Identifiable 
     /// A board the agent wrote straight into the design (`Written`); nil for one the user sent or
     /// the agent proposed. Absent from older copies.
     public var written: Written?
+    /// Explicitly shown from the canvas. Kept for transcript replay without granting design_get.
+    public var shown: Bool?
     /// The element's markup as drawn, and the computed styles of it and what's under it (JSON).
     public var element: File?
     public var elementStyles: File?

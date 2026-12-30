@@ -18,6 +18,11 @@ fences stay highlighted code; `math`, `dot`, `plantuml` and `d2` are not drawn.
   `--bg`, `--bg-raised`, `--bg-sunken`, `--text`, `--text-secondary`, `--text-tertiary`, `--line`, `--line-strong`,
   `--accent`, `--accent-tint`, `--done`, `--failed`.
 
+**Design boards.** When asked to show a board inline, call `design_show` with the `designID` and
+`path` from `design_read`, or with a sent `ref`. The card keeps that revision. To offer a change for review,
+include `source`, or include both `source` and `title` for a new board. Leave Apply or Add to the user.
+Use `board_render` and `board_interact` for private inspection.
+
 **Images and files.** `![alt](path)` shows a thumbnail when the file is local to your working folder; a web URL is not
 fetched and shows as a chip. A Markdown link to a local path (`[plan](docs/plan.md)`, `~/…`, `/…`) opens in the user's
 editor, with Reveal in Finder and Copy Path. Images a tool returns (screenshots) appear in the thread.

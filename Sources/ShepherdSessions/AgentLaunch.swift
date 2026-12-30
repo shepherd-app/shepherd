@@ -92,6 +92,9 @@ public enum AgentLaunch {
                                   inherited: SpaceInheritedDefaults? = nil,
                                   socketPath: String = ShepherdPaths.socketURL().path,
                                   mcp: () throws -> MCPLaunch?) throws -> SessionCommand {
+        let targetsDesigns = settings.designTool && agent.designID == nil && agent.coordinatorFor == nil
+            && (!isAutomation || agent.automationOrigin?.loopStep?.step == .solutions)
+        let references = wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool)
         var command = try StatusExtension.command(
             home: pi.files,
             cwd: cwd,
@@ -121,11 +124,10 @@ public enum AgentLaunch {
             suggestFiles: suggestFiles.map(\.fileName),
             design: try agent.designID.map { (try DesignExtension.installedPath(), $0, try DesignExtension.installedSkillDirectory()) },
             // A loop's Solutions thread may draw an option's mockup; other automation threads draw nothing.
-            designTools: settings.designTool && agent.designID == nil && agent.coordinatorFor == nil
-                && (!isAutomation || agent.automationOrigin?.loopStep?.step == .solutions)
+            designTools: targetsDesigns
                 ? (try DesignExtension.installedPath(), try DesignExtension.installedSkillDirectory()) : nil,
-            designReferences: wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool)
-                ? (try DesignReferencesExtension.installedPath(), !agent.designGrants.isEmpty) : nil,
+            designReferences: references || targetsDesigns
+                ? (try DesignReferencesExtension.installedPath(), references ? !agent.designGrants.isEmpty : nil) : nil,
             mcp: agent.coordinatorFor == nil && agent.sideChatOf == nil ? try mcp() : nil,
             worktreeOwningSpace: worktreeOwningSpace,
             browserExtensionPath: wantsBrowser(for: agent, enabled: settings.browser) ? try BrowserExtension.installedPath() : nil,
