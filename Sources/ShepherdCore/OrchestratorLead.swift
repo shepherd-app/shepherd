@@ -499,7 +499,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     }
 
     public mutating func turnFailed(_ thread: AgentID, _ reason: String, at now: Date) {
-        guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].state == .working else { return }
+        guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return }
+        let pendingFollowUp = work[index].state == .waiting && work[index].brief == nil
+        guard work[index].state == .working || pendingFollowUp else { return }
         work[index].set(.failed, OrchestratorWork.firstLine(reason), at: now)
         tell(work[index].id, .failed, reason, at: now)
     }

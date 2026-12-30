@@ -102,6 +102,27 @@ import Testing
         #expect(lead.blocker(of: lead[next]!) == "W1 didn’t finish")
     }
 
+    @Test func aFailedFollowUpFailsPendingWorkButNotQueuedOrOpeningWork() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft(), at: now)
+        try lead.add(draft("Queued"), at: now)
+        try lead.add(draft("Opening"), at: now)
+        let pendingThread = AgentID(), openingThread = AgentID()
+        _ = lead.claim(1, thread: pendingThread, branch: "fix/badge", at: now)
+        _ = lead.started(1, thread: pendingThread, model: nil)
+        lead.pending(pendingThread, "Waiting for the continuation", at: now)
+        #expect(lead[1]?.state == .waiting && lead[1]?.brief == nil)
+        _ = lead.claim(3, thread: openingThread, branch: "fix/opening", at: now)
+        #expect(lead[3]?.brief != nil)
+        lead.turnFailed(pendingThread, "The follow-up turn errored", at: now)
+        #expect(lead[1]?.state == .failed)
+        #expect(lead.updates.map(\.work) == [1])
+        lead.turnFailed(openingThread, "The opening never ran", at: now)
+        #expect(lead[3]?.state == .waiting && lead[3]?.brief != nil)
+        lead.turnFailed(AgentID(), "No such thread", at: now)
+        #expect(lead[2]?.state == .waiting && lead[2]?.threadID == nil)
+    }
+
     @Test func workStuckOnAPersonStillReleasesDependentsOnceItsBranchHasCommits() throws {
         var (lead, thread) = try inReview()
         let next = try lead.add(draft("Then this", after: [1]), at: now)
