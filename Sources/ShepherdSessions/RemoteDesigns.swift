@@ -186,10 +186,28 @@ struct RemoteDesignService: Sendable {
             return .referenceFreshness(await server.designReferenceFreshness(reference))
         case .referenceBoardSnapshot(let agentID, let payloadID):
             guard server.state.agents.contains(where: { $0.id == agentID }) else { throw SessionServerError.noSuchAgent(agentID) }
-            guard let snapshot = await server.designBoardSnapshot(agentID: agentID, payloadID: payloadID) else {
+            guard let snapshot = await server.designBoardSnapshot(agentID: agentID, payloadID: payloadID),
+                  let wire = try? BoardSnapshotWire.encode(snapshot.files),
+                  wire.count <= RemoteProtocol.boardSnapshotMaxWireBytes else {
                 throw RemoteDesignRefusal("no_such_reference", "The thread holds no explorer snapshot of that reference.")
             }
-            return .referenceBoardSnapshot(snapshot.payload, files: snapshot.files)
+            // Inline while the encoded files fit one chunk budget (like a picture), else nil
+            // with the client fetching bounded pieces; either way one reply stays small.
+            let inline = wire.count <= RemoteProtocol.designChunkBytes ? snapshot.files : nil
+            return .referenceBoardSnapshot(snapshot.payload, files: inline)
+        case .referenceBoardSnapshotChunk(let agentID, let payloadID, let offset):
+            guard server.state.agents.contains(where: { $0.id == agentID }) else { throw SessionServerError.noSuchAgent(agentID) }
+            // Re-derived and re-authorized per piece: a revocation between pieces aborts the
+            // read, and any mid-transfer change breaks the whole-hash the client checks.
+            guard let snapshot = await server.designBoardSnapshot(agentID: agentID, payloadID: payloadID),
+                  let wire = try? BoardSnapshotWire.encode(snapshot.files),
+                  wire.count <= RemoteProtocol.boardSnapshotMaxWireBytes else {
+                throw RemoteDesignRefusal("no_such_reference", "The thread holds no explorer snapshot of that reference.")
+            }
+            guard offset >= 0, offset <= wire.count else { throw RemoteDesignRefusal.badOffset(offset, size: wire.count) }
+            let end = min(wire.count, offset + RemoteProtocol.designChunkBytes)
+            return .chunk(RemoteDesignChunk(sha256: FleetSyncProtocol.hash(wire), offset: offset, total: wire.count,
+                                            data: Data(wire[offset..<end])))
         case .settleBoardProposal(let agentID, let payloadID, let accept):
             guard server.state.agents.contains(where: { $0.id == agentID }) else { throw SessionServerError.noSuchAgent(agentID) }
             do {

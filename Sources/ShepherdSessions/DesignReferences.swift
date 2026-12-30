@@ -477,23 +477,30 @@ struct DesignReferenceService: Sendable {
 
     // MARK: Board explorer snapshot
 
-    /// A snapshot's decoded bytes stay under this so one reply carries it; larger copies fall back to their picture.
-    static let maxSnapshotBytes = 4 * 1024 * 1024
-
     /// A pinned board's explorer snapshot: the kept copy plus its root and necessary pinned
     /// dependencies at the exact pinned revision. Fail-closed (nil) on any mismatch, revocation,
     /// eviction, oversize or malformed input. Never reads live files. Every served byte traces
     /// to either the proof-checked kept source or a content-hash-verified pin object
     /// (`pinnedRender` throws on any object mismatch); the renderSHA match below binds the
     /// bundle's composition to the revision the copy recorded. All hashes run over exact file
-    /// bytes; text is only rendered from bytes already proven.
+    /// bytes; text is only rendered from bytes already proven. Decoded files stay under
+    /// `RemoteProtocol.boardSnapshotMaxBytes`; larger copies fall back to their picture.
     func boardSnapshot(agentID: AgentID, payloadID: UUID, state: ShepherdState) async -> (payload: DesignReferencePayload, files: DesignExportFiles)? {
         guard let payload = await server.designReferencePayloads.load(agentID: agentID, payload: payloadID),
               payload.id == payloadID, payload.agentID == agentID else { return nil }
         guard let agent = state.agents.first(where: { $0.id == agentID }),
               !state.isDesignAgent(agent), agent.designID == nil else { return nil }
-        if payload.proposal == nil, payload.written == nil {
+        // Authorization, rechecked on every read; no read here ever issues a grant. A sent
+        // copy travels on its grant; proposals and written boards are the thread's own work.
+        // Shown copies carry no grant by design ("a card never adds a grant"), so interacting
+        // with one requires the viewing thread to hold current ordinary Design access — the
+        // same gate that allowed showing it. Revoked (gone), disabled, unproven or foreign
+        // copies fail below.
+        let ownWork = payload.proposal != nil || payload.written != nil
+        if !ownWork, payload.shown != true {
             guard agent.designGrants.contains(where: { $0.payload == payloadID }) else { return nil }
+        } else if payload.shown == true, !ownWork {
+            guard SessionServer.allowsOrdinaryDesignToolUse(agent, in: state) else { return nil }
         }
         guard payload.reference.host == .local,
               payload.reference.kind == .board,
@@ -591,7 +598,7 @@ struct DesignReferenceService: Sendable {
             assets[blob] = asset
         }
         let total = sources.values.reduce(0) { $0 + $1.utf8.count } + support.values.reduce(0) { $0 + $1.count } + assets.values.reduce(0) { $0 + $1.data.count }
-        guard total <= Self.maxSnapshotBytes else { return nil }
+        guard total <= RemoteProtocol.boardSnapshotMaxBytes else { return nil }
         let files = DesignExportFiles(index: index, boards: [root], members: members, sources: sources, support: support, assets: assets)
         return (payload, files)
     }
