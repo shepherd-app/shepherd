@@ -99,6 +99,35 @@ struct AgentMessageTests {
         #expect(kept.workReportBatch == batch && kept.agentMessage == nil)
     }
 
+    @Test func onlyAVerifiedWorkerEarnsTheLeadReference() throws {
+        let leadID = AgentID(), workerID = AgentID(), strangerID = AgentID()
+        var lead = OrchestratorLead()
+        let made = try lead.dispatch([(OrchestratorWork.Draft(title: "Docs", brief: "Write them", spaceID: SpaceID()), [])],
+                                     at: Date(timeIntervalSince1970: 1_000))
+        let work = try #require(made.first)
+        lead.work[0].threadID = workerID
+        var leadAgent = Agent(id: leadID, name: "Shop", spaceID: SpaceID(), tabID: TabID())
+        leadAgent.orchestrator = lead
+        let workerAgent = Agent(id: workerID, name: "Docs writer", spaceID: SpaceID(), tabID: TabID())
+        let agents = [leadAgent, workerAgent]
+        #expect(SessionServer.senderWorkReference(sender: workerID, target: leadID, agents: agents) == "W\(work)")
+        // Any other direction or stranger stays reference-free: the lead's scope says it.
+        #expect(SessionServer.senderWorkReference(sender: leadID, target: workerID, agents: agents) == nil)
+        #expect(SessionServer.senderWorkReference(sender: strangerID, target: leadID, agents: agents) == nil)
+        #expect(SessionServer.senderWorkReference(sender: workerID, target: strangerID, agents: agents) == nil)
+        #expect(SessionServer.senderWorkReference(sender: workerID, target: workerID, agents: agents) == nil)
+        var unassigned = lead
+        unassigned.work[0].threadID = nil
+        var idleLead = leadAgent
+        idleLead.orchestrator = unassigned
+        #expect(SessionServer.senderWorkReference(sender: workerID, target: leadID, agents: [idleLead, workerAgent]) == nil)
+        // The framing binds the verified reference beside the words.
+        let sent = AgentMessageFraming.framedMessage(from: "Docs writer", senderID: workerID.rawValue,
+                                                    reference: "W\(work)", "done")
+        #expect(sent.agent.reference == "W\(work)" && sent.agent.isSteer == nil)
+        #expect(sent.agent.proves(sent.text))
+    }
+
     @Test func handoffDeliveriesCarryTheRecord() throws {
         let agent = NativeAgentMessage(senderID: "agent-1", senderName: "Release", body: "rerun the tests")
         let delivery = HostHandoff.Delivery(id: 1, agentID: AgentID(), fd: nil, sessionID: nil, text: "framed",

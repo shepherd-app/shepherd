@@ -11,6 +11,13 @@ import ShepherdTestSupport
 /// of the same framed words never earns the card, and an edit can't transfer it.
 @Suite("Agent message delivery", .integrationTimeLimit)
 struct AgentMessageDeliveryTests {
+    /// The record as a turn-boundary delivery stamps it: the same sender and words, known not a steer.
+    private func boundary(_ agent: NativeAgentMessage) -> NativeAgentMessage {
+        var stamped = agent
+        stamped.isSteer = false
+        return stamped
+    }
+
     @Test func aQueuedAgentMessageKeepsItsCardWhileAnIdenticalPasteHasNone() async throws {
         let t = try ThreadEventTests.Thread()
         defer { t.stop() }
@@ -29,7 +36,7 @@ struct AgentMessageDeliveryTests {
             t.queue.async { done.resume(returning: t.state.items.map(\.presented)) }
         }
         #expect(queued.map(\.id) == [agentID, pasteID])
-        #expect(queued.first?.agentMessage == sent.agent)
+        #expect(queued.first?.agentMessage == boundary(sent.agent))
         #expect(queued.last?.agentMessage == nil)
         let editAgent: NativeThreadResult = await withCheckedContinuation { done in
             t.queue.async { t.state.perform(.edit(id: agentID, text: sent.text), operationID: UUID()) { done.resume(returning: $0) } }
@@ -42,19 +49,88 @@ struct AgentMessageDeliveryTests {
         let kept: [NativeQueuedMessage] = await withCheckedContinuation { done in
             t.queue.async { done.resume(returning: t.state.items.map(\.presented)) }
         }
-        #expect(kept.first?.text == sent.text && kept.first?.agentMessage == sent.agent)
+        #expect(kept.first?.text == sent.text && kept.first?.agentMessage == boundary(sent.agent))
         #expect(kept.last?.agentMessage == nil)
+    }
+
+    @Test func onlyASteerDeliveryReadsAsOne() async throws {
+        let t = try ThreadEventTests.Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        let note = AgentMessageFraming.framedMessage(from: "Release", senderID: "agent-1", "rerun the tests")
+        let held = AgentMessageFraming.framedMessage(from: "Docs", senderID: "agent-2", "hold the release")
+        let noteID = UUID(), heldID = UUID()
+        await withCheckedContinuation { done in
+            t.queue.async {
+                t.state.handle(.agentStart)
+                t.state.send(id: UUID(), text: "mine first", delivery: .followUp, images: []) { _ in }
+                t.state.send(id: noteID, text: note.text, delivery: .followUp, images: [], agentMessage: note.agent) { _ in }
+                t.state.send(id: heldID, text: held.text, delivery: .steer, images: [], agentMessage: held.agent) { _ in }
+                done.resume()
+            }
+        }
+        let queued: [NativeQueuedMessage] = await withCheckedContinuation { done in
+            t.queue.async { done.resume(returning: t.state.items.map(\.presented)) }
+        }
+        #expect(queued.count == 3)
+        #expect(queued.first { $0.id == noteID }?.agentMessage?.isSteer == false)
+        #expect(queued.first { $0.id == heldID }?.agentMessage?.isSteer == true)
+        // A steer request overtaken by a settle reads at the boundary.
+        let settled = try await drained(items: [
+            RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: UUID(), text: held.text, sentAt: 1),
+                                     images: [], agentMessage: held.agent),
+        ], mode: .oneAtATime)
+        #expect(settled.agentMessage?.isSteer == false)
+    }
+
+    @Test func steeringAnAgentMessageFlipsItsKindAndBack() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, engine: .kestrel)
+        _ = try await pi.send("tools:1 build", from: try await pi.ready())
+        _ = try await pi.snapshot { $0.running && $0.provisional.contains { $0.toolCallID != nil && $0.status == "running" } }
+        let sent = AgentMessageFraming.framedMessage(from: "Docs", senderID: AgentID().rawValue, "hold the release")
+        #expect(await host.server.pushMessage(toAgent: pi.agent.id, text: sent.text, agentMessage: sent.agent))
+        var snap = try await pi.snapshot { $0.queue?.items.count == 1 }
+        let id = try #require(snap.queue?.items.first?.id)
+        #expect(snap.queue?.items.first?.agentMessage == boundary(sent.agent))
+        #expect(try await pi.queue(.steer(ids: [id]), from: snap).failureCode == nil)
+        snap = try await pi.snapshot { $0.queue?.items.first?.state == .steering }
+        #expect(snap.queue?.items.first?.agentMessage?.isSteer == true)
+        #expect(try await pi.queue(.unsteer(id: id), from: snap).failureCode == nil)
+        snap = try await pi.snapshot { $0.queue?.items.first?.state == .queued }
+        #expect(snap.queue?.items.first?.agentMessage == boundary(sent.agent))
+        pi.finishTool(1)
+        let landed = try await pi.snapshot("steered delivery") { !$0.running && $0.messages.contains { $0.agentMessage != nil } }
+        #expect(landed.messages.first { $0.agentMessage != nil }?.agentMessage == boundary(sent.agent))
+    }
+
+    @Test func aDirectSteerIntoARunningTurnReadsAsOne() async throws {
+        let t = try ThreadEventTests.Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        let sent = AgentMessageFraming.framedMessage(from: "Docs", senderID: "agent-2", "hold the release")
+        let landed: NativeQueuedMessage? = await withCheckedContinuation { done in
+            t.queue.async {
+                t.state.handle(.agentStart)
+                t.state.send(id: UUID(), text: sent.text, delivery: .steer, images: [], agentMessage: sent.agent) { _ in }
+                done.resume(returning: t.state.items.map(\.presented).first)
+            }
+        }
+        #expect(landed?.state == .steering && landed?.agentMessage?.isSteer == true)
     }
 
     @Test func aSteeredAgentMessageLandsInTheTurnThatReadIt() async throws {
         let t = try ThreadEventTests.Thread(bootstrap: false)
         defer { t.stop() }
-        let sent = AgentMessageFraming.framedMessage(from: "Release", senderID: "agent-1", "rerun the tests")
+        let sent = AgentMessageFraming.framedMessage(from: "Release", senderID: "agent-1", reference: "W1", "rerun the tests")
+        var steeredAgent = sent.agent
+        steeredAgent.isSteer = true
         let rows: [NativeThreadMessage] = await withCheckedContinuation { done in
             t.queue.async {
                 t.state.items = [
                     .init(entry: NativeQueuedMessage(id: UUID(), text: sent.text, sentAt: 1, state: .steering),
-                          images: [], agentMessage: sent.agent),
+                          images: [], agentMessage: steeredAgent),
                     .init(entry: NativeQueuedMessage(id: UUID(), text: sent.text, sentAt: 2, state: .steering),
                           images: []),
                 ]
@@ -64,12 +140,13 @@ struct AgentMessageDeliveryTests {
             }
         }
         #expect(rows.count == 2)
-        #expect(rows.first?.agentMessage == sent.agent && rows.first?.origin == .steered)
+        #expect(rows.first?.agentMessage == steeredAgent && rows.first?.origin == .steered)
+        #expect(rows.first?.agentMessage?.isSteer == true && rows.first?.agentMessage?.reference == "W1")
         #expect(rows.last?.agentMessage == nil && rows.last?.origin == .steered)
         let origins: [String: ThreadOriginStore.Record] = await withCheckedContinuation { done in
             t.queue.async { done.resume(returning: t.state.origins) }
         }
-        #expect(origins["user:1000"]?.agentMessage == sent.agent)
+        #expect(origins["user:1000"]?.agentMessage == steeredAgent)
         #expect(origins["user:1001"]?.agentMessage == nil)
         #expect(origins["user:1000"]?.operationID != nil && origins["user:1001"]?.operationID != nil)
     }
@@ -84,9 +161,9 @@ struct AgentMessageDeliveryTests {
         #expect(joined.agentMessage == nil)
         #expect(joined.parts?.count == 2)
         let single = try await drained(items: [agentItem], mode: .oneAtATime)
-        #expect(single.agentMessage == sent.agent)
+        #expect(single.agentMessage == boundary(sent.agent))
         #expect(single.parts == nil)
-        #expect(single.pending?.agentMessage == sent.agent)
+        #expect(single.pending?.agentMessage == boundary(sent.agent))
     }
 
     private func drained(items: [RPCThreadState.QueueItem], mode: NativeQueueMode)
@@ -133,8 +210,8 @@ struct AgentMessageDeliveryTests {
         } else {
             #expect(await host.server.pushMessage(toAgent: id, text: sent.text, agentMessage: sent.agent))
         }
-        let delivered = try await pi.snapshot("agent delivery") { !$0.running && $0.messages.contains { $0.agentMessage == sent.agent } }
-        let row = try #require(delivered.messages.first { $0.agentMessage == sent.agent })
+        let delivered = try await pi.snapshot("agent delivery") { !$0.running && $0.messages.contains { $0.agentMessage == boundary(sent.agent) } }
+        let row = try #require(delivered.messages.first { $0.agentMessage == boundary(sent.agent) })
         #expect(row.blocks.first?.text == sent.text && row.origin == nil)
         // A fresh history projection proves the same row from the host's origins.
         host.server.originStore.flush()
@@ -150,14 +227,14 @@ struct AgentMessageDeliveryTests {
                                             batch: records[reopened[index].entryID]?.workReportBatch,
                                             agent: records[reopened[index].entryID]?.agentMessage)
         }
-        let restored = try #require(reopened.first { $0.agentMessage == sent.agent })
+        let restored = try #require(reopened.first { $0.agentMessage == boundary(sent.agent) })
         #expect(restored.operationID == row.operationID)
         // The person's identical paste stays the person's.
         _ = try await pi.send(sent.text, from: delivered)
         let pasted = try await pi.snapshot("pasted prompt") { snapshot in
             !snapshot.running && snapshot.messages.filter { $0.role == "user" && $0.blocks.first?.text == sent.text }.count == 2
         }
-        #expect(pasted.messages.filter { $0.agentMessage == sent.agent }.count == 1)
+        #expect(pasted.messages.filter { $0.agentMessage == boundary(sent.agent) }.count == 1)
         #expect(pasted.messages.last { $0.role == "user" }?.agentMessage == nil)
     }
 
@@ -169,12 +246,12 @@ struct AgentMessageDeliveryTests {
         let sent = AgentMessageFraming.framedMessage(from: "Release", senderID: AgentID().rawValue, "rerun the tests")
         #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: sent.text, agentMessage: sent.agent))
         let queued = try await pi.snapshot { $0.queue?.items.count == 1 }
-        #expect(queued.queue?.items.first?.agentMessage == sent.agent)
+        #expect(queued.queue?.items.first?.agentMessage == boundary(sent.agent))
         pi.finishTool(1)
         let delivered = try await pi.snapshot("queued delivery") {
-            !$0.running && $0.messages.contains { $0.agentMessage == sent.agent }
+            !$0.running && $0.messages.contains { $0.agentMessage == boundary(sent.agent) }
         }
-        let row = try #require(delivered.messages.first { $0.agentMessage == sent.agent })
+        let row = try #require(delivered.messages.first { $0.agentMessage == boundary(sent.agent) })
         let stamp = try #require(row.timestamp)
         let messages = h.dir.appendingPathComponent("messages.json")
         let rows = delivered.messages.filter { ($0.role == "user" || $0.role == "assistant") && $0.timestamp != nil }.map {
@@ -186,8 +263,8 @@ struct AgentMessageDeliveryTests {
         let restarted = try ScratchServer(dir: h.dir)
         defer { restarted.stop() }
         let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path])
-        let latest = try await restored.snapshot("restored card") { $0.messages.contains { $0.agentMessage == sent.agent } }
-        let kept = try #require(latest.messages.first { $0.agentMessage == sent.agent })
+        let latest = try await restored.snapshot("restored card") { $0.messages.contains { $0.agentMessage == boundary(sent.agent) } }
+        let kept = try #require(latest.messages.first { $0.agentMessage == boundary(sent.agent) })
         #expect(kept.blocks.first?.text == sent.text && kept.timestamp == stamp)
         #expect(kept.operationID == row.operationID)
         #expect(latest.queue?.items.isEmpty != false)
@@ -219,9 +296,9 @@ struct AgentMessageDeliveryTests {
         #expect(words == expected.text)
         try client.send(.peerMessageReceived(agentID: worker.id, deliveryID: delivery))
         try await eventuallyOnMain("the worker to hold the lead's card") {
-            server.queue.sync { server.rpcThread(forAgent: worker.id)?.history.contains { $0.agentMessage == expected.agent } == true }
+            server.queue.sync { server.rpcThread(forAgent: worker.id)?.history.contains { $0.agentMessage == boundary(expected.agent) } == true }
         }
-        let row = server.queue.sync { server.rpcThread(forAgent: worker.id)?.history.first { $0.agentMessage == expected.agent } }
+        let row = server.queue.sync { server.rpcThread(forAgent: worker.id)?.history.first { $0.agentMessage == boundary(expected.agent) } }
         #expect(row?.blocks.first?.text == expected.text)
     }
 

@@ -416,6 +416,9 @@ extension RPCThreadState {
               authorizationID: UUID? = nil, review: ReviewDispatch? = nil,
               authorization: @escaping @Sendable () -> Bool = { true },
               preparedItem: QueueItem? = nil, completion: @escaping (NativeThreadResult) -> Void) {
+        // The delivery stamps whether the agent's message steered: a steer into a running turn
+        // reads as one, a turn-boundary delivery does not. The kind alone says it.
+        let agentMessage = agentMessage.map { var stamped = $0; stamped.isSteer = delivery == .steer; return stamped }
         if preparedItem == nil, let authorizationID {
             queuedAuthorizations[authorizationID] = authorization
             preparingAuthorizations[id, default: []].append(authorizationID)
@@ -895,6 +898,9 @@ extension RPCThreadState {
             var candidate = items
             let steered = NativeQueueRules.steer(ids, in: &candidate)
             guard !steered.isEmpty else { completion(missing); return }
+            for id in steered {
+                if let index = candidate.firstIndex(where: { $0.entry.id == id }) { candidate[index].agentMessage?.isSteer = true }
+            }
             if stage(candidate) { return }
             items = candidate
             for id in steered {
@@ -902,6 +908,7 @@ extension RPCThreadState {
                     // Back to the head of the queue, and say why.
                     guard let self, let failure, case .failure(_, let message) = failure else { return }
                     NativeQueueRules.unsteer(id, in: &self.items)
+                    if let index = self.items.firstIndex(where: { $0.entry.id == id }) { self.items[index].agentMessage?.isSteer = false }
                     self.queueNotice = message
                     self.commit()
                 }
@@ -1295,6 +1302,8 @@ extension RPCThreadState {
                   review: ReviewDispatch? = nil, authorization: @escaping @Sendable () -> Bool = { true },
                   preparedAt: Double? = nil,
                   completion: @escaping (NativeThreadResult) -> Void) {
+        // The final delivery kind wins: a steer request overtaken by a settle reads at the boundary.
+        let agentMessage = agentMessage.map { var stamped = $0; stamped.isSteer = delivery == .steer; return stamped }
         let boundaryExpired = NativeThreadResult.failure(code: "boundary_expired", message: "Queue delivery timed out before the next turn. Resume the queue to try again.")
         guard expiresAt.map({ $0.isFinite && $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
             finishPreparingAuthorization(id)
@@ -1676,6 +1685,7 @@ extension RPCThreadState {
                     restoring.items.removeAll { $0.entry.id == id }
                     self.items[at].piText = nil
                     returned = NativeQueueRules.unsteer(id, in: &self.items)
+                    if let back = self.items.firstIndex(where: { $0.entry.id == id }) { self.items[back].agentMessage?.isSteer = false }
                 }
             }
             self.restorePiQueue(steering: remaining, followUp: followUp, origin: restoring) { saved in

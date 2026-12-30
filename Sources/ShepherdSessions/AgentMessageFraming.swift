@@ -15,11 +15,15 @@ public enum AgentMessageFraming {
     }
 
     /// `text` under the header naming `sender`, with the trusted record the host carries
-    /// beside the delivery (`senderID` when the sender's thread is known). The one place that
-    /// binds the two, so the record and the words cannot disagree.
-    public static func framedMessage(from sender: String, senderID: String? = nil, _ text: String)
+    /// beside the delivery (`senderID` when the sender's thread is known, `reference` when
+    /// the receiving lead's record verifies the sender as its worker). The one place that
+    /// binds the two, so the record and the words cannot disagree. The delivery stamps
+    /// whether it steered; callers never set that here.
+    public static func framedMessage(from sender: String, senderID: String? = nil, reference: String? = nil, _ text: String)
         -> (text: String, agent: NativeAgentMessage) {
-        (framed(from: sender, text), NativeAgentMessage(senderID: senderID, senderName: sender, body: text))
+        var agent = NativeAgentMessage(senderID: senderID, senderName: sender, body: text)
+        agent.reference = reference
+        return (framed(from: sender, text), agent)
     }
 
     /// A name as one short line that cannot close the header early: an agent's name comes from
