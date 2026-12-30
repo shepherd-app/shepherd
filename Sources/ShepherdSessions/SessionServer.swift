@@ -519,6 +519,8 @@ public final class SessionServer: @unchecked Sendable {
     @MainActor private var checkedBuild: (build: String, starts: Bool, at: ContinuousClock.Instant)?
     /// Sessions a previous build launched: each still runs that build's engine (`refreshAdoptedEngines`).
     private var adoptedSessions: Set<SessionID> = []
+    /// A stop already sent by refresh. Keep its launch fence until exit and replacement or explicit cancellation.
+    private var refreshingEngines: [SessionID: LaunchFence] = [:]
     /// Approved MCP settings saved during a live thread turn, waiting for that exact session and Project assignment to reach a safe boundary.
     var pendingMCPRefreshes: [AgentID: PendingMCPRefresh] = [:]
     var mcpRefreshRetryScheduled = false
@@ -3902,6 +3904,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func stopOnQueue() {
+        refreshingEngines.removeAll()
         sleepAssertion.stop()
         iconScan?.cancel()
         iconScan = nil
@@ -14113,6 +14116,7 @@ public final class SessionServer: @unchecked Sendable {
         try await enqueue {
             if let interrupted, self.drainingForUpdate || !interrupted.matches(self.store.state) { throw CancellationError() }
             if let ticket, !self.canWakeForConsultation(agent, ticket: ticket) { return nil }
+            if let fence, fence.refreshGeneration != nil, !self.refreshCurrent(fence) { return nil }
             let info = try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
             if ticket != nil {
                 // Concurrent waiters may share this wake, but never an unrelated replacement.
@@ -14650,6 +14654,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Stops an agent's pi without retiring its agent (`SessionExit.keepsAgent`).
     public func stopKeepingAgent(sessionID: SessionID) async {
         await enqueueValue {
+            self.refreshingEngines.removeValue(forKey: sessionID)
             guard case .rpc(let session, _)? = self.sessions[sessionID], session.isAlive else { return }
             self.clearAgentRecovery(sessionID: sessionID)
             self.startRecords[sessionID]?.requestStop()
@@ -14836,6 +14841,7 @@ public final class SessionServer: @unchecked Sendable {
                 serverWeak?.cancelConsultations { $0.source === thread || (sessionEnded && $0.destination === thread) }
             }
             thread.onStopRequested = { [weak serverWeak] explicit in
+                if explicit { serverWeak?.refreshingEngines.removeValue(forKey: sid) }
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
                 server.cancelConsultations { $0.owner == agentID || $0.worker == agentID }
                 server.withdrawPendingAutomationPeerDeliveries(forAgent: agentID)
@@ -16601,6 +16607,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func clearAgentRecovery(sessionID: SessionID) {
+        refreshingEngines.removeValue(forKey: sessionID)
         guard let thread = sessions[sessionID]?.thread else { return }
         // Killing a failed replacement cancels only its process. Its launch
         // identity cannot clear the pane owner's checkpoint or a newer Stop.
@@ -16977,6 +16984,7 @@ extension SessionServer {
     var handoffBlocker: String? {
         guard isStarted, ownershipFD >= 0 else { return "starting" }
         if pendingAdoption != nil { return "taking over" }
+        if !refreshingEngines.isEmpty { return "replacing an adopted engine" }
         if !consultations.isEmpty { return "waiting for a consultation" }
         if !pendingReports.isEmpty || store.state.agents.contains(where: { $0.orchestrator?.work.contains { $0.reviewSending != nil } == true }) {
             return "saving review reports"
@@ -17152,7 +17160,7 @@ extension SessionServer {
         while !Task.isCancelled {
             let idle = await enqueueValue { () -> [(agent: AgentID, session: SessionID, markers: Set<String>, lastEvent: ContinuousClock.Instant)]? in
                 self.adoptedSessions = self.adoptedSessions.filter { self.sessions[$0]?.isAlive == true }
-                guard self.isStarted, !self.adoptedSessions.isEmpty else { return nil }
+                guard self.isStarted, !self.adoptedSessions.isEmpty || !self.refreshingEngines.isEmpty else { return nil }
                 return self.adoptedSessions.compactMap { id in
                     guard self.canRefreshEngine(id, idleFor: idleFor), let agent = self.agentID(forSession: id),
                           let thread = self.sessions[id]?.thread else { return nil }
@@ -17160,6 +17168,9 @@ extension SessionServer {
                 }
             }
             guard let idle else { return }
+            // A slow exit need not delay any other thread. No repeated stop or spawn attempts.
+            let late = await enqueueValue { self.refreshingEngines.keys.filter { self.startRecords[$0] == nil } }
+            for id in late { await finishEngineRefresh(id, spawn) }
             for candidate in idle {
                 let busy = await Task.detached { ThreadProcessSweep.runsCommand(markers: candidate.markers) }.value
                 guard !busy else { continue }
@@ -17170,8 +17181,15 @@ extension SessionServer {
                           (self.threadProcessMarkers[candidate.agent] ?? []) == candidate.markers,
                           self.canRefreshEngine(candidate.session, idleFor: idleFor),
                           case .rpc(let session, let thread)? = self.sessions[candidate.session],
-                          thread.lastEventAt == candidate.lastEvent else { return false }
+                          thread.lastEventAt == candidate.lastEvent,
+                          let agent = self.store.state.agents.first(where: { $0.id == candidate.agent }),
+                          session.launchAgentID == agent.id, thread.piSessionID == agent.effectivePiSessionID,
+                          !thread.stopRequested, self.startRecords[candidate.session]?.stop == nil,
+                          let (_, pane) = try? LaunchFence.prepared(agent, in: self.store.state, replacing: candidate.session)
+                    else { return false }
                     self.adoptedSessions.remove(candidate.session)
+                    self.refreshingEngines[candidate.session] = LaunchFence(agent: agent, pane: pane, key: nil, resume: nil,
+                        replacing: candidate.session, refreshGeneration: thread.generation)
                     // An open viewer can send during teardown. Never admit work to the departing engine.
                     thread.workAdmission = { false }
                     self.startRecords[candidate.session]?.requestStop()
@@ -17180,16 +17198,56 @@ extension SessionServer {
                     return true
                 }
                 guard stopped else { continue }
-                for _ in 0..<100 where await sessionInfo(sessionID: candidate.session)?.isAlive == true { try? await Task.sleep(for: .milliseconds(50)) }
-                guard let agent = await enqueueValue({ () -> Agent? in
-                    guard self.isStarted, self.boundSession(of: candidate.agent) == candidate.session,
-                          self.sessions[candidate.session]?.isAlive != true else { return nil }
-                    return self.store.state.agents.first { $0.id == candidate.agent }
-                }) else { continue }
-                do { _ = try await respawnAgent(spawn(agent)) } catch { ShepherdLog.warning("engine refresh of \(agent.id) failed: \(error)") }
+                for _ in 0..<100 {
+                    if await enqueueValue({ self.startRecords[candidate.session] == nil }) { break }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                await finishEngineRefresh(candidate.session, spawn)
             }
             try? await Task.sleep(for: interval)
         }
+    }
+
+    /// Server queue. Check again at process creation, since launch preparation can suspend.
+    private func refreshCurrent(_ fence: LaunchFence) -> Bool {
+        guard isStarted, !drainingForUpdate, let id = fence.replacing, let generation = fence.refreshGeneration,
+              refreshingEngines[id]?.refreshGeneration == generation, startRecords[id] == nil,
+              let (session, thread) = rpcSession(id), !session.isAlive, !thread.stopRequested,
+              thread.generation == generation, thread.piSessionID == fence.agent.effectivePiSessionID,
+              session.launchAgentID == fence.agent.id, agentID(forSession: id) == fence.agent.id,
+              !movingThreads.contains(fence.agent.id), harnessSwitches[fence.agent.id] == nil,
+              (try? fence.check(in: store.state, offer: harnessOffer)) != nil else { return false }
+        return true
+    }
+
+    @MainActor
+    private func finishEngineRefresh(_ id: SessionID, _ spawn: @MainActor (Agent) -> AgentSpawn) async {
+        guard let fence = await enqueueValue({ () -> LaunchFence? in
+            guard let fence = self.refreshingEngines[id] else { return nil }
+            // Reaping can precede the final buffered records. Wait for sessionDidExit to consume the start record.
+            guard self.startRecords[id] == nil else {
+                ShepherdLog.warning("rpc session \(id) still stopping after 5s; deferring refresh until exit")
+                // One final escalation only for the same, still-live child. Later scans only observe its exit.
+                if let (session, thread) = self.rpcSession(id), session.isAlive, !thread.stopRequested,
+                   thread.generation == fence.refreshGeneration, session.launchAgentID == fence.agent.id,
+                   thread.piSessionID == fence.agent.effectivePiSessionID,
+                   (try? fence.check(in: self.store.state, offer: self.harnessOffer)) != nil {
+                    session.signalProcessGroup(SIGKILL)
+                }
+                return nil
+            }
+            guard self.refreshCurrent(fence) else {
+                self.refreshingEngines.removeValue(forKey: id)
+                ShepherdLog.info("rpc session \(id) refresh cancelled after ownership or state changed")
+                return nil
+            }
+            return fence
+        }) else { return }
+        var launch = spawn(fence.agent)
+        launch.fence = fence
+        do { _ = try await respawnAgent(launch) }
+        catch { ShepherdLog.warning("engine refresh of \(fence.agent.id) failed: \(error)") }
+        await enqueueValue { self.refreshingEngines[id] = nil }
     }
 
     /// Server queue: whether stopping this agent's engine now would lose or interrupt nothing.
@@ -17203,13 +17261,14 @@ extension SessionServer {
               // Its replacement must be able to start: until then the engine it has goes on.
               harnessIsInstalled(agent.engine ?? .pi) else { return false }
 
-        // Every Codex call starts a fresh --tool-hook from the installed executable, even with no custom
+        // Each Codex or Muse tool call starts a fresh --tool-hook from the installed executable, even with no custom
         // hooks. Once the updater unlinks the adopted adapter's executable, LocalPeer can no longer verify
         // it. Waiting for an unwatched minute can strand the very thread the person is using indefinitely.
-        if agent.engine == .codex {
+        if agent.engine == .codex || agent.engine == .muse {
+            let argument = agent.engine == .codex ? CodexHarness.argument : "--muse-rpc"
             return session.launchAgentID == agentID && boundSession(of: agentID) == id
                 && thread.piSessionID == agent.effectivePiSessionID
-                && session.command.dropFirst().first == CodexHarness.argument
+                && session.command.dropFirst().first == argument
                 && startRecords[id]?.stop != .requested && !drainingForUpdate && !thread.stopRequested
                 && !movingThreads.contains(agentID) && !handingOff.contains(agentID) && thread.workAdmission()
                 && harnessSwitches[agentID] == nil && pendingMCPRefreshes[agentID] == nil

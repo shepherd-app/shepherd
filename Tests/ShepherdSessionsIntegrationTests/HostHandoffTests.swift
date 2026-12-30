@@ -66,7 +66,8 @@ struct HostHandoffTests {
         }
         var handoff = try HostHandoff.read(fd)
         edit(&handoff)
-        let next = try ScratchServer(dir: old.dir, adopting: handoff)
+        // The new build runs against the same scratch home, including its managed harness installations.
+        let next = try ScratchServer(dir: old.dir, pi: old.server.pi, adopting: handoff)
         configure(next.server)
         await next.server.adoptHandoff()
         return next
@@ -1070,7 +1071,8 @@ struct HostHandoffTests {
         let next = try await HostHandoffTests.handOver(old, configure: { server in
             server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
                 "STUB_PI_LOG": log.path,
-                "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+                // Retry admits only the model and thinking level reviewed before handoff.
+                "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#, "STUB_PI_REPORTED_THINKING": "low"])]
             server.setHarnesses(["kestrel": true])
         }, edit: edit)
         defer { next.stop() }
@@ -1155,7 +1157,8 @@ struct HostHandoffTests {
         let next = try await HostHandoffTests.handOver(old, configure: { server in
             server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
                 "STUB_PI_LOG": log.path,
-                "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+                // Retry admits only the model and thinking level reviewed before handoff.
+                "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#, "STUB_PI_REPORTED_THINKING": "low"])]
             server.setHarnesses(["kestrel": true])
         })
         defer { next.stop() }

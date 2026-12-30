@@ -908,6 +908,67 @@ struct CodexEndToEndTests {
         }
     }
 
+    /// Drop both initial signals. The second SIGKILL is the one bounded escalation after the five-second
+    /// deadline. A late exit still resumes once, unless Stop or a new pane binding superseded this launch.
+    @Test(arguments: ["resume", "stop", "rebind"])
+    func delayedAdoptedExit(_ outcome: String) async throws {
+        await #expect(processExitsWith: .success) { [outcome = outcome as String] in
+            await HostHandoffTests.reported {
+                let old = try await CodexHost.launch()
+                let thread = try await old.start(old.config())
+                try await thread.turn("hello", reply: "Reply to hello", from: try await thread.ready())
+                let next = try await old.handOver()
+                defer { next.stop() }
+                let id = thread.agent.id, session = thread.pi.sessionID
+                let adopted = try next.thread(id)
+                let ready = try await adopted.ready()
+                let kills = Locked(0), dropping = Locked(true)
+                defer { dropping.withValue { $0 = false } }
+                try await adopted.pi.thread { thread in
+                    thread.session.dropsSignal = { _, signal in
+                        if signal == SIGKILL { kills.withValue { $0 += 1 } }
+                        return dropping.current
+                    }
+                }
+                let launches = Locked(0)
+                let refresh = Task { @MainActor in
+                    await next.server.refreshAdoptedEngines(every: .milliseconds(50)) { agent in
+                        launches.withValue { $0 += 1 }
+                        return AgentSpawn(agent: agent, cwd: next.project.path, settings: AgentLaunchSettings())
+                    }
+                }
+                defer { refresh.cancel() }
+                try await eventually("one escalation after the refresh deadline", timeout: .seconds(15)) { kills.current == 2 }
+                #expect(launches.current == 0)
+                let refused = try await adopted.pi.send("during teardown", from: ready)
+                #expect(refused.failureCode == "host_updating")
+                if outcome == "stop" { await next.server.stopKeepingAgent(sessionID: session) }
+                if outcome == "rebind" {
+                    let pane = try #require(thread.agent.paneID)
+                    try await next.server.updatePaneSession(tabID: thread.agent.tabID, paneID: pane, sessionID: nil)
+                }
+                await next.server.enqueueValue {
+                    guard let (rpc, _) = next.server.rpcSession(session) else { return }
+                    rpc.dropsSignal = nil
+                    if rpc.isAlive { rpc.signalProcessGroup(SIGKILL) }
+                }
+                try await eventually("the delayed adapter to exit") {
+                    await next.server.sessionInfo(sessionID: session)?.isAlive != true
+                }
+                try await bounded("the refresh to finish") { await refresh.value }
+                #expect(launches.current == (outcome == "resume" ? 1 : 0))
+                if outcome == "resume" {
+                    let after = try next.thread(id)
+                    let restored = try await after.ready()
+                    #expect(restored.piSessionID == ready.piSessionID)
+                    try await after.turn("run recovered", reply: "ran: recovered", from: restored)
+                }
+                #expect(next.codex.requests("thread/resume").count == (outcome == "resume" ? 1 : 0))
+                #expect(!next.texts("turn/start").contains("during teardown"))
+            }
+        }
+    }
+
     /// An update moves an idle thread to the new build's engine, which stops the old one and every command under it.
     @Test func anUpdateLeavesACommandRunningInTheBackgroundAlone() async throws {
         // In a process of its own, as each hand-over is: the server handed over from is frozen for good.
