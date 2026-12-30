@@ -84,18 +84,18 @@ extension SessionServer {
                   let work = starter.orchestratorWork, let source = rpcThread(forAgent: agent),
                   let lead = store.state.agents.first(where: { $0.id == starter.agentID })?.orchestrator,
                   let item = lead[work] else {
-                reject("Not relayed. No decision was made. Use the native human prompt without secrets; never request authorization here.")
+                reject(ConsultationPolicy.coordinationBlocker(question) ?? "Not relayed. No decision was made. Use the native human prompt without secrets; never request authorization here.")
                 return true
             }
             let address = WorkerConsultation.Address(work: work, questionID: UUID(), attempt: source.consultationAttempt)
-            let route = ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item)
+            let route = ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item, state: store.state)
             let routine: ConsultationPolicy.Routine?
             let card: WorkerConsultation.Prompt
             var revision = false
             switch route {
             case .routine(let preference): routine = preference; card = preference.prompt
             case .human(let question, let isRevision): routine = nil; card = question; revision = isRevision
-            case .fact: routine = nil; card = prompt
+            case .fact, .blocked: routine = nil; card = prompt
             }
             let pending = Consultation(owner: starter.agentID, worker: agent,
                                        address: address, requestPrompt: card, routine: routine, revision: revision, caller: client,
@@ -103,7 +103,11 @@ extension SessionServer {
             guard current(pending), consultations.count < 256,
                   consultations.values.filter({ $0.owner == starter.agentID }).count < 16,
                   !consultations.values.contains(where: { $0.worker == agent }) else {
-                reject("No live assignment or consultation already pending. No decision was made.")
+                reject(ConsultationPolicy.coordinationBlocker(question) ?? "No live assignment or consultation already pending. No decision was made.")
+                return true
+            }
+            if case .blocked(let message) = route {
+                reject(message)
                 return true
             }
             if case .fact(let text) = route {

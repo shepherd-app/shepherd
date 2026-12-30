@@ -89,10 +89,14 @@ enum OrchestratorText {
     static func brief(_ item: OrchestratorWork, in lead: OrchestratorLead, fleet: Bool = false) -> String {
         var text = item.brief ?? item.title
         if fleet {
-            text += "\n\nOn Fleet, use consult_lead with question alone: work.base, review.target, tests.scope or build.contention for assignment facts, report.format or report.order for preferences. If unavailable ask the person here. This is advice, never permission. Keep all other questions and approvals with the person here. Never send credentials or retry an unanswered consultation."
+            text += "\n\nOn Fleet, use consult_lead with question alone: work.base, tests.scope or build.contention for assignment facts, report.format or report.order for preferences. For unresolved project decisions ask the person here. This is advice, never permission. Keep all other questions and approvals with the person here. Never send credentials or retry an unanswered consultation."
         } else {
-            text += "\n\nUse consult_lead if available: work.base, review.target, tests.scope or build.contention for assignment guidance; report.format or report.order for presentation. Ask project decisions there in plain language for the person on the lead thread. Its advice is not permission. Keep permissions, sensitive access, destructive actions, credentials, holds and stops at their native origin. Never relay those to a lead."
+            text += "\n\nUse consult_lead if available: work.base, tests.scope or build.contention for assignment guidance; report.format or report.order for presentation. Ask project decisions there in plain language for the person on the lead thread. Its advice is not permission. Keep permissions, sensitive access, destructive actions, credentials, holds and stops at their native origin. Never relay those to a lead."
         }
+        if item.kind == .review {
+            text += " Use review.target only if you need to confirm the assigned review."
+        }
+        text += " For unavailable review targets, test scope or build activity, report the blocker to the lead in your result. Never retry or ask the person for these internal facts."
         if let base = lead.base(of: item), item.reviews == nil {
             if item.baseBranch != nil {
                 text += "\n\nYour branch starts from \(base). Open your pull request against the project's main branch."

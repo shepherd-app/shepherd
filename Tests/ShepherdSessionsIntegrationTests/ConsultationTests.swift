@@ -9,6 +9,18 @@ import ShepherdTestSupport
 @Suite("Worker consultations", .mainActorExclusive)
 @MainActor
 struct ConsultationTests {
+    /// A running RPC process can precede the desk recording a live assignment.
+    /// A consultation requires both, especially before a test detaches the desk.
+    private func readyWorker(_ work: Int, in s: OrchestratorDeskTests.Setup) async throws -> AgentID {
+        try await s.runs(work)
+        let worker = try #require(s.thread(work)?.id)
+        let server = s.h.server
+        try await eventuallyOnMain("assignment and worker ready") {
+            s.record[work]?.state == .working && server.queue.sync { server.rpcThread(forAgent: worker)?.running == true }
+        }
+        return worker
+    }
+
     private func read(_ channel: ExtensionClient, _ id: Int, refused: Bool = false) async throws -> String {
         let client = Unchecked(value: channel)
         let result = try await blocking { try client.value.readReply() }
@@ -56,9 +68,7 @@ struct ConsultationTests {
         defer { s.stop() }
         let server = s.h.server, lead = s.lead
         try await s.dispatch(.init(title: "Layout", brief: "stall"))
-        try await s.runs(1)
-        let one = try #require(s.thread(1)?.id)
-        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: one)?.running == true } }
+        let one = try await readyWorker(1, in: s)
         #expect(server.queue.sync { server.rpcThread(forAgent: lead) == nil })
         let channel = try ExtensionClient(path: s.h.socketPath)
         defer { channel.closeConnection() }
@@ -116,9 +126,7 @@ struct ConsultationTests {
         defer { s.stop() }
         let server = s.h.server, lead = s.lead
         try await s.dispatch(.init(title: "Layout", brief: "stall"))
-        try await s.runs(1)
-        let worker = try #require(s.thread(1)?.id)
-        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: worker)?.running == true } }
+        let worker = try await readyWorker(1, in: s)
         #expect(s.thread(1)?.worktreeBase == "main")
         let channel = try ExtensionClient(path: s.h.socketPath)
         defer { channel.closeConnection() }
@@ -138,14 +146,35 @@ struct ConsultationTests {
         #expect(try await read(s.mail, 4) == "[]")
     }
 
+    @Test func changeWorkersNeedNoReviewSelectionEvenOnRepeat() async throws {
+        let s = try await OrchestratorDeskTests.Setup()
+        defer { s.stop() }
+        let server = s.h.server, lead = s.lead
+        try await s.dispatch(.init(title: "Change one", brief: "stall"), .init(title: "Change two", brief: "stall"))
+        for work in 1...2 {
+            let worker = try await readyWorker(work, in: s)
+            let channel = try ExtensionClient(path: s.h.socketPath)
+            defer { channel.closeConnection() }
+            for id in 1...2 {
+                let ask = OrchestratorCall.consult(question: "review.target", details: nil, options: nil, pictures: nil)
+                try channel.send(.orchestrator(id: id, agent: worker, request: ask))
+                let text = try await read(channel, id)
+                #expect(text.contains("No review target applies") && text.contains("Continue"))
+                #expect(server.queue.sync {
+                    server.consultations.isEmpty && server.rpcThread(forAgent: lead) == nil &&
+                        server.rpcThread(forAgent: worker)?.dialogs.isEmpty == true &&
+                        server.rpcThread(forAgent: worker)?.questions.isEmpty == true
+                })
+            }
+        }
+    }
+
     @Test func invalidSourceCropCannotWakeOrReachTheLead() async throws {
         let s = try await OrchestratorDeskTests.Setup()
         defer { s.stop() }
         let server = s.h.server, lead = s.lead
         try await s.dispatch(.init(title: "Layout", brief: "stall"))
-        try await s.runs(1)
-        let worker = try #require(s.thread(1)?.id)
-        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: worker)?.running == true } }
+        let worker = try await readyWorker(1, in: s)
         let data = ThreadEventTests.solidPNG(width: 20, height: 20)
         server.queue.sync {
             server.rpcThread(forAgent: worker)?.drawQuestionPictures = { specs, done in
@@ -174,8 +203,8 @@ struct ConsultationTests {
         defer { s.stop() }
         let server = s.h.server, lead = s.lead
         try await s.dispatch(.init(title: "One", brief: "stall"), .init(title: "Two", brief: "stall"))
-        for work in 1...2 { try await s.runs(work) }
-        let one = try #require(s.thread(1)?.id), two = try #require(s.thread(2)?.id)
+        let one = try await readyWorker(1, in: s)
+        let two = try await readyWorker(2, in: s)
         try await eventuallyOnMain("both running") {
             server.queue.sync { [one, two].allSatisfy { server.rpcThread(forAgent: $0)?.running == true } }
         }
@@ -219,9 +248,7 @@ struct ConsultationTests {
         defer { s.stop() }
         let server = s.h.server, lead = s.lead
         try await s.dispatch(.init(title: "Review", brief: "stall"))
-        try await s.runs(1)
-        let worker = try #require(s.thread(1)?.id)
-        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: worker)?.running == true } }
+        let worker = try await readyWorker(1, in: s)
         let channel = try ExtensionClient(path: s.h.socketPath)
         defer { channel.closeConnection() }
         let hash = String(repeating: "Aa90", count: length / 4)
@@ -253,8 +280,8 @@ struct ConsultationTests {
         defer { s.stop() }
         let server = s.h.server, lead = s.lead
         try await s.dispatch(.init(title: "One", brief: "stall"), .init(title: "Two", brief: "stall"))
-        for work in 1...2 { try await s.runs(work) }
-        let one = try #require(s.thread(1)?.id), two = try #require(s.thread(2)?.id)
+        let one = try await readyWorker(1, in: s)
+        let two = try await readyWorker(2, in: s)
         try await eventuallyOnMain("both workers running") {
             server.queue.sync { [one, two].allSatisfy { server.rpcThread(forAgent: $0)?.running == true } }
         }
@@ -293,9 +320,7 @@ struct ConsultationTests {
         defer { s.stop() }
         let server = s.h.server, lead = s.lead
         try await s.dispatch(.init(title: "Layout", brief: "stall"))
-        try await s.runs(1)
-        let one = try #require(s.thread(1)?.id)
-        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: one)?.running == true } }
+        let one = try await readyWorker(1, in: s)
         server.orchestratorDesk = nil
         server.queue.sync { server.consultationReplyBound = 0.05 }
         let worker = try ExtensionClient(path: s.h.socketPath)
@@ -319,9 +344,7 @@ struct ConsultationTests {
         let server = s.h.server, lead = s.lead
         if question == "Layout?" { await server.startThreadPi(lead, hosting: s.hosting) }
         try await s.dispatch(.init(title: "Layout", brief: "stall"))
-        try await s.runs(1)
-        let workerID = try #require(s.thread(1)?.id)
-        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: workerID)?.running == true } }
+        let workerID = try await readyWorker(1, in: s)
         server.queue.sync {
             server.rpcThread(forAgent: workerID)?.drawQuestionPictures = { specs, done in
                 #expect(specs.first??.path?.hasSuffix("/original.png") == true)
@@ -440,8 +463,8 @@ struct ConsultationTests {
         let server = s.h.server, lead = s.lead
         await server.startThreadPi(lead, hosting: s.hosting)
         try await s.dispatch(.init(title: "One", brief: "stall"), .init(title: "Two", brief: "stall"))
-        for work in 1...2 { try await s.runs(work) }
-        let one = try #require(s.thread(1)?.id), two = try #require(s.thread(2)?.id)
+        let one = try await readyWorker(1, in: s)
+        let two = try await readyWorker(2, in: s)
         try await eventuallyOnMain("all three live") {
             server.queue.sync {
                 server.rpcThread(forAgent: lead)?.isServable == true &&

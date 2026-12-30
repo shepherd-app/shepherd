@@ -1934,7 +1934,7 @@ final class OrchestratorDesk {
         noting = Task {
             await previous?.value
             guard let item = lead(id)?.work(of: agent), item.kind == .change,
-                  item.pullRequest?.checks != nil || item.reviewMark?.action == .readyToMerge else { return }
+                  item.pullRequest?.baseRefName != nil || item.pullRequest?.checks != nil || item.reviewMark?.action == .readyToMerge else { return }
             await note(id) { lead, _ in lead.lookupUnavailable(agent) }
         }
     }

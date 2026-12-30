@@ -8,15 +8,37 @@ enum ConsultationPolicy {
 
     enum Route {
         case fact(String)
+        case blocked(String)
         case routine(Routine)
         case human(WorkerConsultation.Prompt, revision: Bool = false)
     }
 
+    /// These keys concern the desk's work allocation, never a person’s decision.
+    static func coordinationBlocker(_ question: String) -> String? {
+        let subject: String
+        switch question {
+        case "review.target": subject = "review target"
+        case "tests.scope": subject = "test scope"
+        case "build.contention": subject = "build activity"
+        default: return nil
+        }
+        return "Cannot verify the \(subject). Report this blocker to the lead in your result. Do not guess, retry or ask the person. No permission was granted."
+    }
+
     /// Resolve assignment facts in the same queue turn as admission. No model chooses
     /// a revision, test exemption or user preference. Never interpolate titles, briefs,
-    /// branch text or repository content into an answer.
+    /// unchecked refs or repository content into an answer.
     static func route(_ request: WorkerConsultation.Prompt, worker: Agent, lead: OrchestratorLead,
-                      item: OrchestratorWork) -> Route {
+                      item: OrchestratorWork, state: ShepherdState) -> Route {
+        if let blocker = coordinationBlocker(request.question),
+           let intent = FleetFactRequest.Intent(rawValue: request.question) {
+            guard request.details == nil, request.options.isEmpty, request.pictures.isEmpty else { return .blocked(blocker) }
+            if intent == .review, item.kind == .review {
+                guard reviewSource(worker, item: item, lead: lead, state: state) != nil else { return .blocked(blocker) }
+            }
+            guard let text = guidance(assignmentFact(intent, lead: lead, item: item), commit: nil) else { return .blocked(blocker) }
+            return .fact(text)
+        }
         guard request.details == nil, request.options.isEmpty, request.pictures.isEmpty else { return .human(request) }
         if let routine = Routine(request: request) { return .routine(routine) }
         func ask(_ question: String) -> Route {
@@ -24,25 +46,10 @@ enum ConsultationPolicy {
         }
         switch request.question {
         case "work.base":
-            let unknown = ask("Which comparison base should this worker use?")
-            guard worker.spaceID == item.spaceID, let branch = item.branch, worker.worktreeBranch == branch,
-                  let base = worker.worktreeBase else { return unknown }
-            if let expected = lead.base(of: item) {
-                guard expected == base, let parent = lead.work.first(where: { $0.branch == expected }),
-                      parent.spaceID == item.spaceID, parent.state == .inReview,
-                      item.reviews == parent.id || item.after.contains(parent.id) else { return unknown }
-                return .fact("The recorded base is W\(parent.id)’s branch, still in review. This does not verify a commit.")
+            guard let base = comparisonBase(worker: worker, lead: lead, item: item, state: state) else {
+                return ask("Which branch should W\(item.id) compare against? The project and checkout records don’t establish a single base.")
             }
-            guard item.reviews == nil, item.after.allSatisfy({ lead[$0]?.state == .merged || lead[$0]?.state == .done }),
-                  let known = ["main", "master", "nightly", "develop", "origin/main", "origin/master", "origin/nightly", "origin/develop"]
-                    .first(where: { $0 == base }) else { return unknown }
-            return .fact("Recorded worktree comparison base: \(known). This does not verify a commit.")
-        case "review.target", "tests.scope", "build.contention":
-            if let intent = FleetFactRequest.Intent(rawValue: request.question),
-               let text = guidance(assignmentFact(intent, lead: lead, item: item), commit: nil) {
-                return .fact(text)
-            }
-            return ask("Which work item should this review cover?")
+            return .fact("Recorded " + base + " This does not verify a commit.")
         case "work.revision":
             return .human(.init(question: "Which exact revision should this worker check?",
                                 details: "Enter a full 40- or 64-character hexadecimal commit ID. The host has not verified this revision.",
@@ -51,6 +58,108 @@ enum ConsultationPolicy {
             return ask("Which design target should this worker follow? No target is recorded on the assignment.")
         default: return .human(request)
         }
+    }
+
+    private static func matches(_ work: OrchestratorWork, _ agent: Agent, in space: Space) -> Bool {
+        guard work.spaceID == space.id, agent.spaceID == space.id, work.threadID == agent.id,
+              work.placement?.remote == nil, agent.movedTo == nil,
+              let branch = work.branch, !branch.isEmpty, agent.worktreeBranch == branch,
+              agent.checkout.map({ $0.branch == branch }) ?? true else { return false }
+        guard let repo = work.repository else { return true }
+        return repo.key == space.repoKey && repo.path == (space.path as NSString).expandingTildeInPath
+    }
+
+    private static func reviewSource(_ worker: Agent, item: OrchestratorWork, lead: OrchestratorLead,
+                                     state: ShepherdState) -> (OrchestratorWork, Agent)? {
+        guard item.kind == .review, let id = item.reviews, id > 0, id < item.id,
+              lead.isCurrentReviewer(item), let target = lead[id], target.kind == .change,
+              let space = state.spaces.first(where: { $0.id == item.spaceID }),
+              matches(item, worker, in: space), target.repository == item.repository,
+              let producer = state.agents.first(where: { $0.id == target.threadID }),
+              matches(target, producer, in: space) else { return nil }
+        if let head = item.reviewingHead {
+            guard validCommit(head), worker.worktreeBase == head, worker.worktreeBaseCommit == head,
+                  let pinned = item.pinnedReview, let current = target.pullRequest,
+                  FleetDispatch.reviewIdentityHolds(current: current, pinned: pinned),
+                  pinned.baseRefName == nil || pinned.baseRefName == current.baseRefName else { return nil }
+        } else {
+            guard item.pinnedReview == nil, target.pullRequest == nil,
+                  worker.worktreeBase == target.branch else { return nil }
+        }
+        return (target, producer)
+    }
+
+    /// A review starts *at* the submitted change. Only the producer's records
+    /// can say what to compare it with. Never read an assignment's prose.
+    private static func comparisonBase(worker: Agent, lead: OrchestratorLead, item: OrchestratorWork,
+                                       state: ShepherdState) -> String? {
+        guard let space = state.spaces.first(where: { $0.id == item.spaceID }) else { return nil }
+        let change: OrchestratorWork
+        let checkout: Agent
+        if item.reviews != nil {
+            guard let source = reviewSource(worker, item: item, lead: lead, state: state) else { return nil }
+            (change, checkout) = source
+        } else {
+            guard item.kind != .review, matches(item, worker, in: space) else { return nil }
+            change = item
+            checkout = worker
+        }
+
+        let pullBase: String?
+        if let pull = change.pullRequest {
+            guard !pull.merged, pull.availability == .open || pull.availability == .draft,
+                  let head = pull.head, validCommit(head), let base = pull.baseRefName,
+                  let ref = ForgeItemRef(link: pull.url), ref.kind == .pullRequest, ref.number == pull.number,
+                  ref.url == pull.url, "github.com/" + ref.repo.lowercased() == space.repoKey else { return nil }
+            pullBase = base
+        } else {
+            pullBase = nil
+        }
+        func agrees(_ recorded: String, with branch: String) -> Bool {
+            recorded == branch || recorded == "origin/" + branch
+        }
+        let prefix = item.reviews.map { "W\($0) " } ?? "worktree "
+        let parents = change.after.compactMap { lead[$0] }
+        guard parents.count == change.after.count else { return nil }
+        let active = parents.filter { $0.state != .merged && $0.state != .done }
+        if let parent = active.first {
+            guard active.count == 1, change.baseBranch == nil, parent.spaceID == space.id,
+                  parent.repository == change.repository, parent.placement?.remote == nil,
+                  parent.state == .inReview, parent.pullRequest?.availability != .closed,
+                  let branch = parent.branch, branch == checkout.worktreeBase,
+                  let commit = lead.requiredCommit(of: change), commit == checkout.worktreeBaseCommit,
+                  pullBase == nil || pullBase == branch else { return nil }
+            return prefix + "comparison base: W\(parent.id)’s branch."
+        }
+        let base: String
+        if let explicit = change.baseBranch {
+            // The assignment can start from a release branch while its PR
+            // targets the project default. A pinned review compares the PR.
+            guard checkout.worktreeBase == explicit else { return nil }
+            if let pullBase, !agrees(explicit, with: pullBase),
+               space.worktreeBase.map({ agrees($0, with: pullBase) }) != true { return nil }
+            base = item.reviews == nil ? explicit : (pullBase ?? explicit)
+        } else if let pullBase {
+            // A PR can deliberately target a branch other than the project default.
+            base = pullBase
+        } else {
+            guard let recorded = checkout.worktreeBase ?? space.worktreeBase,
+                  !parents.contains(where: { $0.branch == recorded }),
+                  space.worktreeBase.map({ $0 == recorded }) ?? true else { return nil }
+            // An arbitrary checkout ref alone is not a shareable project base.
+            // Preserve the legacy public names only as a disclosure boundary,
+            // never as candidates to select from when evidence is missing.
+            if space.worktreeBase == nil {
+                let name = recorded.hasPrefix("origin/") ? String(recorded.dropFirst(7)) : recorded
+                guard ["main", "master", "nightly", "develop"].contains(name) else { return nil }
+            }
+            base = recorded
+        }
+        guard base != change.branch, base != worker.worktreeBranch,
+              OrchestratorWork.validatedBaseBranch(base) == base, safeText(base),
+              base.range(of: #"^[A-Za-z0-9][A-Za-z0-9._/-]{0,95}\z"#, options: .regularExpression) != nil,
+              !base.hasPrefix("refs/"), !base.hasSuffix("/HEAD"), base != "HEAD" else { return nil }
+        return prefix + "comparison base: \(base)."
     }
 
     /// Only typed facts cross a member link. The worktree base on a different Mac
@@ -63,7 +172,8 @@ enum ConsultationPolicy {
             guard let commit = item.placement?.remote?.commit, validCommit(commit) else { return .needsPerson }
             return .pinnedBase
         case .review:
-            guard item.kind == .review, let number = item.reviews, number > 0, number < item.id,
+            guard item.kind == .review else { return .noReview }
+            guard let number = item.reviews, number > 0, number < item.id,
                   let target = lead[number], target.spaceID == item.spaceID, target.state == .inReview else { return .needsPerson }
             return .review(number)
         case .scope: return .scope(item.kind)
@@ -82,6 +192,8 @@ enum ConsultationPolicy {
         case .pinnedBase:
             guard let commit, validCommit(commit) else { return nil }
             return "Recorded Fleet starting commit: \(commit). This does not verify the current checkout or a review head."
+        case .noReview:
+            return "No review target applies. Continue your assigned work."
         case .review(let number):
             return "The assigned review target is W\(number). Review without editing. No commit is verified by this answer."
         case .scope(let kind):

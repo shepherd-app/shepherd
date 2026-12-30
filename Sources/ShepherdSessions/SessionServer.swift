@@ -8688,7 +8688,8 @@ public final class SessionServer: @unchecked Sendable {
             if case .consult(let question, let details, let options, let pictures) = request,
                let origin = store.state.agents.first(where: { $0.id == agent })?.dispatchedFrom {
                 let prompt = WorkerConsultation.Prompt(question: question, details: details, options: options ?? [], pictures: pictures ?? [])
-                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: "No supported consultation or answer viewer is available. Ask the person here. No permission was granted.")
+                let blocker = ConsultationPolicy.coordinationBlocker(question)
+                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: blocker ?? "No supported consultation or answer viewer is available. Ask the person here. No permission was granted.")
                 guard !drainingForUpdate, let engine = fleet?.dispatch,
                       let intent = FleetDispatch.ConsultationIntent(prompt),
                       let lead = origin.agentID,
@@ -8696,7 +8697,9 @@ public final class SessionServer: @unchecked Sendable {
                 engine.beginConsultation(agent, intent: intent, caller: client.workerViewer, request: id) { [weak self, weak client] text in
                     guard let self, let client, self.clients[client.fd] === client else { return }
                     if let text { self.reply(.orchestrator(id: id, text: text), to: client) }
-                    else if case .fact = intent {
+                    else if let blocker {
+                        self.reply(.error(id: id, code: "assignment_unavailable", message: blocker), to: client)
+                    } else if case .fact = intent {
                         self.reply(.error(id: id, code: "needs_person", message: "The original lead cannot verify this assignment fact. Ask the person here. No permission was granted."), to: client)
                     } else { self.reply(reject, to: client) }
                 }
@@ -11656,8 +11659,21 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 throw ProjectFileError("thread_moving", "This thread is moving to another space.")
             }
-            return (tab.spaceID, leaf.cwd, leaf.agentID, leaf.sessionID)
+            var retirement: AgentRecoveryStore.OpeningRetirement?
+            if let previous = leaf.sessionID, previous != sessionID, let sessionID,
+               let thread = self.sessions[sessionID]?.thread, let retry = thread.startup?.retry,
+               let reviewed = retry.held.operations, let kept = self.keptStarts[previous] {
+                let omitted = kept.openingPrompts.filter { $0.reviewFingerprint == nil && !reviewed.contains($0.entry.id) }
+                retirement = try self.agentRecovery.retiring(omitted, for: retry.agent.id,
+                    conversation: retry.agent.effectivePiSessionID, launch: thread.recoveryAtLaunch)
+            }
+            return (tab.spaceID, leaf.cwd, leaf.agentID, leaf.sessionID, retirement: retirement)
         }
+        let staged: AgentRecoveryStore.Stage?
+        if let retirement = expected.retirement, retirement.remaining != nil {
+            staged = try await Task.detached { try retirement.stage() }.value
+        } else { staged = nil }
+        defer { if let staged { _ = unlink(staged.url.path) } }
         try await mutateStateOffQueue({ state in
             if let interrupted, !interrupted.matches(state) { throw CancellationError() }
             guard let index = state.tabs.firstIndex(where: { $0.id == tabID }) else { throw SessionServerError.noSuchTab(tabID) }
@@ -11684,6 +11700,13 @@ public final class SessionServer: @unchecked Sendable {
                 _ = try LaunchFence.prepared(retry.agent, in: state, replacing: previous)
             }
             state.tabs[index].layout = state.tabs[index].layout.updatingLeaf(paneID) { $0.sessionID = sessionID }
+        }, willCommit: {
+            if let retirement = expected.retirement {
+                try self.agentRecovery.commit(retirement, staged: staged)
+                // The dead RPC still has the pre-retirement openings. Even if
+                // workspace rename fails, only the filtered checkpoint may survive.
+                if let previous = expected.3 { self.sessions[previous]?.thread?.recoveryHeld = true }
+            }
         }, didCommit: { before in
             let previous = before.tabs.first(where: { $0.id == tabID })?.layout.leaf(withID: paneID)?.sessionID
             // Started only to compact before its thread moves: what was sent meanwhile is for the harness it moves to.
@@ -11691,7 +11714,12 @@ public final class SessionServer: @unchecked Sendable {
                 self.sessions[sessionID]?.thread?.heldForHandOff = true
                 self.sessions[sessionID]?.thread?.handOffBegan = true
             }
-            if let previous, previous != sessionID { self.sessions[previous]?.thread?.startup?.finish(.cancelled) }
+            if let previous, previous != sessionID, let old = self.sessions[previous]?.thread {
+                // The session sweep can retain a dead RPC until its kept start
+                // transfers below. Its launch identity no longer owns recovery.
+                if !old.session.isAlive { old.recoveryHeld = true }
+                old.startup?.finish(.cancelled)
+            }
             // A pi started again in place of one that stopped takes over the
             // opening prompt that one never read.
             let owningAgent = self.store.state.agents.first(where: { $0.tabID == tabID && $0.paneID == paneID })?.id
@@ -11713,6 +11741,9 @@ public final class SessionServer: @unchecked Sendable {
                         // Never re-enable an omitted sender if it returns during bootstrap.
                         if let reviewed = thread.startup?.retry?.held.operations, prompt.reviewFingerprint == nil,
                            !reviewed.contains(prompt.entry.id) {
+                            // This skipped prompt bypasses bindHeldSend. Drop its launch
+                            // copy too, or recovery restores it as a local review row.
+                            thread.removeOpeningCrashCopy(prompt)
                             self.clearHeldSendAuthorizations([prompt], agentID: agentID)
                             continue
                         }
@@ -14917,7 +14948,7 @@ public final class SessionServer: @unchecked Sendable {
             thread.onStageOpening = { [weak serverWeak, weak thread] item, done in
                 guard let server = serverWeak, let thread else { done(.failed); return }
                 server.queue.async {
-                    guard server.sessions[sid]?.isAlive == true, server.sessions[sid]?.thread === thread,
+                    guard server.sessions[sid]?.isAlive == true, server.sessions[sid]?.thread === thread, !thread.recoveryHeld,
                           let agent = server.recoveryAgentID(sessionID: sid) else { done(.failed); return }
                     switch server.stageHeldOpening(item, agentID: agent, thread: thread) {
                     case .staged, .duplicate: done(.staged)
@@ -16382,6 +16413,10 @@ public final class SessionServer: @unchecked Sendable {
     private func checkpointAgentRecoveryAsync(sessionID: SessionID, thread: RPCThreadState) -> Bool {
         // A held checkpoint is final: it waits for Retry and nothing replaces it.
         guard !thread.recoveryHeld else { return true }
+        // Retry has already fenced its complete checkpoint. While binding
+        // survivors, a partial live queue cannot replace unrestored input.
+        if thread.restoringRecovery, thread.startup?.retry != nil, thread.recoveryAtLaunch != nil,
+           !thread.stopRequested { return true }
         // Explicit cancellation is a write-ahead fence, not a replaceable presentation update.
         if thread.stopRequested || (thread.restoringRecovery && !thread.unreadOpeningPrompts.isEmpty) {
             return checkpointAgentRecovery(sessionID: sessionID, thread: thread)
@@ -16462,7 +16497,8 @@ public final class SessionServer: @unchecked Sendable {
                         if existing != candidate {
                             // A background save of the unchanged baseline may have completed
                             // first; that is not a competing intent and may be safely rebased.
-                            guard self.agentRecovery.revision(for: id) == version || existing == baseline else {
+                            guard self.agentRecovery.revision(for: id) == version ||
+                                    (existing == baseline && self.agentRecovery.permitsRebase(for: id, from: version)) else {
                                 completion(false); return
                             }
                             try self.agentRecovery.commit(staged, for: id, version: self.agentRecovery.revision(for: id))
@@ -16566,6 +16602,11 @@ public final class SessionServer: @unchecked Sendable {
 
     private func clearAgentRecovery(sessionID: SessionID) {
         guard let thread = sessions[sessionID]?.thread else { return }
+        // Killing a failed replacement cancels only its process. Its launch
+        // identity cannot clear the pane owner's checkpoint or a newer Stop.
+        if thread.awaitingStartupBinding, agentID(forSession: sessionID) == nil {
+            thread.recoveryHeld = true
+        }
         thread.stopRequested = true
         thread.paused = true
         thread.restartRequestID = nil
@@ -16983,6 +17024,15 @@ extension SessionServer {
         return nil
     }
 
+    /// Server queue. Include stopped sessions that still own a pane's saved work.
+    func checkpointHandoffSessions() {
+        for (id, session) in sessions {
+            if let thread = session.thread {
+                checkpointAgentRecovery(sessionID: id, thread: thread, force: true)
+            }
+        }
+    }
+
     /// Server queue: everything the next build needs, with this server's readers stopped where they are; nil when an app or a
     /// helper is in the middle of something. After a value nothing here may run again but `abandonHandoff`.
     func makeHandoff() -> HostHandoff? {
@@ -17004,7 +17054,7 @@ extension SessionServer {
         guard let apps = apps.handoff() else { return give() }
         // Live statuses and completions are saved, and every recoverable turn has its checkpoint: what a take-over that failed starts from.
         try? store.update { _ in }
-        for (id, session) in sessions { if let thread = session.thread { _ = checkpointAgentRecovery(sessionID: id, thread: thread, force: true) } }
+        checkpointHandoffSessions()
         originStore.flush()
         runLog.flush()
         loopStore.flush()

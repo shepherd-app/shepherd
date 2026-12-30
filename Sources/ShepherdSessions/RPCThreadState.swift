@@ -315,8 +315,8 @@ final class RPCThreadState {
     var recoveryWritePending = false
     var recoveryWriteAttempts = 0
     var recoveryEpoch: UInt64 = 0
-    /// Server queue: pi stopped on its own and the server holds this thread's checkpoint paused
-    /// for Retry (`SessionServer.checkpointAgentRecovery(holding:)`). No later write replaces it.
+    /// Server queue: the checkpoint is held for Retry or this RPC lost ownership
+    /// during replacement. No later write from this thread may replace it.
     var recoveryHeld = false
     var recoveryPreparations: [UUID: (operation: UUID?, completion: (Bool) -> Void)] = [:]
     var recoveryAttempts = 0

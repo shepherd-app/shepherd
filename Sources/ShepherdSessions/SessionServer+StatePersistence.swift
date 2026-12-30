@@ -51,12 +51,13 @@ extension SessionServer {
     /// Guarded mutations stage on the file queue, in arrival order. Preparation has no effects
     /// and finds indices in current state. Commit effects run on the server queue before ack.
     func mutateStateOffQueue(_ mutate: @escaping @Sendable (inout ShepherdState) throws -> Void,
+                            willCommit: @escaping () throws -> Void = {},
                             didCommit: @escaping (ShepherdState) -> Void = { _ in }) async throws {
         let progress = Progress(totalUnitCount: 1)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
-                    self.scheduleStateMutation(mutate, cancelled: { progress.isCancelled }, didCommit: didCommit) { continuation.resume(with: $0) }
+                    self.scheduleStateMutation(mutate, cancelled: { progress.isCancelled }, willCommit: willCommit, didCommit: didCommit) { continuation.resume(with: $0) }
                 }
             }
         } onCancel: { progress.cancel() }
@@ -78,6 +79,7 @@ extension SessionServer {
     /// Server-queue callers join the same bounded FIFO without spawning unordered admission tasks.
     func scheduleStateMutation(_ mutate: @escaping @Sendable (inout ShepherdState) throws -> Void,
                                cancelled: @escaping @Sendable () -> Bool = { false },
+                               willCommit: @escaping () throws -> Void = {},
                                didCommit: @escaping (ShepherdState) -> Void = { _ in },
                                completion: @escaping (Result<Void, Error>) -> Void) {
         do {
@@ -90,7 +92,7 @@ extension SessionServer {
                 Task {
                     let result: Result<Void, Error>
                     do {
-                        try await self.performStateWrite(epoch: epoch, mutate: mutate, cancelled: cancelled, didCommit: didCommit)
+                        try await self.performStateWrite(epoch: epoch, mutate: mutate, cancelled: cancelled, willCommit: willCommit, didCommit: didCommit)
                         result = .success(())
                     } catch { result = .failure(error) }
                     self.queue.async {
@@ -108,6 +110,7 @@ extension SessionServer {
     private func performStateWrite(epoch: UInt64,
                                    mutate: @escaping @Sendable (inout ShepherdState) throws -> Void,
                                    cancelled: @escaping @Sendable () -> Bool,
+                                   willCommit: @escaping () throws -> Void,
                                    didCommit: @escaping (ShepherdState) -> Void) async throws {
         for attempt in 0..<Self.maximumStateWriteAttempts {
             try Task.checkCancellation()
@@ -159,6 +162,10 @@ extension SessionServer {
                 try mutate(&revalidated)
                 Self.reconcileProjectAutomations(&revalidated, before: before)
                 guard revalidated == candidate else { return false }
+                // A write-ahead cancellation fence may run once here, never
+                // during preparation or a conflicting retry. It must be safe
+                // even if the following workspace rename fails.
+                try willCommit()
                 do { try self.store.commitLogicalProjects(candidate, version: version, staged: staged) }
                 catch { throw SessionServerError.persistFailed(String(describing: error)) }
                 self.stateDidCommit(before: before)

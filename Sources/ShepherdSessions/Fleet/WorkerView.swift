@@ -56,6 +56,9 @@ extension FleetDispatch {
             return reply(factReply(hasAnswerViewer() ? .viewerReady : .needsPerson))
         }
         if request.intent == .review {
+            if item.kind != .review {
+                return reply(factReply(request.acceptsNoReview == true ? .noReview : .needsPerson))
+            }
             guard let target = pinnedReviewTarget(item, in: lead, query: query, peer: peer),
                   pendingReviewFacts.count < 32, !pendingReviewFacts.contains(query.dispatchID) else {
                 return reply(factReply(.needsPerson))

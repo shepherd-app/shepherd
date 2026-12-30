@@ -851,10 +851,14 @@ public struct OrchestratorPullRequest: Codable, Hashable, Sendable {
     public var merged: Bool
 
     public var head: String?
+    /// Target branch observed with this PR head. Missing on older records or after a failed lookup.
+    public var baseRefName: String?
     public var checks: Checks?
     public var availability: Availability?
 
-    public init(number: Int, url: String, merged: Bool, head: String? = nil, checks: Checks? = nil, availability: Availability? = nil) {
+    public init(number: Int, url: String, merged: Bool, head: String? = nil, checks: Checks? = nil, availability: Availability? = nil,
+                baseRefName: String? = nil) {
+        self.baseRefName = baseRefName
         self.head = head
         self.checks = checks
         self.availability = availability
