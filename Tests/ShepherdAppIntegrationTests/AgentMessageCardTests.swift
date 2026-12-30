@@ -30,7 +30,7 @@ struct AgentMessageCardTests {
             senderID: "thread-1", senderName: "Release planner",
             body: (1...60).map { "Paragraph \($0) of the hold." }.joined(separator: "\n\n"), kind: .steer, reference: "W521"))
         let note = NativeAgentMessageItem(id: "m2", content: NativeAgentMessageContent(
-            senderID: nil, senderName: "Migration prober",
+            senderID: "thread-gone", senderName: "Migration prober",
             body: "The nightly migration leaves four test threads behind; it is safe to re-run.", reference: "W524"))
         let gone = NativeAgentMessageItem(id: "m3", content: NativeAgentMessageContent(
             senderID: nil, senderName: "Link checker", body: "", kind: .gone, reference: "W522"))

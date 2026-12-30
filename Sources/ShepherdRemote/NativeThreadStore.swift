@@ -2973,9 +2973,8 @@ public final class NativeThreadStore {
     private func restorablePrompt(of row: NativeThreadRow, wakeups: Set<UUID>) -> (text: String, pictures: [NativeThreadBlock])? {
         guard let index = rows.firstIndex(of: row), index > 0, rows[index - 1].turn.isUser else { return nil }
         func persons(_ turn: NativeTurn) -> [NativeThreadMessage] {
-            // PROTOCOL (W532): also exclude a message with `agentMessage`: another agent's
-            // words are never restored as the person's draft.
-            turn.messages.filter { $0.role == "user" && $0.workReports.isEmpty && !ProjectWakeups.contains($0, operations: wakeups) }
+            // Another agent's words are never restored as the person's draft.
+            turn.messages.filter { $0.role == "user" && $0.workReports.isEmpty && $0.agentMessage == nil && !ProjectWakeups.contains($0, operations: wakeups) }
         }
         let sent = persons(rows[index - 1].turn) + persons(row.turn)
         let text = sent.map(Self.originalText).filter { !$0.isEmpty }.joined(separator: "\n")

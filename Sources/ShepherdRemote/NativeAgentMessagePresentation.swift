@@ -47,6 +47,13 @@ public struct NativeAgentMessageContent: Equatable, Hashable, Sendable {
     public init(senderID: String?, senderName: String, body: String, isSteer: Bool?, reference: String?) {
         self.init(senderID: senderID, senderName: senderName, body: body, kind: isSteer == true ? .steer : .note, reference: reference)
     }
+
+    /// The host record's words as a card draws them. Steer styling and the sender reference
+    /// follow once the host's `isSteer`/`reference` additions land; until then every
+    /// delivered message reads as a note.
+    public init(_ delivered: NativeAgentMessage) {
+        self.init(senderID: delivered.senderID, senderName: delivered.senderName, body: delivered.body)
+    }
 }
 
 /// One row of an agent-message card: the message and its id (its bubble's, once wired in).

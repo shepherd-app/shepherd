@@ -285,12 +285,10 @@ public func nativeUserBubbles(_ message: NativeThreadMessage) -> [NativeUserBubb
                                      pending: pending, workReports: reports)]
         }
     }
-    // PROTOCOL (W532): map the host's `message.agentMessage` through
-    // `NativeAgentMessageContent(senderID:senderName:body:isSteer:reference:)` here. Until
-    // the field lands this stays nil: only the host's structured field ever makes a card,
-    // never the words.
-    let agent: NativeAgentMessageContent? = nil
-    if let agent {
+    // Only the host's structured record makes a card, never the words: a person's paste
+    // of the same text carries none and falls through to a plain bubble below.
+    if let delivered = message.agentMessage {
+        let agent = NativeAgentMessageContent(delivered)
         // The operation survives the pending row and pi's saved message both, so the card
         // keeps its identity (and its open state) from the queue into history.
         let id = message.operationID?.uuidString ?? message.entryID

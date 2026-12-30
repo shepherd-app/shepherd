@@ -43,8 +43,11 @@ public struct ThreadPreview: Equatable, Sendable {
             switch message.role {
             case "user" where !message.workReports.isEmpty:
                 lines.append(Line(id: message.entryID, kind: .activity, text: Self.clipped(nativeWorkReportsTitle(message.workReports))))
-            // PROTOCOL (W532): a message with `agentMessage` previews as an activity line
-            // with its card's title, like a delivery of reports.
+            case "user" where message.agentMessage != nil:
+                if let delivered = message.agentMessage {
+                    let title = nativeAgentMessagesTitle([NativeAgentMessageContent(delivered)])
+                    lines.append(Line(id: message.entryID, kind: .activity, text: Self.clipped(title)))
+                }
             case "user", "assistant":
                 let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
                 let collapsed = Self.clipped(text)

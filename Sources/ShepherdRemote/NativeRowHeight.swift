@@ -88,8 +88,7 @@ public enum NativeRowHeight {
         turn.messages.reduce(0) { total, message in
             let reports = message.workReports.count
             if reports > 0 { return total + closedCards(reports) }
-            // PROTOCOL (W532): a message with `agentMessage` costs one closed row
-            // (`closedCards(1)`), like a report, instead of its bytes below.
+            if message.agentMessage != nil { return total + closedCards(1) }
             return total + message.blocks.reduce(0) { $0 + ($1.kind == .text ? textHeight($1.text) : 0) }
         }
     }

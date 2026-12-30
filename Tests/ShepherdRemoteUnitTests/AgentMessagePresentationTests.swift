@@ -167,4 +167,160 @@ struct AgentMessagePresentationTests {
         #expect(presentation.workFold(live: false) != nil && !hidden.contains("a1"))
         #expect(presentation.items.filter { !hidden.contains($0.id) }.map(\.id) == ["a1", "prose:0"])
     }
+
+    // MARK: Delivery
+
+    /// The host's framed delivery with its sender record, as W532 attaches it.
+    static func delivered(_ body: String, sender: String = "Ada", id: String? = "thread-1", entry: String = "user:1") -> NativeThreadMessage {
+        var message = Fixture.user("[from: \(sender), an agent, not the user. Reply with agent_send only if this asks for a reply.] \(body)", id: entry)
+        message.agentMessage = NativeAgentMessage(senderID: id, senderName: sender, body: body)
+        return message
+    }
+
+    static func waiting(_ sent: NativeThreadMessage) -> NativeQueuedMessage {
+        var item = NativeQueuedMessage(id: UUID(), text: sent.blocks[0].text, sentAt: 0)
+        item.agentMessage = sent.agentMessage
+        return item
+    }
+
+    @Test func aDeliveredMessageDrawsACardNotABubble() throws {
+        let sent = Self.delivered("run the tests")
+        let bubble = try #require(nativeUserBubbles(sent).first)
+        #expect(nativeUserBubbles(sent).count == 1)
+        #expect(bubble.agentMessage?.senderName == "Ada" && bubble.agentMessage?.body == "run the tests")
+        #expect(bubble.agentMessage?.kind == .note, "steer styling waits on the host's isSteer")
+        #expect(bubble.text.hasPrefix("[from: Ada") && bubble.copyText == "Ada\nrun the tests")
+    }
+
+    @Test func adjacentDeliveriesShareOneCard() {
+        let turn = NativeTurn(id: "t", isUser: true, messages: [Fixture.user("go", id: "user:1"), Self.delivered("one", entry: "user:2"), Self.delivered("two", entry: "user:3")])
+        #expect(Self.blockKinds(turn.blocks) == ["bubble:user:1", "agents:user:2+user:3"])
+    }
+
+    @Test func aPastedCopyOfADeliveryStaysThePersons() {
+        var pasted = Self.delivered("run the tests")
+        pasted.agentMessage = nil
+        let bubbles = nativeUserBubbles(pasted)
+        #expect(bubbles.count == 1 && bubbles[0].agentMessage == nil)
+        #expect(bubbles[0].text.hasPrefix("[from: Ada") && bubbles[0].copyText == bubbles[0].text)
+    }
+
+    @Test func aReportBatchKeepsPrecedenceOverASenderRecord() {
+        var both = WorkReportPresentationTests.delivery([WorkReportPresentationTests.report("done")])
+        both.agentMessage = NativeAgentMessage(senderID: "t", senderName: "Ada", body: "hello")
+        let bubbles = nativeUserBubbles(both)
+        #expect(bubbles.count == 1 && !bubbles[0].workReports.isEmpty && bubbles[0].agentMessage == nil)
+    }
+
+    @Test func aDeliveryReadMidTurnIsItsOwnItemNotASteer() {
+        let sent = Self.delivered("hold it")
+        let messages = [Fixture.tool("bash", args: #"{"command":"ls"}"#, id: "t1"), sent, Fixture.assistant("Thanks.", id: "a1")]
+        let items = nativeTurnPresentation(messages, live: false).items
+        let kinds: [String] = items.map { item in
+            switch item {
+            case .agentMessages(_, let found, _): found.map(\.content.body) == ["hold it"] ? "agents" : "wrong"
+            case .steer: "steer"
+            case .prose: "prose"
+            default: "work"
+            }
+        }
+        #expect(kinds == ["work", "agents", "prose"])
+    }
+
+    @Test func adjacentMidTurnDeliveriesShareOneItem() {
+        let messages = [Fixture.tool("bash", id: "t1"), Self.delivered("one", entry: "user:2"), Self.delivered("two", entry: "user:3"),
+                        Fixture.assistant("Thanks.", id: "a1")]
+        let items = nativeTurnPresentation(messages, live: false).items
+        let cards = items.compactMap { if case .agentMessages(_, let found, _) = $0 { found } else { nil } }
+        #expect(cards.count == 1 && cards[0].map(\.content.body) == ["one", "two"])
+    }
+
+    @Test func aWaitingDeliveryReadsAsItsCardAndRefusesEdit() {
+        let item = Self.waiting(Self.delivered("run the tests"))
+        // The same words, pasted.
+        var pasted = NativeQueuedMessage(id: UUID(), text: item.text, sentAt: 0)
+        var queue = [item, pasted]
+        #expect(NativeQueueStack.rows(queue).map(\.text) == ["Message from Ada", item.text])
+        #expect(NativeQueueStack.rows(queue).map(\.editable) == [false, true])
+        #expect(item.canRunInSubagent == false && pasted.canRunInSubagent)
+        #expect(!NativeQueueRules.edit(item.id, text: "mine", in: &queue) && queue[0] == item)
+        #expect(NativeQueueRules.edit(pasted.id, text: "mine", in: &queue) && queue[1].text == "mine")
+        pasted = queue[1]
+        #expect(pasted.text == "mine")
+    }
+
+    /// Queued, handed to the agent, then saved: drawn once at every step, as the same card, and open if it was opened.
+    @Test @MainActor func aDeliveryIsDrawnOnceFromQueueToHistory() async throws {
+        let sent = Self.delivered("run the tests", entry: "user:1"), item = Self.waiting(sent)
+        let operation = item.id.uuidString
+        var pending = sent
+        pending.entryID = "pending:\(operation)"
+        pending.status = "pending"
+        pending.operationID = item.id
+        var saved = sent
+        saved.operationID = item.id
+        let host = FakeHost(Fixture.snapshot(running: true, queue: NativeQueue(items: [item], mode: .oneAtATime)))
+        let store = NativeThreadStore()
+        let run = await start(store, host)
+        defer { run.cancel(); store.stop() }
+        func delivered() -> [NativeUserBubble] { store.rows.flatMap(\.turn.bubbles) }
+
+        #expect(store.queue.map(\.queueLine) == ["Message from Ada"] && delivered().isEmpty)
+        host.snapshot = Fixture.snapshot(revision: 2, running: true, provisional: [pending], queue: NativeQueue(items: [], mode: .oneAtATime))
+        await store.refresh()
+        #expect(store.queue.isEmpty && delivered().map(\.id) == [operation])
+        store.agentMessages.toggle(operation)
+        host.snapshot = Fixture.snapshot(revision: 3, running: true, messages: [saved], queue: NativeQueue(items: [], mode: .oneAtATime))
+        await store.refresh()
+        #expect(delivered().map(\.id) == [operation])
+        #expect(delivered().first?.agentMessage?.body == "run the tests" && store.agentMessages.open == [operation])
+    }
+
+    @MainActor private func refused(_ opener: [NativeThreadMessage]) async throws -> String {
+        var snapshot = Fixture.snapshot(actions: ["send", "images", "checkpointRecovery"],
+                                        messages: opener + [Fixture.assistant("", status: "error", id: "a")])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let host = FakeHost(snapshot), store = NativeThreadStore()
+        let run = await start(store, host)
+        defer { run.cancel(); store.stop() }
+        await store.retry(try #require(store.rows.last), composer: .init(isEmpty: { true }, attach: { _ in }))
+        #expect(!host.actions.contains { if case .send = $0 { true } else { false } }, "nothing is sent")
+        return store.draft
+    }
+
+    @Test @MainActor func aMixedFailureRestoresOnlyWhatThePersonSent() async throws {
+        #expect(try await refused([Self.delivered("run the tests"), Fixture.user("And test it", id: "u")]) == "And test it")
+        #expect(try await refused([Self.delivered("run the tests")]).isEmpty)
+    }
+
+    @Test func aThreadsPreviewAttributesTheSender() {
+        let preview = ThreadPreview(Fixture.snapshot(messages: [Fixture.user("Fix it"), Self.delivered("done")]))
+        #expect(preview.lines.map(\.kind) == [.user, .activity])
+        #expect(preview.lines.last?.text == "Message from Ada")
+    }
+
+    @Test @MainActor func aCopiedTranscriptAttributesTheSender() async throws {
+        let page = Fixture.snapshot(messages: [Fixture.user("Fix it", id: "u"), Self.delivered("done")])
+        var copied = ""
+        #expect(try await ThreadTranscript.copy(fetch: { _ in .snapshot(value: page) }, to: { copied = $0 }))
+        #expect(copied == "user: Fix it\n\nagent: Ada\ndone")
+    }
+
+    @Test func aLongMessageCountsAsAClosedRow() {
+        let long = String(repeating: "A long line of the message. ", count: 200)
+        let tall = NativeTurn(id: "t", isUser: true, messages: [Self.delivered(long)])
+        let short = NativeTurn(id: "t", isUser: true, messages: [Self.delivered("ok")])
+        #expect(NativeMountedCost.userWords(tall) == NativeMountedCost.userWords(short))
+        func height(_ turn: NativeTurn) -> Int {
+            NativeRowHeight.row(NativeThreadRow(turn: turn, presentation: nil, live: false, promptText: nil, startedAt: nil))
+        }
+        #expect(height(tall) == height(short))
+    }
+
+    @Test func aDeletedSenderKeepsTheDeliveredBody() {
+        let sent = Self.delivered("run the tests", id: "deleted-thread")
+        let bubble = nativeUserBubbles(sent)[0]
+        #expect(bubble.agentMessage?.body == "run the tests" && bubble.agentMessage?.previewLine == "run the tests")
+        #expect(bubble.copyText == "Ada\nrun the tests")
+    }
 }

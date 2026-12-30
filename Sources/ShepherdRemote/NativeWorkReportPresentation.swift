@@ -50,17 +50,14 @@ extension NativeUserBubble {
 }
 
 extension NativeQueuedMessage {
-    // PROTOCOL (W532): when `agentMessage` lands, an item carrying one is read-only like a
-    // delivery (`isEditable` gains `&& agentMessage == nil`), reads as its card's title
-    // (`queueLine`), and stays in this thread (`canRunInSubagent` gains the same). Its text
-    // is another agent's delivered words: an edit would turn them into the person's.
+    /// Whether Up next offers Edit: a person's message still waiting. What threads reported, or what another agent sent, is
+    /// read-only: an edit would turn delivered words into the person's.
+    public var isEditable: Bool { state == .queued && workReports.isEmpty && agentMessage == nil }
 
-    /// Whether Up next offers Edit: a person's message still waiting. What threads reported is read-only, since its text is the
-    /// host's framing and an edit would turn it into the person's words.
-    public var isEditable: Bool { state == .queued && workReports.isEmpty }
-
-    /// How it reads in Up next: a capture as its note, a delivery of reports as its card's title, anything else as typed.
+    /// How it reads in Up next: a capture as its note, a delivery of reports as its card's title, another agent's message as
+    /// its card's title, anything else as typed.
     public var queueLine: String {
+        if let delivered = agentMessage { return nativeAgentMessagesTitle([NativeAgentMessageContent(delivered)]) }
         let reports = workReports
         return reports.isEmpty ? NativeCaptureCard.queuePreview(text) : nativeWorkReportsTitle(reports)
     }

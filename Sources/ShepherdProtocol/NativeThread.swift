@@ -212,8 +212,8 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
     /// Host to client only. Use workReports instead of the raw queue text when nonempty.
     public var workReportBatch: NativeWorkReportBatch?
     public var workReports: [NativeWorkReport] { workReportBatch?.reports(in: text) ?? [] }
-    /// Waiting human input that may move to a subagent (trusted worker reports stay in this thread).
-    public var canRunInSubagent: Bool { state == .queued && workReports.isEmpty }
+    /// Waiting human input that may move to a subagent (trusted worker reports, and another agent's words, stay in this thread).
+    public var canRunInSubagent: Bool { state == .queued && workReports.isEmpty && agentMessage == nil }
     /// Opaque capability for the owning Mac to inspect attachments on a held local-review row.
     /// It is bound by the host to this thread, operation and current payload. Absent on ordinary
     /// queue rows and older hosts; it grants no send authority.
