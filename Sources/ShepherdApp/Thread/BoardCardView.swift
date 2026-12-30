@@ -13,6 +13,7 @@ struct BoardCardView<Fallback: View>: View {
     let id: UUID
     @ViewBuilder let fallback: () -> Fallback
     @Environment(\.designReferences) private var references
+    @Environment(\.threadBoardExplorerActive) private var explorerActive
     @State private var failure: String?
 
     var body: some View {
@@ -25,7 +26,11 @@ struct BoardCardView<Fallback: View>: View {
                             size: board.size, picture: board.picture.map { .picture($0.image) } ?? (board.hasPicture ? .loading : .missing),
                             open: { references.io.fullScreen(board) }, title: board.title,
                             header: board.header.map { SHBoardCardHeader(label: $0.label, tag: $0.tag) },
-                            before: board.comparison(in: references)) {
+                            before: board.comparison(in: references),
+                            explorer: board.isExplorable(with: references.io.boardSnapshot)
+                                ? AnyView(ThreadBoardExplorer(board: board, placement: .inline,
+                                                              active: explorerActive, read: references.io.boardSnapshot))
+                                : nil) {
                     Button("Open beside") { references.io.showBeside(board) }.buttonStyle(.shBoardLink(quiet: true))
                     Button { references.io.fullScreen(board) } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -89,14 +94,31 @@ struct BoardPane: View {
     var references: DesignReferenceChips? = nil
     let open: () -> Void
     var expand: (() -> Void)?
+    /// The pane covers the window (fullscreen): the explorer takes the whole canvas.
+    var fullscreen = false
+    /// The layout is on screen. Hidden layouts draw no live boards.
+    var active = true
     @State private var fullPicture: SHReferenceImage?
     var settle: ((Bool) -> Void)?
 
+    private var shown: DesignReferenceChips.Board {
+        var shown = board
+        if let fullPicture { shown.picture = fullPicture }
+        return shown
+    }
+
     var body: some View {
         let pending = board.proposal?.state == .pending && settle != nil
+        let read = references?.io.boardSnapshot
         SHBoardPane(design: board.design, board: board.board, meta: board.meta, size: board.size,
                     picture: (fullPicture ?? board.picture)?.image, open: board.designTarget == nil ? nil : open,
-                    expand: expand, before: board.comparison(in: references), footer: pending) {
+                    expand: expand, before: board.comparison(in: references),
+                    explorer: board.isExplorable(with: read)
+                        ? AnyView(ThreadBoardExplorer(board: shown, placement: fullscreen ? .fullscreen : .pane,
+                                                      active: active, read: read)
+                            .environment(\.designReferences, references))
+                        : nil,
+                    footer: pending) {
             if pending, let settle {
                 BoardActions(board: board, busy: board.copy.map { references?.settling.contains($0) == true } ?? false, settle: settle)
             }

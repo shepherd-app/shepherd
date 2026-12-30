@@ -79,4 +79,34 @@ struct ThreadBoardExplorerTests {
         #expect(ThreadBoardSession.offset(.zero, drag: drag, size: size, scale: 2, room: size) == CGSize(width: -160, height: 90))
         #expect(ThreadBoardSession.offset(drag, drag: .zero, size: size, scale: 1, room: size) == .zero)
     }
+
+    @Test func explorableNeedsPinnedBoardCopyAndReader() {
+        let ref = DesignReference(designID: DesignID(rawValue: "checkout"), board: path, revision: 13)!
+        let read: ThreadBoardSnapshot.Reader = { _, _ in nil }
+        var board = DesignReferenceChips.Board(design: "Checkout", board: "A", meta: [], hasPicture: true, reference: ref)
+        #expect(!board.isExplorable(with: read))
+        board.copy = UUID()
+        #expect(board.isExplorable(with: read))
+        #expect(!board.isExplorable(with: nil))
+        board.reference = ref.unpinned
+        #expect(!board.isExplorable(with: read))
+        board.reference = DesignReference(designID: ref.designID, revision: 13)!
+        #expect(!board.isExplorable(with: read))
+    }
+
+    @Test func staleAndPendingBoardsStayExplorable() {
+        let ref = DesignReference(designID: DesignID(rawValue: "checkout"), board: path, revision: 13)!
+        let read: ThreadBoardSnapshot.Reader = { _, _ in nil }
+        var board = DesignReferenceChips.Board(design: "Checkout", board: "A", meta: [], hasPicture: true, reference: ref)
+        board.copy = UUID()
+        board.showLatest = "Show v15"
+        board.boardSHA = "pinned"
+        #expect(board.isExplorable(with: read))
+        for kind in [DesignReferencePayload.Proposal.Kind.draft, .change] {
+            board.proposal = .init(kind: kind, baseSHA: kind == .change ? "previous" : nil)
+            #expect(board.isExplorable(with: read))
+        }
+        board.proposal = .init(kind: .change, state: .added, baseSHA: "previous")
+        #expect(board.isExplorable(with: read))
+    }
 }

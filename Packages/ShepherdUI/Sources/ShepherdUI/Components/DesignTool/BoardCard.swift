@@ -58,13 +58,16 @@ public struct SHBoardCard<Actions: View>: View {
     let title: String?
     let header: SHBoardCardHeader?
     let before: SHBoardBefore?
+    /// The board drawn live where the host authorized it. Nil draws the picture alone.
+    let explorer: AnyView?
 
     public init(design: String, board: String, meta: [String], note: String? = nil, size: CGSize?, picture: Picture,
                 open: (() -> Void)? = nil, title: String? = nil, header: SHBoardCardHeader? = nil, before: SHBoardBefore? = nil,
-                @ViewBuilder actions: () -> Actions) {
+                explorer: AnyView? = nil, @ViewBuilder actions: () -> Actions) {
         self.title = title
         self.header = header
         self.before = before
+        self.explorer = explorer
         self.design = design
         self.board = board
         self.meta = meta
@@ -157,7 +160,12 @@ public struct SHBoardCard<Actions: View>: View {
             HStack(spacing: SH.Space.l) {
                 if let before { before.column(box) }
                 VStack(spacing: SH.Space.s) {
-                    if let open {
+                    if let explorer {
+                        explorer
+                            .frame(width: box.width, height: box.height)
+                            .clipShape(RoundedRectangle(cornerRadius: M.pictureRadius))
+                            .background { SHBoardPictureShadow() }
+                    } else if let open {
                         Button(action: open) { drawn }.buttonStyle(.plain).shFocusRing(radius: M.pictureRadius)
                             .help("Full screen").accessibilityLabel("Open \(board) full screen")
                     } else {
@@ -419,6 +427,9 @@ public struct SHBoardPane<Actions: View>: View {
     let open: (() -> Void)?
     let expand: (() -> Void)?
     let before: SHBoardBefore?
+    /// The board drawn live where the host authorized it. Nil draws the picture alone, fitted
+    /// until zoomed. A live board carries its own zoom, so the pill stands down while it shows.
+    let explorer: AnyView?
     let actions: Actions
     /// The footer line under the canvas (Discard and Apply on a board the agent drew); a shown
     /// board has none (GXBoardPane).
@@ -427,10 +438,11 @@ public struct SHBoardPane<Actions: View>: View {
     @State private var zoom: CGFloat?
 
     public init(design: String, board: String, meta: [String], size: CGSize?, picture: Image?, open: (() -> Void)?,
-                expand: (() -> Void)? = nil, before: SHBoardBefore? = nil,
+                expand: (() -> Void)? = nil, before: SHBoardBefore? = nil, explorer: AnyView? = nil,
                 footer: Bool = true, @ViewBuilder actions: () -> Actions) {
         self.expand = expand
         self.before = before
+        self.explorer = explorer
         self.footer = footer
         self.design = design
         self.board = board
@@ -469,29 +481,55 @@ public struct SHBoardPane<Actions: View>: View {
                 }
                 .padding(M.paneHeaderInset)
                 .frame(height: M.paneHeader)
-                ScrollView([.horizontal, .vertical]) {
-                    let drawn = CGSize(width: (size?.width ?? M.tallest) * scale, height: (size?.height ?? M.tallest) * scale)
-                    HStack(spacing: SH.Space.l) {
-                        if let before { before.column(drawn) }
-                        VStack(spacing: SH.Space.s) {
-                            Group {
-                                if let picture { picture.resizable().interpolation(.high) }
-                                else { SHBoardBefore.caption("Preview unavailable") }
+                Group {
+                    if let explorer {
+                        HStack(spacing: SH.Space.l) {
+                            if let before {
+                                let room = CGSize(width: canvas.width - 2 * M.panePadding,
+                                                  height: canvas.height - 2 * M.panePadding)
+                                let half = (room.width - SH.Space.l) / 2
+                                let fit = min(max(half, 1) / max(size?.width ?? M.tallest, 1),
+                                              max(room.height, 1) / max(size?.height ?? M.tallest, 1), 1)
+                                let boxed = CGSize(width: ((size?.width ?? M.tallest) * fit).rounded(),
+                                                   height: ((size?.height ?? M.tallest) * fit).rounded())
+                                before.column(boxed)
                             }
-                            .frame(width: drawn.width, height: drawn.height)
-                            .clipShape(RoundedRectangle(cornerRadius: M.pictureRadius))
-                            .background { SHBoardPictureShadow() }
-                            if before != nil { SHBoardBefore.caption("With the change") }
+                            VStack(spacing: SH.Space.s) {
+                                explorer
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .clipShape(RoundedRectangle(cornerRadius: M.pictureRadius))
+                                    .background { SHBoardPictureShadow() }
+                                if before != nil { SHBoardBefore.caption("With the change") }
+                            }
                         }
+                        .padding(M.panePadding)
+                        .frame(width: canvas.width, height: canvas.height)
+                    } else {
+                        ScrollView([.horizontal, .vertical]) {
+                            let drawn = CGSize(width: (size?.width ?? M.tallest) * scale, height: (size?.height ?? M.tallest) * scale)
+                            HStack(spacing: SH.Space.l) {
+                                if let before { before.column(drawn) }
+                                VStack(spacing: SH.Space.s) {
+                                    Group {
+                                        if let picture { picture.resizable().interpolation(.high) }
+                                        else { SHBoardBefore.caption("Preview unavailable") }
+                                    }
+                                    .frame(width: drawn.width, height: drawn.height)
+                                    .clipShape(RoundedRectangle(cornerRadius: M.pictureRadius))
+                                    .background { SHBoardPictureShadow() }
+                                    if before != nil { SHBoardBefore.caption("With the change") }
+                                }
+                            }
+                            .padding(M.panePadding)
+                            .frame(minWidth: canvas.width, minHeight: canvas.height)
+                        }
+                        .scrollIndicators(.automatic)
+                        .frame(width: canvas.width, height: canvas.height)
                     }
-                    .padding(M.panePadding)
-                    .frame(minWidth: canvas.width, minHeight: canvas.height)
                 }
-                .scrollIndicators(.automatic)
-                .frame(width: canvas.width, height: canvas.height)
                 .background(sh.bgHover, in: RoundedRectangle(cornerRadius: M.fieldRadius))
                 .clipShape(RoundedRectangle(cornerRadius: M.fieldRadius))
-                .overlay(alignment: .bottomTrailing) { zoomPill(scale) }
+                .overlay(alignment: .bottomTrailing) { if explorer == nil { zoomPill(scale) } }
                 .padding(.bottom, M.paneMargin)
                 if footer {
                     SHBoardFooterLine(design: design, board: board, meta: meta) { actions }

@@ -84,6 +84,7 @@ struct SidePaneView: View {
                     if let board = vm.paneBoard(owner) {
                         BoardPane(board: board, references: vm.paneReferences(owner), open: { vm.openBoardReference(owner, board.reference.unpinned) },
                                   expand: maximized ? nil : { vm.toggleSidePaneMaximized(owner) },
+                                  fullscreen: maximized, active: active,
                                   settle: { accept in vm.settlePaneBoard(owner, board, accept: accept) })
                             .id(board.copy?.uuidString ?? board.reference.string)
                             .shTransition(.content)

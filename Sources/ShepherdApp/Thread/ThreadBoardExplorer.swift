@@ -38,6 +38,20 @@ struct ThreadBoardSnapshot: Sendable {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether a mounted thread is on screen. Hidden threads draw no live boards.
+    @Entry var threadBoardExplorerActive = true
+}
+
+extension DesignReferenceChips.Board {
+    /// Whether the board can draw live: a pinned board copy with a reader for its files.
+    /// Stale boards stay explorable: the explorer draws the pinned revision, never the live one.
+    /// Drafts and changes are explorable while the host keeps their source.
+    func isExplorable(with read: ThreadBoardSnapshot.Reader?) -> Bool {
+        copy != nil && reference.kind == .board && reference.revision != nil && read != nil
+    }
+}
+
 /// Give the explorer a bounded frame. Set active to false while a mounted thread is hidden.
 /// The ordinary referenceKept response carries only a picture, so reading is opt-in.
 struct ThreadBoardExplorer: View {
@@ -90,6 +104,7 @@ struct ThreadBoardExplorer: View {
                 VStack(spacing: SH.Space.m) {
                     board.picture?.image.resizable().scaledToFit().accessibilityLabel(board.board)
                     Button("Explore") { exploring = true }.buttonStyle(.shBoardLink())
+                        .help("Explore the board as the agent saw it")
                 }
             } else {
                 Stage(board: board, pin: pin, read: read, done: inline ? { exploring = false } : nil)
@@ -137,13 +152,14 @@ struct ThreadBoardExplorer: View {
                 }
                 HStack(spacing: SH.Space.m) {
                     if let view = session.view {
-                        Button("−") { step(false, size: view.boardSize) }.accessibilityLabel("Zoom out")
-                        Button("Fit") { zoom = .fit; pan = .zero; panning = false }
-                        Button("100%") { zoom = .actual }
-                        Button("+") { step(true, size: view.boardSize) }.accessibilityLabel("Zoom in")
+                        Button("−") { step(false, size: view.boardSize) }.accessibilityLabel("Zoom out").help("Zoom out")
+                        Button("Fit") { zoom = .fit; pan = .zero; panning = false }.help("Fit the board")
+                        Button("100%") { zoom = .actual }.help("Show at full size")
+                        Button("+") { step(true, size: view.boardSize) }.accessibilityLabel("Zoom in").help("Zoom in")
                         Button(panning ? "Interact" : "Pan") { panning.toggle() }
+                            .help(panning ? "Interact with the board" : "Drag to pan")
                     }
-                    if let done { Button("Done", action: done) }
+                    if let done { Button("Done", action: done).help("Back to the picture") }
                 }
                 .buttonStyle(.shBoardLink())
             }

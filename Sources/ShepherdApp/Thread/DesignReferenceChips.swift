@@ -50,6 +50,9 @@ final class DesignReferenceChips {
         var showBeside: (Board) -> Void = { _ in }
         var fullScreen: (Board) -> Void = { _ in }
         var original: (DesignReference, String) async -> CGImage? = { _, _ in nil }
+        /// A board's host-authorized files for the interactive explorer. Nil until the host
+        /// supplies them: the card and pane draw the picture alone until then.
+        var boardSnapshot: ThreadBoardSnapshot.Reader? = nil
         /// Add to design or Apply to design (`true`), or Discard, on a board the agent drew.
         var settle: (UUID, Bool) async throws -> Void = { _, _ in }
         var attach: (DesignReference) async throws -> Void = { _ in }
