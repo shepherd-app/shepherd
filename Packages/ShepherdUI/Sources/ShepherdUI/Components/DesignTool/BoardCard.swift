@@ -1,5 +1,35 @@
 import SwiftUI
 
+/// The original in a change proposal. A missing original is never replaced by a newer board.
+public struct SHBoardBefore {
+    let revision: UInt64
+    let picture: Image?
+
+    public init(revision: UInt64, picture: Image?) {
+        self.revision = revision
+        self.picture = picture
+    }
+
+    @MainActor fileprivate static func caption(_ label: String) -> some View {
+        Text(label).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+    }
+
+    @MainActor fileprivate func column(_ size: CGSize) -> some View {
+        VStack(spacing: SH.Space.s) {
+            Group {
+                if let picture {
+                    picture.resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                } else {
+                    Self.caption("Original unavailable")
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: SHBoardCardMetrics.pictureRadius))
+            Self.caption("Revision \(revision)")
+        }
+    }
+}
+
 /// A board an agent shows in its thread (ThreadBoardShown, ThreadBoardStale): the picture of the
 /// board on a sunken field, then a footer with the nib, "design › **board**" over its mono meta
 /// ("Checkout · 560 × 410 · revision 13"), the card's actions on the right, and an optional note
@@ -27,11 +57,14 @@ public struct SHBoardCard<Actions: View>: View {
     /// agent drew (GXBoardDraft); the phone's card has neither.
     let title: String?
     let header: SHBoardCardHeader?
+    let before: SHBoardBefore?
 
     public init(design: String, board: String, meta: [String], note: String? = nil, size: CGSize?, picture: Picture,
-                open: (() -> Void)? = nil, title: String? = nil, header: SHBoardCardHeader? = nil, @ViewBuilder actions: () -> Actions) {
+                open: (() -> Void)? = nil, title: String? = nil, header: SHBoardCardHeader? = nil, before: SHBoardBefore? = nil,
+                @ViewBuilder actions: () -> Actions) {
         self.title = title
         self.header = header
+        self.before = before
         self.design = design
         self.board = board
         self.meta = meta
@@ -107,7 +140,8 @@ public struct SHBoardCard<Actions: View>: View {
         let sh = Color.sh
         let M = SHBoardCardMetrics.self
         return GeometryReader { proxy in
-            let box = M.box(size, widest: proxy.size.width - 2 * M.macFieldSide)
+            let width = proxy.size.width - 2 * M.macFieldSide
+            let box = M.box(size, widest: before == nil ? width : (width - SH.Space.l) / 2)
             let drawn = Group {
                 switch picture {
                 case .picture(let image): image.resizable().interpolation(.high).aspectRatio(contentMode: .fit)
@@ -120,12 +154,16 @@ public struct SHBoardCard<Actions: View>: View {
             .frame(width: box.width, height: box.height)
             .clipShape(RoundedRectangle(cornerRadius: M.pictureRadius))
             .background { SHBoardPictureShadow() }
-            Group {
-                if let open {
-                    Button(action: open) { drawn }.buttonStyle(.plain).shFocusRing(radius: M.pictureRadius)
-                        .help("Open full size").accessibilityLabel("Open \(board) full size")
-                } else {
-                    drawn.accessibilityLabel(board)
+            HStack(spacing: SH.Space.l) {
+                if let before { before.column(box) }
+                VStack(spacing: SH.Space.s) {
+                    if let open {
+                        Button(action: open) { drawn }.buttonStyle(.plain).shFocusRing(radius: M.pictureRadius)
+                            .help("Full screen").accessibilityLabel("Open \(board) full screen")
+                    } else {
+                        drawn.accessibilityLabel(board)
+                    }
+                    if before != nil { SHBoardBefore.caption("With the change") }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -378,7 +416,9 @@ public struct SHBoardPane<Actions: View>: View {
     /// The board's size in points.
     let size: CGSize?
     let picture: Image?
-    let open: () -> Void
+    let open: (() -> Void)?
+    let expand: (() -> Void)?
+    let before: SHBoardBefore?
     let actions: Actions
     /// The footer line under the canvas (Discard and Apply on a board the agent drew); a shown
     /// board has none (GXBoardPane).
@@ -386,8 +426,11 @@ public struct SHBoardPane<Actions: View>: View {
     /// Nil fits the board in the canvas.
     @State private var zoom: CGFloat?
 
-    public init(design: String, board: String, meta: [String], size: CGSize?, picture: Image?, open: @escaping () -> Void,
+    public init(design: String, board: String, meta: [String], size: CGSize?, picture: Image?, open: (() -> Void)?,
+                expand: (() -> Void)? = nil, before: SHBoardBefore? = nil,
                 footer: Bool = true, @ViewBuilder actions: () -> Actions) {
+        self.expand = expand
+        self.before = before
         self.footer = footer
         self.design = design
         self.board = board
@@ -404,7 +447,7 @@ public struct SHBoardPane<Actions: View>: View {
             let M = SHBoardCardMetrics.self
             let canvas = CGSize(width: proxy.size.width - 2 * M.paneMargin,
                                 height: max(proxy.size.height - M.paneHeader - M.paneMargin - (footer ? M.paneFooter : 0), 1))
-            let fit = M.fitScale(size, in: canvas)
+            let fit = M.fitScale(size, in: canvas, comparing: before != nil)
             let scale = zoom ?? fit
             VStack(spacing: 0) {
                 HStack(spacing: SH.Space.m) {
@@ -418,18 +461,29 @@ public struct SHBoardPane<Actions: View>: View {
                         .foregroundStyle(sh.textTertiary)
                         .lineLimit(1)
                     Spacer(minLength: SH.Space.m)
-                    Button("Open in design", action: open).buttonStyle(.shBoardLink())
+                    if let open { Button("Open in design", action: open).buttonStyle(.shBoardLink()) }
+                    if let expand {
+                        Button(action: expand) { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                            .buttonStyle(.shIcon).help("Full screen").accessibilityLabel("Full screen")
+                    }
                 }
                 .padding(M.paneHeaderInset)
                 .frame(height: M.paneHeader)
                 ScrollView([.horizontal, .vertical]) {
                     let drawn = CGSize(width: (size?.width ?? M.tallest) * scale, height: (size?.height ?? M.tallest) * scale)
-                    Group {
-                        if let picture { picture.resizable().interpolation(.high) } else { sh.bgHover }
+                    HStack(spacing: SH.Space.l) {
+                        if let before { before.column(drawn) }
+                        VStack(spacing: SH.Space.s) {
+                            Group {
+                                if let picture { picture.resizable().interpolation(.high) }
+                                else { SHBoardBefore.caption("Preview unavailable") }
+                            }
+                            .frame(width: drawn.width, height: drawn.height)
+                            .clipShape(RoundedRectangle(cornerRadius: M.pictureRadius))
+                            .background { SHBoardPictureShadow() }
+                            if before != nil { SHBoardBefore.caption("With the change") }
+                        }
                     }
-                    .frame(width: drawn.width, height: drawn.height)
-                    .clipShape(RoundedRectangle(cornerRadius: M.pictureRadius))
-                    .background { SHBoardPictureShadow() }
                     .padding(M.panePadding)
                     .frame(minWidth: canvas.width, minHeight: canvas.height)
                 }
@@ -454,6 +508,8 @@ public struct SHBoardPane<Actions: View>: View {
         let M = SHBoardCardMetrics.self
         let shape = Capsule()
         return HStack(spacing: 0) {
+            Button("Fit") { zoom = nil }.buttonStyle(.shBoardLink(quiet: zoom != nil))
+            Button("Actual") { zoom = 1 }.buttonStyle(.shBoardLink(quiet: zoom != 1))
             Button { zoom = M.zoomed(scale, by: -1) } label: { Image(systemName: "minus") }
                 .buttonStyle(.shIcon).help("Zoom out").accessibilityLabel("Zoom out").disabled(scale <= M.zoomRange.lowerBound)
             Button { zoom = nil } label: {
@@ -487,10 +543,12 @@ public enum SHBoardCardMetrics {
     public static let zoomStep: CGFloat = 1.25
     /// The scale that fits a board of `size` points inside `canvas`, less the pane's padding, and
     /// never past its own size.
-    public static func fitScale(_ size: CGSize?, in canvas: CGSize) -> CGFloat {
+    public static func fitScale(_ size: CGSize?, in canvas: CGSize, comparing: Bool = false) -> CGFloat {
         guard let size, size.width > 0, size.height > 0 else { return 1 }
         let room = CGSize(width: canvas.width - 2 * panePadding, height: canvas.height - 2 * panePadding)
-        return min(max(min(room.width / size.width, room.height / size.height, 1), zoomRange.lowerBound), zoomRange.upperBound)
+        let width = comparing ? (room.width - SH.Space.l) / 2 : room.width
+        let height = comparing ? room.height - panePadding : room.height
+        return min(max(width, 1) / size.width, max(height, 1) / size.height, 1)
     }
     /// One step in or out from `scale`, kept in `zoomRange`.
     public static func zoomed(_ scale: CGFloat, by steps: Int) -> CGFloat {

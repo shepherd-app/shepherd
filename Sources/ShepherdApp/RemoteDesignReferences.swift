@@ -73,6 +73,12 @@ extension ShepherdViewModel {
                 else if let board = reference.board { self.remoteDesignScreen(design)?.reveal(board: board, element: reference.element) }
             },
             showBeside: { [weak self] in self?.showBoardBeside(.remote(ref), $0) },
+            fullScreen: { [weak self] in self?.showBoardBeside(.remote(ref), $0, fullScreen: true) },
+            original: { [weak self] reference, sha in
+                guard let self, self.settings.designToolEnabled, let source = self.remoteLibrary(host)?.source(reference.designID),
+                      let rendering = self.remoteDesignRendering(host) else { return nil }
+                return await rendering.original(reference, sha: sha, source: source)
+            },
             settle: { [weak self] id, accept in
                 guard let self, let connection = self.remoteHosts.allConnections.first(where: { $0.id == host }),
                       connection.supportsDesignCapability(RemoteProtocol.designBoardsCapability), let library = self.remoteLibrary(host) else {

@@ -179,9 +179,10 @@ extension ShepherdViewModel {
 
     /// A board card's picture (ThreadBoardPane): the board opens in the pane's Design tab, beside
     /// the thread, as the card shows it.
-    func showBoardBeside(_ owner: SidePaneOwner, _ board: DesignReferenceChips.Board) {
+    func showBoardBeside(_ owner: SidePaneOwner, _ board: DesignReferenceChips.Board, fullScreen: Bool = false) {
         if subagentInspector.boards[owner] != board { subagentInspector.boards[owner] = board }
         showSidePane(owner, tab: .design)
+        if subagentInspector.maximized.contains(owner) != fullScreen { toggleSidePaneMaximized(owner) }
     }
 
     /// The pane over the whole layout (ChangesWide), or back beside the thread.
