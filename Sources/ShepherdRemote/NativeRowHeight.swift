@@ -47,7 +47,8 @@ public enum NativeRowHeight {
         case .subagents(_, let lines): lines.count * line
         case .note(_, let text), .goalRecord(_, let text): textHeight(text)
         case .steer(_, let text, _, _, _): textHeight(text)
-        case .workReports(_, let reports, _): workReports(reports.count)
+        case .workReports(_, let reports, _): closedCards(reports.count)
+        case .agentMessages(_, let messages, _): closedCards(messages.count)
         case .thinking, .hook, .error, .retrying, .compaction, .question: line
         case .images: 0
         }
@@ -80,13 +81,14 @@ public enum NativeRowHeight {
         textHeight(item.text) + item.children.reduce(0) { $0 + block($1) }
     }
 
-    /// Closed reports: a title and a first line each.
-    private static func workReports(_ count: Int) -> Int { count * 2 * line }
+    /// Closed cards: a title and a first line each.
+    private static func closedCards(_ count: Int) -> Int { count * 2 * line }
 
     private static func userWords(_ turn: NativeTurn) -> Int {
         turn.messages.reduce(0) { total, message in
             let reports = message.workReports.count
-            if reports > 0 { return total + workReports(reports) }
+            if reports > 0 { return total + closedCards(reports) }
+            if message.agentMessage != nil { return total + closedCards(1) }
             return total + message.blocks.reduce(0) { $0 + ($1.kind == .text ? textHeight($1.text) : 0) }
         }
     }

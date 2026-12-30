@@ -212,12 +212,15 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
     /// Host to client only. Use workReports instead of the raw queue text when nonempty.
     public var workReportBatch: NativeWorkReportBatch?
     public var workReports: [NativeWorkReport] { workReportBatch?.reports(in: text) ?? [] }
-    /// Waiting human input that may move to a subagent (trusted worker reports stay in this thread).
-    public var canRunInSubagent: Bool { state == .queued && workReports.isEmpty }
+    /// Waiting human input that may move to a subagent (trusted worker reports, and another agent's words, stay in this thread).
+    public var canRunInSubagent: Bool { state == .queued && workReports.isEmpty && agentMessage == nil }
     /// Opaque capability for the owning Mac to inspect attachments on a held local-review row.
     /// It is bound by the host to this thread, operation and current payload. Absent on ordinary
     /// queue rows and older hosts; it grants no send authority.
     public var localReviewToken: String?
+    /// Host to client only. Another agent's message, when this queued item is one the host
+    /// delivered. A person's paste of the same words carries none. Absent from older hosts.
+    public var agentMessage: NativeAgentMessage?
 
     public init(id: UUID, text: String, images: [NativeQueuedImage] = [], sentAt: Double, state: State = .queued, held: Bool = false,
                 elements: [BrowserElement] = [], localReviewToken: String? = nil) {
@@ -231,7 +234,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         self.localReviewToken = localReviewToken
     }
 
-    private enum CodingKeys: String, CodingKey { case id, text, images, sentAt, state, held, elements, workReportBatch, localReviewToken }
+    private enum CodingKeys: String, CodingKey { case id, text, images, sentAt, state, held, elements, workReportBatch, localReviewToken, agentMessage }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -244,6 +247,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         try values.encodeIfPresent(workReportBatch, forKey: .workReportBatch)
         if !elements.isEmpty { try values.encode(elements, forKey: .elements) }
         try values.encodeIfPresent(localReviewToken, forKey: .localReviewToken)
+        try values.encodeIfPresent(agentMessage, forKey: .agentMessage)
     }
 
     public init(from decoder: Decoder) throws {
@@ -257,6 +261,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         workReportBatch = try? values.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
         elements = try values.decodeIfPresent([BrowserElement].self, forKey: .elements) ?? []
         localReviewToken = try values.decodeIfPresent(String.self, forKey: .localReviewToken)
+        agentMessage = try? values.decodeIfPresent(NativeAgentMessage.self, forKey: .agentMessage)
     }
 }
 
@@ -917,6 +922,11 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
     /// the thread draws as a board card (ThreadBoardShown). Display only, never a grant: the card
     /// reads the copy through the thread's own references. Absent from older hosts.
     public var designBoard: UUID?
+    /// User messages another agent sent: who sent them and their own words, without the host's
+    /// envelope. Set only by the host's own delivery, so a pasted copy stays the person's.
+    /// A delivery of dispatched work keeps its batch instead (`workReportBatch`). Absent from
+    /// older hosts.
+    public var agentMessage: NativeAgentMessage?
 
     /// The tools whose result names a board card's copy in `details.board`.
     public static let designBoardTools: Set<String> = ["design_show", "board_write", "board_edit"]
@@ -982,7 +992,7 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
         case entryID, role, customType, blocks, toolName, toolCallID, argumentsText, status, isError, truncated
         case timestamp, startedAt, thinkingSeconds, origin, operationID, compaction, question, provider, model
         case designReferences, browserElements, projectAction, timing, argumentBytes, typedCommand, hook, designBoard, fleetResultID
-        case projectInput, workReportBatch
+        case projectInput, workReportBatch, agentMessage
     }
 
     public init(from decoder: Decoder) throws {
@@ -1018,6 +1028,7 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
         hook = try? c.decodeIfPresent(NativeHookRecord.self, forKey: .hook)
         designBoard = try? c.decodeIfPresent(UUID.self, forKey: .designBoard)
         projectInput = try? c.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)
+        agentMessage = try? c.decodeIfPresent(NativeAgentMessage.self, forKey: .agentMessage)
     }
 }
 

@@ -547,6 +547,16 @@ public struct FleetResultMessage: Equatable, Sendable {
     /// The host's plain checkout notice, separate from the agent's words.
     public var checkoutNotice: String? = nil
 
+    /// The verified result a message carries, if it is one the host marked: `fleetResultID` is
+    /// the host's own mark on the message, so a pasted lookalike never counts. Parses the
+    /// message's own text (what its bubble shows); a delivery that also carries a sender
+    /// record still counts, and keeps its result card with Open thread and Review changes.
+    public static func verified(in message: NativeThreadMessage) -> FleetResultMessage? {
+        guard let id = message.fleetResultID else { return nil }
+        let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+        return parse(text, dispatchID: id)
+    }
+
     /// Nil unless `text` is a result the host delivered: the header it frames agent messages with, then "Result from
     /// <title> on <Mac>:".
     public static func parse(_ text: String, dispatchID: UUID? = nil) -> FleetResultMessage? {

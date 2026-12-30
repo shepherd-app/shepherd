@@ -10,17 +10,7 @@ extension NativeWorkReport {
     public var workLabel: String { "W\(work)" }
 
     /// The collapsed row's line: the report's first words, from the original start when the body is only its end.
-    public var previewLine: String {
-        let source = clippedSummary ?? body
-        for raw in source.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: "#>*- ").union(.whitespaces))
-            // A fence or a rule says nothing on its own.
-            guard !line.hasPrefix("```"), !line.hasPrefix("~~~"), line.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
-            let plain = try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-            return plain.map { String($0.characters) } ?? line
-        }
-        return ""
-    }
+    public var previewLine: String { nativePreviewLine(clippedSummary ?? body) }
 
     /// The report as Markdown blocks. A body that lost its start opens with "…", and in the fence it was cut inside of, so the rest
     /// does not read inside out.
@@ -50,19 +40,24 @@ public func nativeWorkReportsTitle(_ reports: [NativeWorkReport]) -> String {
 }
 
 extension NativeUserBubble {
-    /// What Copy and a drag take: a message's words, or the reports it carries without the host's framing.
+    /// What Copy and a drag take: a message's words, the reports it carries without the host's
+    /// framing, or another agent's words with whose they are.
     public var copyText: String {
-        workReports.isEmpty ? text : workReports.map { "\($0.workLabel) \($0.title)\n\($0.body)" }.joined(separator: "\n\n")
+        if !workReports.isEmpty { return workReports.map { "\($0.workLabel) \($0.title)\n\($0.body)" }.joined(separator: "\n\n") }
+        if let agentMessage { return agentMessage.copyText }
+        return text
     }
 }
 
 extension NativeQueuedMessage {
-    /// Whether Up next offers Edit: a person's message still waiting. What threads reported is read-only, since its text is the
-    /// host's framing and an edit would turn it into the person's words.
-    public var isEditable: Bool { state == .queued && workReports.isEmpty }
+    /// Whether Up next offers Edit: a person's message still waiting. What threads reported, or what another agent sent, is
+    /// read-only: an edit would turn delivered words into the person's.
+    public var isEditable: Bool { state == .queued && workReports.isEmpty && agentMessage == nil }
 
-    /// How it reads in Up next: a capture as its note, a delivery of reports as its card's title, anything else as typed.
+    /// How it reads in Up next: a capture as its note, a delivery of reports as its card's title, another agent's message as
+    /// its card's title, anything else as typed.
     public var queueLine: String {
+        if let delivered = agentMessage { return nativeAgentMessagesTitle([NativeAgentMessageContent(delivered)]) }
         let reports = workReports
         return reports.isEmpty ? NativeCaptureCard.queuePreview(text) : nativeWorkReportsTitle(reports)
     }

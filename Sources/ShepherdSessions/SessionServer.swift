@@ -2861,8 +2861,9 @@ public final class SessionServer: @unchecked Sendable {
         service.dispatch.host = FleetDispatchHost(
             state: { [weak self] in self?.store.state ?? ShepherdState() },
             settings: { [weak self] in self?.fleetSettings },
-            wakeParent: { [weak self] agentID, text, dispatchID in
-                await self?.pushMessage(toAgent: agentID, text: text, delivery: .task, fleetResultID: dispatchID) ?? false
+            wakeParent: { [weak self] agentID, text, dispatchID, agent in
+                await self?.pushMessage(toAgent: agentID, text: text, delivery: .task, fleetResultID: dispatchID,
+                                        agentMessage: agent) ?? false
             },
             defaultModel: { [home = pi.home] in PiConfig.defaultModel(in: home) },
             createThread: { [weak self] request in
@@ -9666,13 +9667,17 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         var forwarded = request
+        var agentMessage: NativeAgentMessage?
         if request.operation == .steer {
             guard let text = request.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   text.utf8.count <= 32 * 1024 else {
                 reply(.error(id: id, code: "invalid", message: "steering text must contain 1 to 32768 bytes"), to: client)
                 return
             }
-            forwarded.text = AgentMessageFraming.framed(from: sender.name, text)
+            let reference = Self.senderWorkReference(sender: agentID, target: targetAgentID, agents: store.state.agents)
+            let sent = AgentMessageFraming.framedMessage(from: sender.name, senderID: agentID.rawValue, reference: reference, text)
+            forwarded.text = sent.text
+            agentMessage = sent.agent
         }
         let gated: Bool
         switch request.operation {
@@ -9685,13 +9690,13 @@ public final class SessionServer: @unchecked Sendable {
             guard agentActionAllowed(senderID: agentID, requestID: id, client: client, problem: problem, refusalAsResult: true) else { return }
         }
         relayCoordination(id: id, agentID: agentID, targetAgentID: targetAgentID, request: request,
-                          forwarded: forwarded, client: client)
+                          forwarded: forwarded, agentMessage: agentMessage, client: client)
     }
 
     /// Server queue: relays a live request to the target's own connection under a token of its
     /// own (or, for a deletion, hands it to the app). Recheck the target before forwarding.
     private func relayCoordination(id: Int, agentID: AgentID, targetAgentID: AgentID, request: AgentCoordinationRequest,
-                                   forwarded: AgentCoordinationRequest, client: ExtensionConnection) {
+                                   forwarded: AgentCoordinationRequest, agentMessage: NativeAgentMessage?, client: ExtensionConnection) {
         guard store.state.agents.contains(where: { $0.id == agentID }),
               store.state.agents.contains(where: { $0.id == targetAgentID }) else {
             reply(.error(id: id, code: "no_such_agent", message: "registered sender and existing target required"), to: client)
@@ -9736,8 +9741,28 @@ public final class SessionServer: @unchecked Sendable {
             }
         } else if answersForHarness(targetAgentID) {
             // A harness without an extension to answer it: the host does, from the thread it serves.
-            answerHarnessCoordination(targetAgentID: targetAgentID, request: forwarded) { [weak self] result in
+            answerHarnessCoordination(targetAgentID: targetAgentID, request: forwarded, agentMessage: agentMessage) { [weak self] result in
                 self?.finishAgentRequest(token, result: result)
+            }
+        } else if request.operation == .steer, target != nil, rpcThread(forAgent: targetAgentID) != nil {
+            // Steers ride the host's own injection (as sends do), so the delivery carries its
+            // sender into the run and its history: the extension only acknowledges an id>0
+            // task receipt, never injects, so nothing lands twice. Without a live host thread
+            // the extension injects as before, unattributed.
+            guard let text = forwarded.text else {
+                finishAgentRequest(token, result: .init(text: "Error: steering text is required", code: "recipient_error"))
+                return
+            }
+            let agent = agentMessage
+            Task { [weak self] in
+                guard let self else { return }
+                let pushed = await self.pushMessage(toAgent: targetAgentID, text: text, delivery: .task,
+                                                    agentMessage: agent, asSteer: true, wake: nil)
+                self.queue.async { [weak self] in
+                    self?.finishAgentRequest(token, result: pushed
+                        ? .init(text: "steering dispatch requested; acceptance and consumption are not confirmed")
+                        : .init(text: "Error: steer dispatch failed", code: "recipient_error"))
+                }
             }
         } else if let target {
             reply(.agentRequest(id: 0, requestID: token, targetAgentID: targetAgentID, request: forwarded), to: target)
@@ -9888,8 +9913,9 @@ public final class SessionServer: @unchecked Sendable {
         if let owner = pending.authorizationLead, let authorizationID {
             thread.workerInputs[authorizationID] = (owner, operation, pending.text)
         }
-        thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
-                    workReportBatch: pending.workReportBatch, fromPerson: false, authorizationID: authorizationID,
+        thread.send(id: operation, text: pending.text, delivery: pending.asSteer ? .steer : .followUp, images: [], alone: true,
+                    fleetResultID: pending.fleetResultID, workReportBatch: pending.workReportBatch, agentMessage: pending.agentMessage,
+                    fromPerson: false, explicitPeerSteer: pending.asSteer, authorizationID: authorizationID,
                     authorization: { [weak self] in
                         guard authorization?() != false, let self else { return false }
                         if let automationDelivery {
@@ -9965,7 +9991,7 @@ public final class SessionServer: @unchecked Sendable {
                     runLog.openThreadRun(automationID, agentID: agentID, trigger: trigger, triggerURL: triggerURL, runID: runID)
                     peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text,
                                                              delivery: .task, fleetResultID: nil, automationDelivery: runID,
-                                                             scope: scope, workReportBatch: nil,
+                                                             scope: scope, workReportBatch: nil, agentMessage: nil, asSteer: false,
                                                              authorizationLead: nil, authorization: nil)
                     enqueuePayload(payload, to: client)
                     if clients[client.fd] === client {
@@ -10048,17 +10074,21 @@ public final class SessionServer: @unchecked Sendable {
     /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
     /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
     public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil,
-                            workReportBatch: NativeWorkReportBatch? = nil) async -> Bool {
-        await pushMessage(toAgent: agentID, text: text, delivery: delivery, fleetResultID: fleetResultID, automationDelivery: nil, workReportBatch: workReportBatch, wake: nil)
+                            workReportBatch: NativeWorkReportBatch? = nil, agentMessage: NativeAgentMessage? = nil) async -> Bool {
+        await pushMessage(toAgent: agentID, text: text, delivery: delivery, fleetResultID: fleetResultID, automationDelivery: nil,
+                            workReportBatch: workReportBatch, agentMessage: agentMessage, wake: nil)
     }
 
     func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task,
                      fleetResultID: UUID? = nil, automationDelivery: UUID? = nil, scope: AutomationDeliveryScope? = nil,
-                     workReportBatch: NativeWorkReportBatch? = nil, wake: OrchestratorWake?, review: UUID? = nil,
+                     workReportBatch: NativeWorkReportBatch? = nil, agentMessage: NativeAgentMessage? = nil,
+                     asSteer: Bool = false, wake: OrchestratorWake?, review: UUID? = nil,
                      authorizedBy authorizationLead: AgentID? = nil,
                      authorization: (@Sendable () -> Bool)? = nil) async -> Bool {
         if let wake, let report = wake.report, !text.utf8.elementsEqual(report.text.utf8) { return false }
         let batch = wake == nil ? workReportBatch : wake?.report?.batch
+        // A wake carries the lead's reports or a system reminder, never another agent's words.
+        let agentRecord = wake == nil ? agentMessage : nil
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
                 if let wake, wake.receiptCurrent(on: self, for: agentID),
@@ -10144,8 +10174,8 @@ public final class SessionServer: @unchecked Sendable {
                     peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text,
                                                              delivery: delivery, fleetResultID: fleetResultID,
                                                              automationDelivery: automationDelivery, scope: scope,
-                                                             workReportBatch: batch, authorizationLead: authorizationLead,
-                                                             authorization: authorization)
+                                                             workReportBatch: batch, agentMessage: agentRecord, asSteer: asSteer,
+                                                             authorizationLead: authorizationLead, authorization: authorization)
                     if let wake {
                         peerDeliveries[id]?.receipt = OrchestratorReceipt(wake, continuation)
                         queue.asyncAfter(deadline: .now() + .seconds(5)) { [weak self] in
@@ -10172,8 +10202,9 @@ public final class SessionServer: @unchecked Sendable {
                 if let owner = authorizationLead, let authorizationID {
                     thread.workerInputs[authorizationID] = (owner, operation, text)
                 }
-                thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
+                thread.send(id: operation, text: text, delivery: asSteer ? .steer : .followUp, images: [], alone: true,
+                            fleetResultID: fleetResultID, workReportBatch: batch, agentMessage: agentRecord,
+                            fromPerson: false, explicitPeerSteer: asSteer, authorizationID: authorizationID,
                             review: review.map { ReviewDispatch(thread: agentID, token: $0) },
                             authorization: queuedAuthorization) { result in
                     if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
@@ -14386,6 +14417,9 @@ public final class SessionServer: @unchecked Sendable {
         var automationDelivery: UUID?
         var scope: AutomationDeliveryScope? = nil
         let workReportBatch: NativeWorkReportBatch?
+        let agentMessage: NativeAgentMessage?
+        /// Into the running turn (agent_steer), not after it. The extension only acknowledges.
+        let asSteer: Bool
         let authorizationLead: AgentID?
         let authorization: (@Sendable () -> Bool)?
         var receipt: OrchestratorReceipt?
@@ -17304,8 +17338,8 @@ extension SessionServer {
                 HostHandoff.Delivery(id: id, agentID: pending.agentID, fd: pending.client.flatMap { $0.hostTools == nil ? $0.fd : nil },
                                      sessionID: pending.sessionID, text: pending.text, delivery: pending.delivery,
                                      fleetResultID: pending.fleetResultID, automationDelivery: pending.automationDelivery,
-                                     scope: pending.scope, workReportBatch: pending.workReportBatch,
-                                     received: pending.received, dispatched: pending.dispatched)
+                                     scope: pending.scope, workReportBatch: pending.workReportBatch, agentMessage: pending.agentMessage,
+                                     asSteer: pending.asSteer, received: pending.received, dispatched: pending.dispatched)
             },
             nextDeliveryID: nextPeerDeliveryID,
             kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts,
@@ -17359,7 +17393,8 @@ extension SessionServer {
             var pending = PendingPeerDelivery(agentID: saved.agentID, client: saved.fd.flatMap { clients[$0] }, sessionID: saved.sessionID,
                                               text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID,
                                               automationDelivery: saved.automationDelivery, scope: saved.scope,
-                                              workReportBatch: saved.workReportBatch, authorizationLead: nil, authorization: nil)
+                                              workReportBatch: saved.workReportBatch, agentMessage: saved.agentMessage, asSteer: saved.asSteer ?? false,
+                                              authorizationLead: nil, authorization: nil)
             pending.received = saved.received
             pending.dispatched = saved.dispatched
             peerDeliveries[saved.id] = pending

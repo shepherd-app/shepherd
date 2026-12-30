@@ -72,6 +72,9 @@ extension RPCThreadState {
         /// item so identity survives automation deletion, history rotation or recovery load.
         var isAutomationDelivery = false
         var workReportBatch: NativeWorkReportBatch?
+        /// Another agent's message, when this item is one the host delivered. Proven against the
+        /// prompt it becomes, so an edit or a join that changes the words drops the card.
+        var agentMessage: NativeAgentMessage?
         /// Runtime-only authorities needed if this accepted message waits in the host queue.
         /// The ids survive checkpoints; their closures do not survive a host handoff.
         var authorizationIDs: [UUID]? = nil
@@ -82,6 +85,7 @@ extension RPCThreadState {
         var presented: NativeQueuedMessage {
             var value = entry
             value.workReportBatch = workReportBatch
+            value.agentMessage = agentMessage
             return value
         }
         /// Stable identity for a send accepted before its thread was ready. It follows the item
@@ -128,6 +132,7 @@ extension RPCThreadState {
         var fleetResultID: UUID?
         var isAutomationDelivery = false
         var workReportBatch: NativeWorkReportBatch?
+        var agentMessage: NativeAgentMessage?
         var authorizationIDs: [UUID] = []
         /// The fence `text` starts with, if any.
         var context: String?
@@ -146,6 +151,7 @@ extension RPCThreadState {
             return QueueItem(entry: entry, images: images, goesAlone: true, context: context,
                              designPayloads: designPayloads, fleetResultID: fleetResultID,
                              isAutomationDelivery: isAutomationDelivery, workReportBatch: workReportBatch,
+                             agentMessage: agentMessage,
                              authorizationIDs: Array(Set(authorizationIDs + items.flatMap { $0.authorizationIDs ?? [] })),
                              review: review)
         }
@@ -404,11 +410,15 @@ extension RPCThreadState {
     /// `fromPerson` is false for another agent's message, which never resumes a queue the person has waiting.
     func send(id: UUID, text: String, delivery: NativeThreadDelivery, images: [NativeImage], alone: Bool = false,
               context: String? = nil, designPayloads: [UUID] = [], elements: [BrowserElement] = [],
-              fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, fromPerson: Bool = true,
+              fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, agentMessage: NativeAgentMessage? = nil,
+              fromPerson: Bool = true,
               explicitPeerSteer: Bool = false,
               authorizationID: UUID? = nil, review: ReviewDispatch? = nil,
               authorization: @escaping @Sendable () -> Bool = { true },
               preparedItem: QueueItem? = nil, completion: @escaping (NativeThreadResult) -> Void) {
+        // The delivery stamps whether the agent's message steered: a steer into a running turn
+        // reads as one, a turn-boundary delivery does not. The kind alone says it.
+        let agentMessage = agentMessage.map { var stamped = $0; stamped.isSteer = delivery == .steer; return stamped }
         if preparedItem == nil, let authorizationID {
             queuedAuthorizations[authorizationID] = authorization
             preparingAuthorizations[id, default: []].append(authorizationID)
@@ -513,7 +523,7 @@ extension RPCThreadState {
             }
             dispatch(id: id, text: text, context: context, images: images, parts: nil, items: [], designPayloads: designPayloads,
                      elements: elements, fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
-                     workReportBatch: workReportBatch, authorizationIDs: authorizationID.map { [$0] } ?? [],
+                     workReportBatch: workReportBatch, agentMessage: agentMessage, authorizationIDs: authorizationID.map { [$0] } ?? [],
                      review: review, authorization: authorized, completion: completion)
             return
         }
@@ -522,6 +532,7 @@ extension RPCThreadState {
                                        sentAt: Date().timeIntervalSince1970 * 1000, elements: elements),
             images: images, goesAlone: alone || automationSend, context: context, designPayloads: designPayloads,
             fleetResultID: fleetResultID, isAutomationDelivery: automationSend, workReportBatch: workReportBatch,
+            agentMessage: agentMessage,
             authorizationIDs: authorizationID.map { [$0] }, review: review)
         item.direct = delivery == .interrupt
         if automationSend {
@@ -554,7 +565,8 @@ extension RPCThreadState {
                     return
                 }
                 self.send(id: id, text: text, delivery: delivery, images: images, alone: alone, context: context,
-                          designPayloads: designPayloads, elements: elements, fleetResultID: fleetResultID, workReportBatch: workReportBatch, fromPerson: fromPerson,
+                          designPayloads: designPayloads, elements: elements, fleetResultID: fleetResultID, workReportBatch: workReportBatch,
+                          agentMessage: agentMessage, fromPerson: fromPerson,
                           explicitPeerSteer: explicitPeerSteer, authorizationID: authorizationID, review: item.review, authorization: authorized,
                           preparedItem: item, completion: completion)
             }
@@ -760,6 +772,10 @@ extension RPCThreadState {
                 completion(.failure(code: "unsupported", message: "Loop runs cannot be edited in the queue."))
                 return
             }
+            if item.presented.agentMessage != nil {
+                completion(.failure(code: "read_only", message: "An agent's message can't be edited. Delete it, or send your own message."))
+                return
+            }
             // Whatever client asks: a changed report would read as the person's own words.
             guard item.presented.isEditable else {
                 completion(.failure(code: "read_only", message: "A thread's report can't be edited. Delete it, or send your own message."))
@@ -882,6 +898,9 @@ extension RPCThreadState {
             var candidate = items
             let steered = NativeQueueRules.steer(ids, in: &candidate)
             guard !steered.isEmpty else { completion(missing); return }
+            for id in steered {
+                if let index = candidate.firstIndex(where: { $0.entry.id == id }) { candidate[index].agentMessage?.isSteer = true }
+            }
             if stage(candidate) { return }
             items = candidate
             for id in steered {
@@ -889,6 +908,7 @@ extension RPCThreadState {
                     // Back to the head of the queue, and say why.
                     guard let self, let failure, case .failure(_, let message) = failure else { return }
                     NativeQueueRules.unsteer(id, in: &self.items)
+                    if let index = self.items.firstIndex(where: { $0.entry.id == id }) { self.items[index].agentMessage?.isSteer = false }
                     self.queueNotice = message
                     self.commit()
                 }
@@ -1220,7 +1240,8 @@ extension RPCThreadState {
         // A worker batch already has its own parts. Don't repeat the prompt on the wire
         // or label a report as a person's queued message.
         let reports = batch.count == 1 ? batch[0].workReportBatch : nil
-        let parts = batch.count == 1 && (batch[0].direct || reports != nil) ? nil : NativeQueueRules.parts(batch)
+        let agent = batch.count == 1 ? batch[0].agentMessage : nil
+        let parts = batch.count == 1 && (batch[0].direct || reports != nil || agent != nil) ? nil : NativeQueueRules.parts(batch)
         // The latest record among them is the viewer's screen as the batch leaves.
         let context = batch.last { $0.context != nil }?.context
         let generation = generation
@@ -1228,7 +1249,7 @@ extension RPCThreadState {
         dispatch(id: batch[0].entry.id, text: NativeQueueRules.joined(batch), context: context, images: batch.flatMap(\.images),
                  parts: parts, items: batch, delivery: delivery, expiresAt: expiresAt,
                  fleetResultID: batch.count == 1 ? batch[0].fleetResultID : nil,
-                 isAutomationDelivery: batchIsAutomation, workReportBatch: reports,
+                 isAutomationDelivery: batchIsAutomation, workReportBatch: reports, agentMessage: agent,
                  authorizationIDs: Array(Set(batch.flatMap { $0.authorizationIDs ?? [] })),
                  authorization: queueAuthorization(batch)) { [weak self] result in
             defer { completion() }
@@ -1276,10 +1297,13 @@ extension RPCThreadState {
     func dispatch(id: UUID, text: String, context: String? = nil, images: [NativeImage], parts: [NativeQueuePart]?, items batch: [QueueItem],
                   designPayloads: [UUID] = [], elements: [BrowserElement] = [], delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
                   fleetResultID: UUID? = nil, isAutomationDelivery: Bool = false,
-                  workReportBatch: NativeWorkReportBatch? = nil, authorizationIDs: [UUID] = [],
+                  workReportBatch: NativeWorkReportBatch? = nil, agentMessage: NativeAgentMessage? = nil,
+                  authorizationIDs: [UUID] = [],
                   review: ReviewDispatch? = nil, authorization: @escaping @Sendable () -> Bool = { true },
                   preparedAt: Double? = nil,
                   completion: @escaping (NativeThreadResult) -> Void) {
+        // The final delivery kind wins: a steer request overtaken by a settle reads at the boundary.
+        let agentMessage = agentMessage.map { var stamped = $0; stamped.isSteer = delivery == .steer; return stamped }
         let boundaryExpired = NativeThreadResult.failure(code: "boundary_expired", message: "Queue delivery timed out before the next turn. Resume the queue to try again.")
         guard expiresAt.map({ $0.isFinite && $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
             finishPreparingAuthorization(id)
@@ -1314,8 +1338,8 @@ extension RPCThreadState {
                                   parts: parts, items: batch, expectsMessage: expectsMessage,
                                   designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery,
                                   fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
-                                  workReportBatch: workReportBatch, authorizationIDs: authorizationIDs,
-                                  context: context, elements: elements)
+                                  workReportBatch: workReportBatch, agentMessage: agentMessage,
+                                  authorizationIDs: authorizationIDs, context: context, elements: elements)
         if expectsMessage, preparedAt == nil {
             var candidate = checkpointForInput(dispatched.queueItem, pending: true)
             candidate.items.removeAll { item in batch.contains { $0.entry.id == item.entry.id } }
@@ -1329,7 +1353,7 @@ extension RPCThreadState {
                 self.dispatch(id: id, text: text, context: context, images: images, parts: parts, items: batch,
                               designPayloads: designPayloads, elements: elements, delivery: delivery, expiresAt: expiresAt,
                               fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
-                              workReportBatch: workReportBatch, authorizationIDs: authorizationIDs,
+                              workReportBatch: workReportBatch, agentMessage: agentMessage, authorizationIDs: authorizationIDs,
                               review: review, authorization: authorization, preparedAt: sentAt, completion: completion)
             }
             return
@@ -1342,6 +1366,7 @@ extension RPCThreadState {
                                                       timestamp: Date().timeIntervalSince1970 * 1000)
             row.origin = parts.map { .queue(parts: $0) }
             row.workReportBatch = workReportBatch
+            row.agentMessage = agentMessage
             row.projectInput = projectInputs.first { $0.id == id }?.input
             live.append(LiveItem(kind: .pending(id), value: row, raw: nil, ended: false))
         }
@@ -1660,6 +1685,7 @@ extension RPCThreadState {
                     restoring.items.removeAll { $0.entry.id == id }
                     self.items[at].piText = nil
                     returned = NativeQueueRules.unsteer(id, in: &self.items)
+                    if let back = self.items.firstIndex(where: { $0.entry.id == id }) { self.items[back].agentMessage?.isSteer = false }
                 }
             }
             self.restorePiQueue(steering: remaining, followUp: followUp, origin: restoring) { saved in
@@ -2057,6 +2083,7 @@ extension RPCThreadState {
         var typed: String?
         var fleetResultID: UUID?
         var workReportBatch: NativeWorkReportBatch?
+        var agentMessage: NativeAgentMessage?
         workerReply = nil
         var reviewInput: ReviewDispatch?
         let dispatchIndex = boundDispatch(for: text)
@@ -2074,6 +2101,7 @@ extension RPCThreadState {
             kept = item.designPayloads
             fleetResultID = item.fleetResultID
             workReportBatch = item.workReportBatch
+            agentMessage = item.agentMessage
         } else if let index = dispatchIndex {
             let dispatch = dispatches[index]
             dropDispatch(dispatch.id)
@@ -2088,6 +2116,7 @@ extension RPCThreadState {
             typed = Self.typedCommand(dispatch.text, expandedTo: text)
             fleetResultID = dispatch.fleetResultID
             workReportBatch = dispatch.workReportBatch
+            agentMessage = dispatch.agentMessage
         }
         let id = liveEntryID(for: message)
         let sentReferences = Self.sentReferences(in: text, kept: kept)
@@ -2099,6 +2128,7 @@ extension RPCThreadState {
         value.typedCommand = typed
         value.fleetResultID = fleetResultID
         value.workReportBatch = workReportBatch
+        if value.workReportBatch == nil, let agentMessage, agentMessage.proves(text) { value.agentMessage = agentMessage }
         if let operationID, let index = projectInputs.firstIndex(where: { $0.id == operationID }) {
             let input = projectInputs.remove(at: index).input
             value.projectInput = input
@@ -2116,6 +2146,7 @@ extension RPCThreadState {
             // Saved with the entry's origin, so the history still names its send after a restart: a Project coordinator's
             // wake-ups stay recognizable (and hidden) instead of turning into raw user bubbles.
             let batch = value.workReportBatch
+            let agent = value.agentMessage
             if let batch, let piSessionID {
                 originStore?.recordReport(batch, sessionID: piSessionID, entryID: id, operationID: operationID,
                                           steered: value.origin == .steered)
@@ -2123,6 +2154,7 @@ extension RPCThreadState {
             keepOriginChange(.origin(id: id) {
                 $0.operationID = operationID
                 $0.workReportBatch = batch
+                $0.agentMessage = agent
             })
         }
         bindReview(reviewInput)
@@ -2178,10 +2210,10 @@ extension RPCThreadState {
             guard dispatch.expectsMessage else { return false }
             // Reports carry no images or commands. Never bind one through a prefix or
             // the fallback for a skill expansion, even if its body quotes a skill.
-            if dispatch.workReportBatch != nil { return text.utf8.elementsEqual(dispatch.text.utf8) }
+            if dispatch.workReportBatch != nil || dispatch.agentMessage != nil { return text.utf8.elementsEqual(dispatch.text.utf8) }
             return text == dispatch.text || text.hasPrefix(dispatch.text + "\n\n")
         }) { return index }
-        return dispatches.firstIndex { $0.expectsMessage && $0.responded && $0.workReportBatch == nil && Self.mayBeRewritten($0.text) }
+        return dispatches.firstIndex { $0.expectsMessage && $0.responded && $0.workReportBatch == nil && $0.agentMessage == nil && Self.mayBeRewritten($0.text) }
     }
 
     /// Text pi doesn't keep as sent: a "/" command or template it expands, and a "$name" skill or a later "/skill:name" that
@@ -2253,6 +2285,7 @@ extension RPCThreadState.QueueItem {
         fleetResultID = try c.decodeIfPresent(UUID.self, forKey: .fleetResultID)
         isAutomationDelivery = try c.decodeIfPresent(Bool.self, forKey: .isAutomationDelivery) ?? false
         workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
+        agentMessage = try? c.decodeIfPresent(NativeAgentMessage.self, forKey: .agentMessage)
         authorizationIDs = try c.decodeIfPresent([UUID].self, forKey: .authorizationIDs)
         operationFingerprint = try c.decodeIfPresent(Data.self, forKey: .operationFingerprint)
         reviewFingerprint = try c.decodeIfPresent(Data.self, forKey: .reviewFingerprint)

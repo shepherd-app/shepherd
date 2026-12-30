@@ -30,7 +30,21 @@ struct UserTurnView: View, Equatable {
         var sentAt: Double?
     }
 
-    let bubbles: [Bubble]
+    /// One block of the turn as it draws: a bubble, or a card of adjacent agent messages.
+    enum Block: Equatable {
+        case bubble(Bubble)
+        case agents(id: String, messages: [NativeAgentMessageItem], sentAt: Double?)
+
+        /// A card stands clear of its neighbour; bubbles in a row sit close.
+        var isCard: Bool {
+            switch self {
+            case .bubble(let bubble): !bubble.workReports.isEmpty
+            case .agents: true
+            }
+        }
+    }
+
+    let blocks: [Block]
     var fromQueue: Int?
     /// Under the last bubble while the host has not accepted it ("Sending…").
     var note: String?
@@ -39,21 +53,26 @@ struct UserTurnView: View, Equatable {
 
     init(turn: NativeTurn, host: UUID? = nil) {
         self.host = host
-        bubbles = turn.bubbles.map { bubble in
-            // References show as chips above the words, so the line that names them comes off.
-            Bubble(text: bubble.references.isEmpty ? bubble.text : DesignReferenceFence.withoutHumanLine(bubble.text, count: bubble.references.count),
-                   pieces: bubble.references.map(\.reference),
-                   references: bubble.references.map(DesignReferencePresentation.crumbs),
-                   versions: bubble.references.map { DesignReferencePresentation.version($0.revision) },
-                   images: bubble.images, imageRefs: bubble.imageRefs, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
-                   command: bubble.command, capture: bubble.capture, workReports: bubble.workReports, sentAt: bubble.sentAt)
+        blocks = turn.blocks.map { block in
+            switch block {
+            case .bubble(let bubble):
+                // References show as chips above the words, so the line that names them comes off.
+                .bubble(Bubble(text: bubble.references.isEmpty ? bubble.text : DesignReferenceFence.withoutHumanLine(bubble.text, count: bubble.references.count),
+                               pieces: bubble.references.map(\.reference),
+                               references: bubble.references.map(DesignReferencePresentation.crumbs),
+                               versions: bubble.references.map { DesignReferencePresentation.version($0.revision) },
+                               images: bubble.images, imageRefs: bubble.imageRefs, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
+                               command: bubble.command, capture: bubble.capture, workReports: bubble.workReports, sentAt: bubble.sentAt))
+            case .agents(let id, let messages, let sentAt):
+                .agents(id: id, messages: messages, sentAt: sentAt)
+            }
         }
         fromQueue = turn.fromQueue
         note = turn.sendingNote
     }
 
     static func == (lhs: UserTurnView, rhs: UserTurnView) -> Bool {
-        lhs.bubbles == rhs.bubbles && lhs.fromQueue == rhs.fromQueue && lhs.note == rhs.note && lhs.host == rhs.host
+        lhs.blocks == rhs.blocks && lhs.fromQueue == rhs.fromQueue && lhs.note == rhs.note && lhs.host == rhs.host
     }
 
     var body: some View {
@@ -62,49 +81,69 @@ struct UserTurnView: View, Equatable {
             VStack(alignment: .trailing, spacing: MobileLayout.activitySpacing) {
                 // By position: an echo and the message pi saves for it have different entries,
                 // and the bubble must stay one view to settle in place (70% → 100%).
-                ForEach(Array(bubbles.enumerated()), id: \.offset) { position, bubble in
-                    VStack(alignment: .trailing, spacing: SH.Space.s) {
-                        ForEach(Array(bubble.references.enumerated()), id: \.offset) { index, crumbs in
-                            if let host {
-                                MobileReferenceChip(host: host, reference: bubble.pieces[index], crumbs: crumbs, version: bubble.versions[index])
-                            } else {
-                                SHDesignReferenceChip(crumbs: crumbs, version: bubble.versions[index]).fixedSize(horizontal: true, vertical: false)
-                            }
-                        }
-                        if !bubble.workReports.isEmpty {
-                            WorkReportCard<SHCodeBlock>(reports: bubble.workReports, at: bubble.sentAt).equatable()
-                        } else if let capture = bubble.capture {
-                            // The images it carries are the agent's (its contact sheet and frames): never drawn here.
-                            SHUserBubble(capture.note, attachments: [],
-                                         timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil) {
-                                CaptureCardHead(capture: capture, refs: bubble.imageRefs)
-                            }
-                        } else if !bubble.text.isEmpty || bubble.images > 0 || bubble.references.isEmpty || bubble.command != nil {
-                            // The skill file is on the agent's host, so touch has Copy and no Open.
-                            SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
-                                         timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil) {
-                                // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
-                                if !bubble.imageRefs.isEmpty {
-                                    SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
-                                }
-                                if let command = bubble.command {
-                                    SHSentCommand(kind: command.kind == .skill ? .skill : .prompt, name: command.name,
-                                                  meta: command.meta, text: command.text)
-                                    ForEach(command.additionalSkills, id: \.name) { skill in
-                                        SHSentCommand(kind: .skill, name: skill.name, meta: skill.meta, text: skill.text)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // A card stands clear of its neighbour; bubbles in a row sit close.
-                    .padding(.top, position > 0 && !(bubble.workReports.isEmpty && bubbles[position - 1].workReports.isEmpty) ? SH.Space.m : 0)
-                    .opacity(bubble.pending && bubble.workReports.isEmpty ? 0.7 : 1)
-                    .shAnimation(.hover, value: bubble.pending)
+                ForEach(Array(blocks.enumerated()), id: \.offset) { position, block in
+                    blockView(block, last: position == blocks.count - 1)
+                        // A card stands clear of its neighbour; bubbles in a row sit close.
+                        .padding(.top, position > 0 && (block.isCard || blocks[position - 1].isCard) ? SH.Space.m : 0)
+                        .opacity(blockOpacity(block))
+                        .shAnimation(.hover, value: blockPending(block))
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    /// A send pi has not read yet stands at 70%; a card always stands full.
+    private func blockOpacity(_ block: Block) -> Double {
+        if case .bubble(let bubble) = block, bubble.pending, bubble.workReports.isEmpty { return 0.7 }
+        return 1
+    }
+
+    private func blockPending(_ block: Block) -> Bool {
+        if case .bubble(let bubble) = block { return bubble.pending }
+        return false
+    }
+
+    @ViewBuilder private func blockView(_ block: Block, last: Bool) -> some View {
+        switch block {
+        case .bubble(let bubble):
+            VStack(alignment: .trailing, spacing: SH.Space.s) {
+                ForEach(Array(bubble.references.enumerated()), id: \.offset) { index, crumbs in
+                    if let host {
+                        MobileReferenceChip(host: host, reference: bubble.pieces[index], crumbs: crumbs, version: bubble.versions[index])
+                    } else {
+                        SHDesignReferenceChip(crumbs: crumbs, version: bubble.versions[index]).fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                if !bubble.workReports.isEmpty {
+                    WorkReportCard<SHCodeBlock>(reports: bubble.workReports, at: bubble.sentAt).equatable()
+                } else if let capture = bubble.capture {
+                    // The images it carries are the agent's (its contact sheet and frames): never drawn here.
+                    SHUserBubble(capture.note, attachments: [],
+                                 timestamp: bubble.caption, note: last ? note : nil) {
+                        CaptureCardHead(capture: capture, refs: bubble.imageRefs)
+                    }
+                } else if !bubble.text.isEmpty || bubble.images > 0 || bubble.references.isEmpty || bubble.command != nil {
+                    // The skill file is on the agent's host, so touch has Copy and no Open.
+                    SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
+                                 timestamp: bubble.caption, note: last ? note : nil) {
+                        // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
+                        if !bubble.imageRefs.isEmpty {
+                            SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
+                        }
+                        if let command = bubble.command {
+                            SHSentCommand(kind: command.kind == .skill ? .skill : .prompt, name: command.name,
+                                          meta: command.meta, text: command.text)
+                            ForEach(command.additionalSkills, id: \.name) { skill in
+                                SHSentCommand(kind: .skill, name: skill.name, meta: skill.meta, text: skill.text)
+                            }
+                        }
+                    }
+                }
+            }
+        case .agents(_, let messages, let sentAt):
+            AgentMessageCard<SHCodeBlock>(messages: messages, at: sentAt).equatable()
+        }
     }
 }
 
@@ -254,6 +293,8 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
             .frame(maxWidth: .infinity, alignment: .trailing)
         case .workReports(_, let reports, let sentAt):
             WorkReportCard<SHCodeBlock>(reports: reports, at: sentAt).equatable()
+        case .agentMessages(_, let messages, let sentAt):
+            AgentMessageCard<SHCodeBlock>(messages: messages, at: sentAt).equatable()
         case .compaction(let row):
             // Where it happened; Show summary opens what the agent kept in place.
             CompactionItem(row: row)

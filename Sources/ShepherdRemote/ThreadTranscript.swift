@@ -4,6 +4,10 @@ import ShepherdProtocol
 public enum ThreadTranscript {
     /// One message as every client's copied transcript writes it; nil when it says nothing.
     public static func paragraph(_ message: NativeThreadMessage) -> String? {
+        // Another agent's words are its own, not the person's.
+        if message.agentMessage != nil {
+            return "agent: " + nativeUserBubbles(message).map(\.copyText).joined(separator: "\n\n")
+        }
         // A dispatched thread's words are its own, not the person's.
         if !message.workReports.isEmpty {
             return "reports: " + nativeUserBubbles(message).map(\.copyText).joined(separator: "\n\n")

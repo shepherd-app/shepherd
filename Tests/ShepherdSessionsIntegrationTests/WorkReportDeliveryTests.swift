@@ -125,6 +125,8 @@ struct WorkReportDeliveryTests {
         var lead = OrchestratorLead()
         let work = try lead.add(.init(title: "Finding", brief: "read", spaceID: SpaceID()), at: now)
         _ = lead.claim(work, thread: worker, branch: nil, at: now)
+        // Claim leaves the work waiting; only started work can go quiet.
+        _ = lead.started(work, thread: worker, model: nil)
         lead.quiet(worker, minutes: 20, at: now)
         let (text, batch) = OrchestratorText.updates(lead.updates, in: lead)
         #expect(await host.server.pushMessage(toAgent: pi.agent.id, text: text, workReportBatch: batch))
@@ -160,6 +162,8 @@ struct WorkReportDeliveryTests {
         var lead = OrchestratorLead()
         let work = try lead.add(.init(title: "Finding", brief: "read", spaceID: SpaceID()), at: now)
         _ = lead.claim(work, thread: worker, branch: nil, at: now)
+        // Claim leaves the work waiting; only started work can go quiet.
+        _ = lead.started(work, thread: worker, model: nil)
         lead.quiet(worker, minutes: 20, at: now)
         let (text, batch) = OrchestratorText.updates(lead.updates, in: lead)
         #expect(await host.server.pushMessage(toAgent: pi.agent.id, text: text, workReportBatch: batch))
