@@ -270,6 +270,83 @@ struct AgentMessageDeliveryTests {
         #expect(latest.queue?.items.isEmpty != false)
     }
 
+    @Test func aWorkerMessageToItsLeadCarriesItsWorkReference() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let leadPi = try await PiAgent.launch(on: host)
+        let workerPi = try await PiAgent.launch(on: host)
+        let peerPi = try await PiAgent.launch(on: host, engine: .kestrel)
+        _ = try await leadPi.ready()
+        _ = try await workerPi.ready()
+        _ = try await peerPi.ready()
+        // A realistic scratch lead: orchestrator record with the worker verified on its work.
+        var workerAgent = workerPi.agent
+        workerAgent.name = "Docs writer"
+        try await host.server.updateAgent(workerAgent)
+        var record = OrchestratorLead()
+        let now = Date()
+        let work = try record.add(.init(title: "Docs", brief: "write", spaceID: leadPi.agent.spaceID), at: now)
+        let claimed = record.claim(work, thread: workerPi.agent.id, branch: nil, at: now)
+        let started = record.started(work, thread: workerPi.agent.id, model: nil)
+        #expect(claimed && started)
+        var leadAgent = leadPi.agent
+        leadAgent.orchestrator = record
+        try await host.server.updateAgent(leadAgent)
+        // The real peer-send path; hosting never fires for a send.
+        await host.server.serveAgentPeers(AgentPeerHosting(
+            defaults: { preconditionFailure("send-only test") },
+            startAgent: { _ in preconditionFailure("send-only test") },
+            deleteAgent: { _, _ in preconditionFailure("send-only test") },
+            moveThread: { _, _ in preconditionFailure("send-only test") }))
+        let workerClient = try ExtensionClient(path: host.socketPath)
+        defer { workerClient.closeConnection() }
+        try workerClient.send(.helloAgent(agentID: workerPi.agent.id))
+        let leadClient = try ExtensionClient(path: host.socketPath)
+        defer { leadClient.closeConnection() }
+        try leadClient.send(.helloAgent(agentID: leadPi.agent.id))
+        try workerClient.send(.sendToAgent(id: 1, agentID: workerPi.agent.id, targetAgentID: leadPi.agent.id,
+                                           text: "finished the docs", delivery: .task))
+        #expect(try await workerClient.reply() == .ok(id: 1))
+        guard case .message(let delivery, _, .task) = try await leadClient.reply() else {
+            Issue.record("Missing lead delivery")
+            return
+        }
+        try leadClient.send(.peerMessageReceived(agentID: leadPi.agent.id, deliveryID: delivery))
+        _ = try await leadPi.waitForStdin("prompt")
+        let delivered = try await leadPi.snapshot("lead delivery") { $0.messages.contains { $0.agentMessage?.reference == "W\(work)" } }
+        let row = try #require(delivered.messages.first { $0.agentMessage?.reference == "W\(work)" })
+        #expect(row.agentMessage?.senderName == "Docs writer")
+        #expect(row.agentMessage?.senderID == workerPi.agent.id.rawValue)
+        #expect(row.agentMessage?.body == "finished the docs")
+        #expect(row.agentMessage?.isSteer == false)
+        // A reload proves the same labeled row from the host's origins.
+        host.server.originStore.flush()
+        var reopened = delivered.messages
+        for index in reopened.indices {
+            reopened[index].agentMessage = nil
+            reopened[index].operationID = nil
+        }
+        let records = Dictionary(host.server.originStore.loadSession(sessionID: delivered.piSessionID).entries.map { ($0.id, $0.record) },
+                                 uniquingKeysWith: { $1 })
+        for index in reopened.indices where reopened[index].role == "user" {
+            reopened[index].restoreDelivery(operation: records[reopened[index].entryID]?.operationID,
+                                            batch: records[reopened[index].entryID]?.workReportBatch,
+                                            agent: records[reopened[index].entryID]?.agentMessage)
+        }
+        let relabeled = try #require(reopened.first { $0.agentMessage?.reference == "W\(work)" })
+        #expect(relabeled.agentMessage?.senderName == "Docs writer" && relabeled.agentMessage?.body == "finished the docs")
+        #expect(relabeled.operationID == row.operationID)
+        // The same words to an unrelated ordinary chat carry no label.
+        try workerClient.send(.sendToAgent(id: 2, agentID: workerPi.agent.id, targetAgentID: peerPi.agent.id,
+                                           text: "finished the docs", delivery: .task))
+        #expect(try await workerClient.reply() == .ok(id: 2))
+        let plain = try await peerPi.snapshot("unlabeled delivery") { $0.messages.contains { $0.agentMessage?.senderName == "Docs writer" } }
+        let unlabeled = try #require(plain.messages.first { $0.agentMessage?.senderName == "Docs writer" })
+        #expect(unlabeled.agentMessage?.reference == nil)
+        #expect(unlabeled.agentMessage?.senderID == workerPi.agent.id.rawValue)
+        #expect(unlabeled.agentMessage?.body == "finished the docs")
+    }
+
     @Test @MainActor func aLeadFollowUpShowsTheLeadCard() async throws {
         let s = try await OrchestratorDeskTests.Setup()
         defer { s.stop() }
