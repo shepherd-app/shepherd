@@ -5,8 +5,8 @@ import ShepherdProtocol
 // Boards an ordinary thread draws (ThreadBoardDraft, ThreadBoardChange): design_show with a
 // source keeps the board as a copy beside the thread's references, drawn by the app in the
 // design's own context, and shown in the thread as a card. Nothing reaches the design until the
-// user adds or applies it from that card; Discard only marks the copy. A thread draws only for a
-// design it was sent a piece of.
+// user adds or applies it from that card; Discard only marks the copy. A thread needs a sent
+// reference or ordinary design tool access.
 
 extension SessionServer {
     /// Keeps a board `agentID` drew for `reference`'s design: with `title`, a new board placed
@@ -19,6 +19,25 @@ extension SessionServer {
         guard let reference = DesignReference(string: raw) else { throw DesignReferenceError.invalid(raw) }
         guard reference.host == .local else { throw DesignReferenceError.remote }
         guard agent.designGrants.contains(where: { $0.designID == reference.designID }) else { throw DesignReferenceError.notGranted }
+        return try await proposeDesignBoard(agentID: agentID, reference: reference, source: source, title: rawTitle, state: state)
+    }
+
+    /// Called after designRequest checks the ordinary thread, design and path. A card never adds a grant.
+    func showDesignBoard(agentID: AgentID, designID: DesignID, path: DesignPath?, source: String?, title: String?) async throws -> DesignReferenceAnswer {
+        guard let reference = DesignReference(designID: designID, board: path) else { throw DesignReferenceError.invalid(designID.rawValue) }
+        if let source {
+            return try await proposeDesignBoard(agentID: agentID, reference: reference, source: source, title: title, state: state)
+        }
+        guard let path, title == nil else { throw DesignReferenceError("no_board", "Show a board by path. A new board needs source and title.") }
+        let service = DesignReferenceService(server: self)
+        let copy = try await service.capture(reference, for: agentID, state: state, at: Self.nowMilliseconds(), shown: true).payload
+        let label = copy.design + " › " + (copy.boardTitle ?? path.stem)
+        return DesignReferenceAnswer(text: "Showed \(label) at revision \(copy.revision) in the thread.",
+                                     lookedAt: .init(ref: copy.reference.string, title: label, aspects: [], payload: copy.id))
+    }
+
+    private func proposeDesignBoard(agentID: AgentID, reference: DesignReference, source: String, title rawTitle: String?,
+                                    state: ShepherdState) async throws -> DesignReferenceAnswer {
         let title = rawTitle.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let title, title.isEmpty || title.utf8.count > 120 {
             throw DesignReferenceError("invalid_title", "A drafted board's title is 1 to 120 characters, like \"B · Pay on phone\".")

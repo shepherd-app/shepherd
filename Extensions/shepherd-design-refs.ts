@@ -12,10 +12,8 @@
 // - design_note(ref, text) leaves a short note on a board or element this thread was sent
 //   ("Implemented in #142 on agent/checkout-funnel."), shown on the canvas as the thread's pin.
 //
-// The tools are registered only once the thread holds a reference, so a thread without one
-// carries nothing of them in its prompt: at load when SHEPHERD_DESIGN_REFS is "granted" (the
-// thread held one when pi started), else the first time a message arrives with a design-ref
-// fence. Inert without SHEPHERD_DESIGN_REFS, and in a design's own agent (SHEPHERD_DESIGN_ID).
+// A thread with the Design tool can show a board immediately. Sent-copy tools register
+// once the thread holds a reference. A design's own agent never loads these tools.
 // Nothing here throws into pi except a tool's own failure, and the socket never keeps pi alive.
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -68,7 +66,8 @@ export default function shepherdDesignRefs(pi: ExtensionAPI) {
   const agentID = process.env.SHEPHERD_AGENT_ID ?? "";
   const socketPath = process.env.SHEPHERD_SOCKET ?? "";
   const mode = process.env.SHEPHERD_DESIGN_REFS ?? "";
-  if (!agentID || !socketPath || !mode || process.env.SHEPHERD_DESIGN_ID) return;
+  const targeted = process.env.SHEPHERD_DESIGN_TOOLS === "1";
+  if (!agentID || !socketPath || (!mode && !targeted) || process.env.SHEPHERD_DESIGN_ID) return;
 
   // ---- socket client (request/reply, NDJSON) -------------------------------
 
@@ -187,34 +186,7 @@ export default function shepherdDesignRefs(pi: ExtensionAPI) {
         return { content, details: { files: answer.files ?? [], lookedAt: answer.lookedAt } };
       },
     });
-    pi.registerTool({
-      name: "design_show",
-      label: "Design Show",
-      description:
-        "Show the user a board or element you were sent (a design-ref record's ref) as a picture in this thread, " +
-        "as it was when sent. Use it when the user asks what a design looks like instead of describing it. " +
-        "With source (a whole .dc.html board, as a design's boards are written), show a board you drew instead: " +
-        "with title, a new board for ref's design; without, a change to ref's board. Neither reaches the design " +
-        "until the user adds or applies it from the thread.",
-      promptSnippet: "Show the user a design piece sent to this thread, or a board you drew for its design, as a picture in the chat",
-      parameters: Type.Object({
-        ref: Type.String({ description: "The ref of a design-ref record in this thread" }),
-        source: Type.Optional(Type.String({ description: "A board you drew: its whole .dc.html source, with $preview set" })),
-        title: Type.Optional(Type.String({ description: "A new board's title, e.g. \"B · Pay on phone\"" })),
-      }),
-      async execute(_toolCallId, params) {
-        const ref = String(params.ref ?? "");
-        const drawn = typeof params.source === "string";
-        const reply = drawn
-          ? await request({ type: "designPropose", reference: ref, source: params.source,
-            ...(typeof params.title === "string" ? { title: params.title } : {}) })
-          : await request({ type: "designGet", reference: ref, what: "summary" });
-        const lookedAt = reply.answer?.lookedAt as { title?: string; payload?: string } | undefined;
-        if (!lookedAt || typeof lookedAt.payload !== "string") throw new Error("Shepherd's design_show reply had no copy to show");
-        const text = drawn ? String(reply.answer?.text ?? "") : `Showed ${lookedAt.title ?? ref} in the thread, as it was when sent.`;
-        return { content: [{ type: "text", text }], details: { board: lookedAt.payload } };
-      },
-    });
+    if (!targeted) registerShow();
     pi.registerTool({
       name: "design_note",
       label: "Design Note",
@@ -240,11 +212,51 @@ export default function shepherdDesignRefs(pi: ExtensionAPI) {
     });
   }
 
+  function registerShow() {
+    const reference = Type.String({ description: "The ref of a design-ref record in this thread" });
+    pi.registerTool({
+      name: "design_show",
+      label: "Design Show",
+      description: "Show a pinned, explorable board card inline in this thread. " +
+        (targeted ? "Use designID and path for a current board when the user asks. board_render is private inspection. " : "") +
+        "Use ref alone for a copy sent to this thread. Include source to propose a change, or source and title for a new draft. " +
+        "Only the user adds or applies it from the card.",
+      promptSnippet: "Show a design board inline or propose a draft or change for review",
+      parameters: Type.Object({
+        ...(targeted ? {
+          designID: Type.Optional(Type.String({ description: "The design ID from design_list" })),
+          path: Type.Optional(Type.String({ description: "Board path from design_read, e.g. A.dc.html" })),
+        } : {}),
+        ref: targeted ? Type.Optional(reference) : reference,
+        source: Type.Optional(Type.String({ description: "Whole .dc.html source with $preview set" })),
+        title: Type.Optional(Type.String({ description: "A new board's title" })),
+      }),
+      async execute(_toolCallId, params) {
+        const { ref, designID, path, source, title } = params;
+        if (ref != null && (designID != null || path != null) || title != null && source == null) {
+          throw Error("Use ref or designID and path. A title requires source.");
+        }
+        if (ref == null && (!targeted || !designID)) throw Error("Give a designID and board path or a sent ref.");
+        const reply = ref == null
+          ? await request({ type: "designShow", designID, path, source, title })
+          : source != null
+            ? await request({ type: "designPropose", reference: ref, source, title })
+            : await request({ type: "designGet", reference: ref, what: "summary" });
+        const lookedAt = reply.answer?.lookedAt as { title?: string; payload?: string } | undefined;
+        if (!lookedAt || typeof lookedAt.payload !== "string") throw new Error("Shepherd's design_show reply had no copy to show");
+        const text = ref != null && source == null
+          ? `Showed ${lookedAt.title ?? ref} in the thread, as it was when sent.` : String(reply.answer?.text ?? "");
+        return { content: [{ type: "text", text }], details: { board: lookedAt.payload } };
+      },
+    });
+  }
+
+  if (targeted) registerShow();
   if (mode === "granted") register();
 
   pi.on("input", (event) => {
     try {
-      if (!registered && carriesReferences(event?.text)) register();
+      if (mode && !registered && carriesReferences(event?.text)) register();
     } catch {
       // Never into pi.
     }

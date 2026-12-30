@@ -14,7 +14,7 @@ struct ShepherdToolsExtensionsTests {
                                        "design_export", "board_extract", "checkpoint_create", "checkpoint_list", "checkpoint_restore", "canvas_update",
                                        "design_check", "comment_list"]
     private static let designAgent = designShared + ["comment_reply", "markup_propose", "system_read", "system_write"]
-    private static let designThread = ["design_list", "design_create", "system_create"] + designShared + ["system_read", "system_write"]
+    private static let designThread = ["design_list", "design_create", "system_create"] + designShared + ["system_read", "system_write", "design_show"]
     private static let designRefs = ["design_get", "design_show", "design_note"]
     private static let computerUse = ["list_apps", "list_windows", "launch_app", "bring_to_front", "get_window_state", "get_desktop_state", "zoom",
                                       "click", "double_click", "right_click", "drag", "scroll", "type_text", "press_key", "hotkey", "set_value",
@@ -105,12 +105,27 @@ struct ShepherdToolsExtensionsTests {
         #expect(added(["SHEPHERD_DESIGN_REFS": "granted", "SHEPHERD_DESIGN_ID": "d1"]).filter { Self.designRefs.contains($0) } == [], "never a design's own agent")
     }
 
+    @Test func designShowIsOfferedOnceToLeadsAndThreadsBeforeAndAfterAGrant() throws {
+        for mode in ["", "granted"] {
+            for lead in ["0", "1"] {
+                let tools = available(["SHEPHERD_DESIGN_TOOLS": "1", "SHEPHERD_ORCHESTRATOR": lead, "SHEPHERD_DESIGN_REFS": mode])
+                let show = tools.filter { $0.name == "design_show" }
+                #expect(show.count == 1)
+                let schema = try #require(show.first?.schema as? [String: Any])
+                let fields = try #require(schema["properties"] as? [String: Any])
+                #expect(Set(fields.keys) == ["designID", "path", "ref", "source", "title"])
+                #expect(schema["required"] == nil)
+                #expect(tools.contains { $0.name == "design_get" } == !mode.isEmpty)
+            }
+        }
+    }
+
     @Test func aDesignsAgentAndAnOrdinaryThreadGetTheirDesignTools() {
         #expect(added(["SHEPHERD_DESIGN_ID": "d1"]) == Self.designAgent)
         #expect(added(["SHEPHERD_DESIGN_TOOLS": "1"]) == Self.designThread)
         #expect(added(["SHEPHERD_DESIGN_TOOLS": "0"]) == [])
         #expect(added(["SHEPHERD_DESIGN_ID": "d1", "SHEPHERD_DESIGN_TOOLS": "1"]) == Self.designAgent, "a design's agent targets its own design")
-        #expect(Self.designAgent.count == 19 && Self.designThread.count == 20)
+        #expect(Self.designAgent.count == 19 && Self.designThread.count == 21)
     }
 
     @Test func suggestionsNeedAFileTheThreadMaySuggestFor() {

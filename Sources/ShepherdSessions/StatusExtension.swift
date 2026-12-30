@@ -134,7 +134,7 @@ public enum StatusExtension {
         suggestFiles: [String] = [],
         design: (extensionPath: String, designID: DesignID, skillDirectory: String)? = nil,
         designTools: (extensionPath: String, skillDirectory: String)? = nil,
-        designReferences: (extensionPath: String, granted: Bool)? = nil,
+        designReferences: (extensionPath: String, granted: Bool?)? = nil,
         mcp: MCPLaunch? = nil,
         worktreeOwningSpace: String? = nil,
         browserExtensionPath: String? = nil,
@@ -226,7 +226,7 @@ public enum StatusExtension {
             env["SHEPHERD_DESIGN_SKILL_DIR"] = designTools.skillDirectory
         }
         // A thread's design references: design_get registers itself once it holds one.
-        if let designReferences { env["SHEPHERD_DESIGN_REFS"] = designReferences.granted ? "granted" : "on" }
+        if let granted = designReferences?.granted { env["SHEPHERD_DESIGN_REFS"] = granted ? "granted" : "on" }
         // Settings ▸ MCP servers: the Keychain values pi's MCP expands into its servers' env and headers.
         if let mcp {
             env.merge(mcp.environment) { _, value in value }

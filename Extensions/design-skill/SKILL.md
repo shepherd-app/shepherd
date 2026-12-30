@@ -132,6 +132,11 @@ and OTF are supported under the existing system size limits.
   off-system colors and sizes this write introduced; `snap` replaces each with the nearest
   token as `var(--token)` and says what it changed; `strict` refuses the write and lists them.
   `design_check(path, snap: true)` does the same for the values already on one board.
+- **Show a board in chat.** In a thread with `design_show`, use `designID` and the board's
+  `path` when the user asks to see or explore it inline. The card keeps that revision.
+  Use `ref` alone for a sent copy. For review, include full `source` to propose a change
+  or add `title` for a new board (path optional). Leave Add or Apply to the user.
+  Keep inspection renders private. An exported PNG cannot open the board card.
 - **Look at a board with `board_render`** when layout, spacing or color is the question: it
   draws the board as the app does, at its frame's size, optionally at another `width`, at
   `scale` 2, or with `props` set. It costs far more than reading markup, so reach for it to

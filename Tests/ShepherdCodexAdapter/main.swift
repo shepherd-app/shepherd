@@ -12,7 +12,12 @@ if ShepherdToolServer.requested { ShepherdToolServer.main() }
 if ShepherdToolHook.requested { ShepherdToolHook.main() }
 #if DEBUG
 do {
-    try CodexAdapter.run(environment: ProcessInfo.processInfo.environment, verify: { _ in })
+    if CommandLine.arguments.dropFirst().first == "--muse-rpc" {
+        // The MSP fixture owns its binary and home. Never resolve an account in this test executable.
+        try MuseAdapter.run(environment: ProcessInfo.processInfo.environment)
+    } else {
+        try CodexAdapter.run(environment: ProcessInfo.processInfo.environment, verify: { _ in })
+    }
     exit(0)
 } catch {
     FileHandle.standardError.write(Data(((error as? LocalizedError)?.errorDescription ?? "Codex failed.").appending("\n").utf8))
