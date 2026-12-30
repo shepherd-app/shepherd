@@ -89,7 +89,8 @@ extension ShepherdViewModel {
             startDesign: { [weak self] in
                 self?.openNewDesign()
                 self?.newDesign.choose(host: host)
-            })
+            },
+            boardSnapshot: { [weak self] id in await self?.remoteBoardSnapshot(host, agent, id) })
     }
 
     private func remoteLibrary(_ host: UUID) -> RemoteDesignLibrary? {
@@ -153,6 +154,51 @@ extension ShepherdViewModel {
         let answer = await reading.value
         remoteKeptReads[key] = nil
         return answer
+    }
+
+    /// A pinned board's explorer snapshot for the host's thread copy: the kept manifest plus its
+    /// root and necessary pinned dependencies. Nil on any revocation, mismatch, oversize,
+    /// malformed or older-peer refusal so the explorer draws the picture.
+    private func remoteBoardSnapshot(_ host: UUID, _ agent: AgentID, _ id: UUID) async -> ThreadBoardSnapshot? {
+        guard let library = remoteLibrary(host),
+              let snapshot = try? await library.referenceBoardSnapshot(agentID: agent, payloadID: id),
+              snapshot.payload.agentID == agent, snapshot.payload.id == id,
+              Self.validatesBoardSnapshot(snapshot.payload, files: snapshot.files) else { return nil }
+        return ThreadBoardSnapshot(payload: snapshot.payload, files: snapshot.files)
+    }
+
+    /// Client-side fail-closed checks for a host's snapshot: authorized copy, exact pinned board,
+    /// bounded sizes, path grammar and proof. Mirrors the host's own checks; the explorer's
+    /// `validatedSize` rechecks the root before drawing.
+    nonisolated static func validatesBoardSnapshot(_ payload: DesignReferencePayload, files: DesignExportFiles) -> Bool {
+        guard payload.reference.kind == .board,
+              let root = payload.reference.board,
+              let revision = payload.reference.revision, revision == payload.revision,
+              files.boards == [root],
+              let source = files.sources[root],
+              let file = payload.source, file.name == DesignReferenceFileNames.source(payload.reference),
+              file.bytes > 0, file.bytes <= DesignImport.maxFileBytes,
+              source.utf8.count == file.bytes else { return false }
+        if let sha = payload.boardSHA {
+            guard FleetHash(of: Data(source.utf8)).hex == sha else { return false }
+        } else if payload.proposal == nil {
+            return false
+        }
+        guard files.members.contains(root),
+              files.members.allSatisfy({ files.sources[$0] != nil }),
+              files.index.boards[root] != nil else { return false }
+        for (path, bytes) in files.support {
+            let segments = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard !segments.isEmpty, segments.count <= 16, path != "canvas.json", segments.last != "support.js",
+                  segments.allSatisfy(DesignImport.isSegment), bytes.count <= DesignImport.maxFileBytes else { return false }
+        }
+        for asset in files.assets.values {
+            guard DesignBundle.isAssetName(asset.name), asset.data.count <= DesignImport.maxFileBytes else { return false }
+        }
+        let total = files.sources.values.reduce(0) { $0 + $1.utf8.count } + files.support.values.reduce(0) { $0 + $1.count }
+            + files.assets.values.reduce(0) { $0 + $1.data.count }
+        guard total <= 4 * 1024 * 1024 else { return false }
+        return true
     }
 
     /// What the @ picker lists from a host (`RemoteDesignLibrary.mentionCatalog`).

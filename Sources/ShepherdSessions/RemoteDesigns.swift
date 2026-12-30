@@ -184,6 +184,12 @@ struct RemoteDesignService: Sendable {
         case .referenceFreshness(let reference):
             guard reference.host == .local else { throw RemoteDesignRefusal("remote_design", "That design isn't on this host.") }
             return .referenceFreshness(await server.designReferenceFreshness(reference))
+        case .referenceBoardSnapshot(let agentID, let payloadID):
+            guard server.state.agents.contains(where: { $0.id == agentID }) else { throw SessionServerError.noSuchAgent(agentID) }
+            guard let snapshot = await server.designBoardSnapshot(agentID: agentID, payloadID: payloadID) else {
+                throw RemoteDesignRefusal("no_such_reference", "The thread holds no explorer snapshot of that reference.")
+            }
+            return .referenceBoardSnapshot(snapshot.payload, files: snapshot.files)
         case .settleBoardProposal(let agentID, let payloadID, let accept):
             guard server.state.agents.contains(where: { $0.id == agentID }) else { throw SessionServerError.noSuchAgent(agentID) }
             do {

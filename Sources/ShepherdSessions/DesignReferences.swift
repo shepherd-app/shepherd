@@ -471,6 +471,107 @@ struct DesignReferenceService: Sendable {
         return lines.isEmpty && !renderChanged ? .current : .updatedSince(latest: snapshot.revision, changes: lines)
     }
 
+    // MARK: Board explorer snapshot
+
+    /// A snapshot's decoded bytes stay under this so one reply carries it; larger copies fall back to their picture.
+    static let maxSnapshotBytes = 4 * 1024 * 1024
+
+    /// A pinned board's explorer snapshot: the kept copy plus its root and necessary pinned
+    /// dependencies at the exact pinned revision. Fail-closed (nil) on any mismatch, revocation,
+    /// eviction, oversize or malformed input. Never reads live files.
+    func boardSnapshot(agentID: AgentID, payloadID: UUID, state: ShepherdState) async -> (payload: DesignReferencePayload, files: DesignExportFiles)? {
+        guard let payload = await server.designReferencePayloads.load(agentID: agentID, payload: payloadID),
+              payload.id == payloadID, payload.agentID == agentID else { return nil }
+        guard let agent = state.agents.first(where: { $0.id == agentID }),
+              !state.isDesignAgent(agent), agent.designID == nil else { return nil }
+        if payload.proposal == nil, payload.written == nil {
+            guard agent.designGrants.contains(where: { $0.payload == payloadID }) else { return nil }
+        }
+        guard payload.reference.host == .local,
+              payload.reference.kind == .board,
+              let root = payload.reference.board,
+              let revision = payload.reference.revision,
+              revision == payload.revision else { return nil }
+        guard let width = payload.width, let height = payload.height,
+              width.isFinite, height.isFinite, width > 0, height > 0,
+              width <= 8000, height <= 8000 else { return nil }
+        guard let file = payload.source,
+              file.name == DesignReferenceFileNames.source(payload.reference),
+              file.bytes > 0, file.bytes <= DesignImport.maxFileBytes,
+              let data = await server.designReferencePayloads.read(agentID: agentID, payload: payloadID, file: file.name),
+              data.count == file.bytes,
+              let kept = String(data: data, encoding: .utf8),
+              kept.utf8.count == file.bytes else { return nil }
+        if let sha = payload.boardSHA {
+            guard FleetHash(of: data).hex == sha else { return nil }
+        } else if payload.proposal == nil {
+            return nil
+        }
+        let designID = payload.reference.designID
+        let isDraft = payload.proposal?.kind == .draft
+        let render: (files: DesignExportFiles, sha256: String, systems: [DesignSystemInstalled])?
+        if isDraft {
+            render = try? await server.designs.pinnedRender(designID, revision: revision, boards: [])
+        } else {
+            render = try? await server.designs.pinnedRender(designID, revision: revision, boards: [root])
+        }
+        guard let base = render?.files else { return nil }
+        if isDraft {
+            guard base.sources[root] == nil, base.index.boards[root] == nil else { return nil }
+        } else if let proposal = payload.proposal, proposal.kind == .change {
+            guard let baseSHA = proposal.baseSHA,
+                  let pinned = base.sources[root],
+                  FleetHash(of: Data(pinned.utf8)).hex == baseSHA else { return nil }
+        } else {
+            guard let pinned = base.sources[root], pinned == kept else { return nil }
+        }
+        let members = DesignBundle.members([root]) { $0 == root ? kept : base.sources[$0] }
+        var sources: [DesignPath: String] = [:]
+        for path in members {
+            if path == root {
+                sources[path] = kept
+            } else if let text = base.sources[path] {
+                sources[path] = text
+            } else {
+                return nil
+            }
+        }
+        var index: DesignIndex
+        if isDraft {
+            guard let proposal = payload.proposal else { return nil }
+            index = DesignBundle.index(base.index, keeping: Set(members.filter { $0 != root }))
+            let entry = DesignIndex.Board(x: proposal.x ?? 0, y: proposal.y ?? 0, w: width, h: height,
+                                          title: payload.boardTitle ?? root.stem, page: proposal.page)
+            index.boards[root] = entry
+            index.order = [root] + index.order.filter { $0 != root }
+            index = index.inSync()
+        } else {
+            index = DesignBundle.index(base.index, keeping: Set(members))
+            guard index.boards[root] != nil else { return nil }
+            if payload.proposal?.kind == .change {
+                index.boards[root]?.w = width
+                index.boards[root]?.h = height
+                if let title = payload.boardTitle { index.boards[root]?.title = title }
+            }
+        }
+        var support: [String: Data] = [:]
+        for (path, bytes) in base.support {
+            guard DesignStore.isServable(path), bytes.count <= DesignImport.maxFileBytes else { return nil }
+            support[path] = bytes
+        }
+        let texts = members.compactMap { sources[$0] } + support.filter { $0.key.hasSuffix(".css") }.map { String(decoding: $0.value, as: UTF8.self) }
+        var assets: [String: DesignExportFiles.Asset] = [:]
+        for blob in Set(texts.flatMap(DesignBundle.blobIDs)).sorted() {
+            guard let asset = base.assets[blob], DesignBundle.isAssetName(asset.name),
+                  asset.data.count <= DesignImport.maxFileBytes else { return nil }
+            assets[blob] = asset
+        }
+        let total = sources.values.reduce(0) { $0 + $1.utf8.count } + support.values.reduce(0) { $0 + $1.count } + assets.values.reduce(0) { $0 + $1.data.count }
+        guard total <= Self.maxSnapshotBytes else { return nil }
+        let files = DesignExportFiles(index: index, boards: [root], members: members, sources: sources, support: support, assets: assets)
+        return (payload, files)
+    }
+
     // MARK: The @ picker
 
     /// This Mac's designs, their boards and elements, most recently active design first. Designs

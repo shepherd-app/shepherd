@@ -53,6 +53,8 @@ final class DesignReferenceChips {
         var attach: (DesignReference) async throws -> Void = { _ in }
         var sendLatest: (DesignReference) async throws -> Void = { _ in }
         var startDesign: (() -> Void)? = nil
+        /// A pinned board's explorer snapshot for this thread's copy, or nil to draw the picture.
+        var boardSnapshot: (UUID) async -> ThreadBoardSnapshot? = { _ in nil }
     }
 
     /// A sent chip once its copy is read.
@@ -209,6 +211,17 @@ final class DesignReferenceChips {
         }
         await loadBoard(id)
         return nil
+    }
+
+    /// A pinned board's explorer snapshot for this thread's copy: the kept manifest plus its root
+    /// and necessary pinned dependencies. Only this thread's own copy; any other thread, a
+    /// mismatched copy, a revoked grant, a missing proof or an older peer answers nil so the
+    /// explorer draws the picture. Matches `ThreadBoardSnapshot.Reader` for W523 to wire.
+    func readBoardSnapshot(agentID: AgentID, copyID: UUID) async -> ThreadBoardSnapshot? {
+        guard agentID == self.agentID else { return nil }
+        guard let snapshot = await io.boardSnapshot(copyID),
+              snapshot.payload.agentID == agentID, snapshot.payload.id == copyID else { return nil }
+        return snapshot
     }
 
     /// Reads how a composer chip's pinned version stands against its design now.

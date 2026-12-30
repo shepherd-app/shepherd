@@ -391,6 +391,11 @@ public enum RemoteDesignRequest: Codable, Hashable, Sendable {
     /// What a "Looked at…" line says: `aspects` of the copy of `ref` the thread was sent
     /// (`designReferencesCapability`).
     case referenceLookedAt(agentID: AgentID, ref: String, aspects: [DesignReferenceAspect])
+    /// A pinned board's explorer snapshot (`designReferencesCapability`): the kept copy's manifest
+    /// plus its root board and necessary pinned dependencies at the exact pinned revision (a
+    /// proposal's drawn source for the root). Only the authorized thread's own copy; stale,
+    /// revoked, missing or oversized copies fail closed to the picture fallback.
+    case referenceBoardSnapshot(agentID: AgentID, payloadID: UUID)
     /// A board a host's thread drew (`DesignReferencePayload.Proposal`): add or apply it to the
     /// design (`accept`), or discard it (`designBoardsCapability`). Answered with `referenceKept`.
     case settleBoardProposal(agentID: AgentID, payloadID: UUID, accept: Bool)
@@ -426,7 +431,7 @@ public enum RemoteDesignRequest: Codable, Hashable, Sendable {
              .buildSystem, .importBegin, .importChunk, .importFinish, .importCancel, .gitOpen, .importPrepare, .importConfirm,
              .importDiscard: nil
         case .pinReference(let reference), .referenceFreshness(let reference): reference.designID
-        case .referenceKept, .referencePicture, .referenceLookedAt, .settleBoardProposal, .mentionCatalog: nil
+        case .referenceKept, .referencePicture, .referenceLookedAt, .referenceBoardSnapshot, .settleBoardProposal, .mentionCatalog: nil
         case .index(let id), .boards(let id, _, _), .file(let id, _, _, _), .asset(let id, _, _), .comments(let id),
              .addComment(let id, _, _), .replyToComment(let id, _, _, _), .resolveComment(let id, _, _, _),
              .writeBoards(let id, _, _), .updateIndex(let id, _, _), .duplicateBoard(let id, _, _), .restoreVersions(let id, _, _),
@@ -460,7 +465,8 @@ public enum RemoteDesignRequest: Codable, Hashable, Sendable {
         case .duplicate, .removeFromRecents: RemoteProtocol.designLifecycleCapability
         case .systemFile, .renameSystem, .duplicateSystem, .deleteSystem, .resyncSystem, .buildSystem, .deleteSystemBuild:
             RemoteProtocol.designSystemsCapability
-        case .pinReference, .referenceKept, .referencePicture, .referenceFreshness, .referenceLookedAt, .mentionCatalog:
+        case .pinReference, .referenceKept, .referencePicture, .referenceFreshness, .referenceLookedAt, .referenceBoardSnapshot,
+             .mentionCatalog:
             RemoteProtocol.designReferencesCapability
         case .importBegin, .importChunk, .importFinish, .importCancel, .importPrepare, .importConfirm, .importDiscard:
             RemoteProtocol.designImportCapability
@@ -513,6 +519,10 @@ public enum RemoteDesignResult: Codable, Hashable, Sendable {
     case referenceFreshness(DesignReferenceFreshness)
     /// Nil when the thread holds no copy of it.
     case referenceLookedAt(DesignReferenceLookedAt?)
+    /// A pinned board's explorer snapshot (`referenceBoardSnapshot`): the kept copy's manifest
+    /// plus its root and necessary pinned dependencies. The client falls back to the picture
+    /// on any refusal.
+    case referenceBoardSnapshot(DesignReferencePayload, files: DesignExportFiles)
     /// An import began (`importBegin`): send its bytes under this id.
     case importStarted(uploadID: UUID)
     case ok
