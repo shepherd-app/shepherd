@@ -57,21 +57,23 @@ extension ShepherdTools {
                     ("title", Schema.string("A new board's title")),
                 ], required: targeted ? [] : ["ref"])
             ) { arguments, host in
-                let ref = arguments["ref"] as? String
-                let source = arguments["source"] as? String
-                let title = arguments["title"] as? String
+                let ref = try optionalString(arguments, "ref")
+                let designID = try optionalString(arguments, "designID")
+                let path = try optionalString(arguments, "path")
+                let source = try optionalString(arguments, "source")
+                let title = try optionalString(arguments, "title")
                 let request: [String: Any]
                 if let ref {
-                    guard arguments["designID"] == nil, arguments["path"] == nil, source != nil || title == nil else {
+                    guard designID == nil, path == nil, source != nil || title == nil else {
                         throw ToolFailure("Use ref or designID and path. A title requires source.")
                     }
                     request = source.map { payload("designPropose", ["reference": ref, "source": $0, "title": title]) }
                         ?? payload("designGet", ["reference": ref, "what": "summary"])
                 } else {
-                    guard targeted, let design = arguments["designID"] as? String, !design.isEmpty else {
+                    guard targeted, let designID, !designID.isEmpty else {
                         throw ToolFailure("Give a designID and board path or a sent ref.")
                     }
-                    request = payload("designShow", ["designID": design, "path": arguments["path"], "source": source, "title": title])
+                    request = payload("designShow", ["designID": designID, "path": path, "source": source, "title": title])
                 }
                 let reply = try host.request(request, timeout: designRefsTimeout, timeoutMessage: "Shepherd did not reply in time", codedResultsFail: false)
                 guard let answer = reply["answer"] as? [String: Any], let lookedAt = answer["lookedAt"] as? [String: Any],

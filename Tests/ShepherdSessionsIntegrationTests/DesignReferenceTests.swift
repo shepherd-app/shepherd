@@ -1415,6 +1415,36 @@ extension DesignReferenceIntegrationTests {
         }
     }
 
+    @Test func nativeShowTreatsOnlyNullSelectorsAsOmitted() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.setDesignsServed(true)
+        let g = try await granted(h, element: nil)
+        let agent = g.pi.agent.id
+        let held = grants(h, agent)
+        let sent = try #require(held.first?.payload)
+        let host = HostSocket(path: h.socketPath, agentID: agent.rawValue)
+        defer { host.close() }
+        let tools = ShepherdTools.available(environment: ["SHEPHERD_DESIGN_TOOLS": "1", "SHEPHERD_DESIGN_REFS": "granted"])
+        let show = try #require(tools.first { $0.name == "design_show" })
+        let ref = g.ref, designID = g.design.rawValue, path = Self.board.rawValue
+        let pinned = try await blocking { try show.call(["ref": ref, "designID": NSNull(), "path": NSNull()], host) }
+        let current = try await blocking { try show.call(["ref": NSNull(), "designID": designID, "path": path], host) }
+        guard case .text(let pinnedText) = pinned.first, case .text(let currentText) = current.first else {
+            Issue.record("missing board receipts"); return
+        }
+        #expect(pinnedText.hasPrefix(NativeThreadMessage.boardReceipt(sent, text: "")))
+        #expect(currentText.contains("at revision") && !currentText.contains(sent.uuidString))
+        await #expect(throws: ToolFailure.self) {
+            try await blocking { try show.call(["ref": ref, "designID": designID, "path": path], host) }
+        }
+        await #expect(throws: ToolFailure.self) {
+            try await blocking { try show.call(["ref": false, "designID": designID, "path": path], host) }
+        }
+        #expect(grants(h, agent) == held)
+        #expect(copies(h, agent).count == 2)
+    }
+
     @Test func targetedShowChecksAccessAndLeavesProposalsPending() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
