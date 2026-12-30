@@ -195,4 +195,82 @@ struct ThreadBoardExplorerTests {
         board.proposal = .init(kind: .change, state: .added, baseSHA: "previous")
         #expect(board.isExplorable(with: read))
     }
+
+    private func verifiedBundle(agent: AgentID, copy: UUID,
+                                proposal: DesignReferencePayload.Proposal? = nil) -> ThreadBoardSnapshot {
+        let ref = DesignReference(designID: DesignID(rawValue: "checkout"), board: path, revision: 13)!
+        var payload = DesignReferencePayload(id: copy, agentID: agent, reference: ref, design: "Checkout",
+                                             revision: 13, capturedAt: 0, width: 320, height: 180,
+                                             source: .init(name: DesignReferenceFileNames.source(ref), bytes: source.utf8.count))
+        payload.proposal = proposal
+        let digest = FleetHash(of: Data(source.utf8)).hex
+        if proposal != nil {
+            payload.sourceSHA = digest
+        } else {
+            payload.boardSHA = digest
+            payload.sourceSHA = digest
+        }
+        let files = DesignExportFiles(index: DesignIndex(title: nil, boards: [path: .init(x: 0, y: 0, w: 320, h: 180)], order: [path]),
+                                      boards: [path], members: [path], sources: [path: source])
+        return ThreadBoardSnapshot(payload: payload, files: files, verifiedFiles: true)
+    }
+
+    @MainActor @Test func designShowCopyResolvesToInteractiveSnapshotInOrdinaryAndLeadChats() async {
+        // design_show(designID, path) names a kept copy with no prior reference: fresh chips
+        // whose only knowledge is what the reader serves. An ordinary chat and a lead chat
+        // take the same path, and what comes back draws live: the board's exact source bytes
+        // with a size the explorer accepts, not just a PNG.
+        let ordinary = AgentID()
+        let lead = AgentID()
+        let ordinaryCopy = UUID()
+        let leadCopy = UUID()
+        let ordinaryChips = DesignReferenceChips(agentID: ordinary, io: .init(boardSnapshot: { id in
+            id == ordinaryCopy ? verifiedBundle(agent: ordinary, copy: ordinaryCopy) : nil
+        }))
+        let leadChips = DesignReferenceChips(agentID: lead, io: .init(boardSnapshot: { id in
+            id == leadCopy ? verifiedBundle(agent: lead, copy: leadCopy) : nil
+        }))
+        #expect(ordinaryChips.boards.isEmpty && leadChips.boards.isEmpty)
+        for (chips, agent, copy) in [(ordinaryChips, ordinary, ordinaryCopy), (leadChips, lead, leadCopy)] {
+            guard let snapshot = await chips.readBoardSnapshot(agentID: agent, copyID: copy) else {
+                #expect(Bool(false), "a kept copy resolves")
+                continue
+            }
+            #expect(snapshot.verifiedFiles)
+            #expect(snapshot.files.sources[path]?.utf8.elementsEqual(source.utf8) == true)
+            let pin = ThreadBoardSnapshot.Pin(agent: agent, copy: copy, reference: snapshot.payload.reference)
+            #expect(snapshot.validatedSize(for: pin) == CGSize(width: 320, height: 180))
+        }
+    }
+
+    @MainActor @Test func snapshotReaderKeepsRevocationAndIsolation() async {
+        // Showing grants no new access: another thread's copy, a revoked grant and an
+        // unknown copy all answer nil so the explorer draws the picture.
+        let agent = AgentID()
+        let copy = UUID()
+        let chips = DesignReferenceChips(agentID: agent, io: .init(boardSnapshot: { id in
+            id == copy ? verifiedBundle(agent: agent, copy: copy) : nil
+        }))
+        #expect(await chips.readBoardSnapshot(agentID: agent, copyID: UUID()) == nil)
+        #expect(await chips.readBoardSnapshot(agentID: AgentID(), copyID: copy) == nil)
+        let revoked = DesignReferenceChips(agentID: agent, io: .init(boardSnapshot: { _ in nil }))
+        #expect(await revoked.readBoardSnapshot(agentID: agent, copyID: copy) == nil)
+    }
+
+    @MainActor @Test func pendingDraftResolvesToInteractiveSnapshot() async {
+        // A draft carries no boardSHA: its capture hash stands in, and the bundle still
+        // draws live while it waits to be added.
+        let agent = AgentID()
+        let copy = UUID()
+        let chips = DesignReferenceChips(agentID: agent, io: .init(boardSnapshot: { _ in
+            verifiedBundle(agent: agent, copy: copy, proposal: .init(kind: .draft))
+        }))
+        guard let snapshot = await chips.readBoardSnapshot(agentID: agent, copyID: copy) else {
+            #expect(Bool(false), "a kept draft resolves")
+            return
+        }
+        #expect(snapshot.payload.boardSHA == nil)
+        let pin = ThreadBoardSnapshot.Pin(agent: agent, copy: copy, reference: snapshot.payload.reference)
+        #expect(snapshot.validatedSize(for: pin) == CGSize(width: 320, height: 180))
+    }
 }
