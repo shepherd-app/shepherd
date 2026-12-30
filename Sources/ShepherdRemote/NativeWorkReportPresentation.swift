@@ -40,13 +40,21 @@ public func nativeWorkReportsTitle(_ reports: [NativeWorkReport]) -> String {
 }
 
 extension NativeUserBubble {
-    /// What Copy and a drag take: a message's words, or the reports it carries without the host's framing.
+    /// What Copy and a drag take: a message's words, the reports it carries without the host's
+    /// framing, or another agent's words with whose they are.
     public var copyText: String {
-        workReports.isEmpty ? text : workReports.map { "\($0.workLabel) \($0.title)\n\($0.body)" }.joined(separator: "\n\n")
+        if !workReports.isEmpty { return workReports.map { "\($0.workLabel) \($0.title)\n\($0.body)" }.joined(separator: "\n\n") }
+        if let agentMessage { return agentMessage.copyText }
+        return text
     }
 }
 
 extension NativeQueuedMessage {
+    // PROTOCOL (W532): when `agentMessage` lands, an item carrying one is read-only like a
+    // delivery (`isEditable` gains `&& agentMessage == nil`), reads as its card's title
+    // (`queueLine`), and stays in this thread (`canRunInSubagent` gains the same). Its text
+    // is another agent's delivered words: an edit would turn them into the person's.
+
     /// Whether Up next offers Edit: a person's message still waiting. What threads reported is read-only, since its text is the
     /// host's framing and an edit would turn it into the person's words.
     public var isEditable: Bool { state == .queued && workReports.isEmpty }

@@ -542,6 +542,7 @@ struct ThreadTranscript: View {
                 .environment(\.compactionExpansion, store.compactions)
                 .environment(\.turnErrorExpansion, store.errors)
                 .environment(\.workReportExpansion, store.workReports)
+                .environment(\.agentMessageExpansion, store.agentMessages)
             }
             // The bar is a hard edge: the soft fade left the turns' words legible through the title and its status line as they scrolled
             // under it (the boards' thread starts below its header).

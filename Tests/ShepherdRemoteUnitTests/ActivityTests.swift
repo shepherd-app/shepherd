@@ -560,6 +560,7 @@ struct TurnPresentationTests {
             case .retrying: "retrying"
             case .steer(_, let text, _, _, _): "steer:" + text
             case .workReports(_, let reports, _): "reports:\(reports.count)"
+            case .agentMessages(_, let messages, _): "agents:\(messages.count)"
             case .compaction(let row): "compaction:" + row.title
             case .question(let row): "question:" + row.question
             }

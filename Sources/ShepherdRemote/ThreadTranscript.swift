@@ -8,6 +8,8 @@ public enum ThreadTranscript {
         if !message.workReports.isEmpty {
             return "reports: " + nativeUserBubbles(message).map(\.copyText).joined(separator: "\n\n")
         }
+        // PROTOCOL (W532): a message with `agentMessage` copies as "agent: " plus the
+        // bubble's copy text, attributing the words to their sender.
         let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : "\(message.role): \(text)"

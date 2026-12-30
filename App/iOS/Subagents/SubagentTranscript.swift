@@ -271,6 +271,8 @@ private struct SubagentTurnItem: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
         case .workReports(_, let reports, let sentAt):
             WorkReportCard<SHCodeBlock>(reports: reports, at: sentAt).equatable()
+        case .agentMessages(_, let messages, let sentAt):
+            AgentMessageCard<SHCodeBlock>(messages: messages, at: sentAt).equatable()
         case .compaction(let row):
             CompactionItem(row: row)
         case .question(let row):

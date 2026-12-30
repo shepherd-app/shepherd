@@ -17,16 +17,18 @@ public enum NativeAgentMessageKind: Equatable, Hashable, Sendable {
     case gone
 }
 
-/// What an agent-message card draws. Standalone inputs mirroring the forthcoming host API:
-/// the agreed `ShepherdProtocol.NativeAgentMessage` (`senderID`, `senderName`, `body`) plus
-/// the card's `kind` and sender `reference` (both host metadata, still to be sourced). When
-/// the API lands, the card takes the protocol type and this goes away; the rules below move
-/// onto it unchanged.
+/// What an agent-message card draws: the presentation model over the host's
+/// `ShepherdProtocol.NativeAgentMessage` (`senderID`, `senderName`, `body`,
+/// `isSteer: Bool?`, `reference: String?`). The boundary maps `isSteer == true` to `.steer`
+/// and anything else to `.note`; `.gone` is set only from the explicit verified
+/// closed-before-summary event once the host defines it, never from a missing sender or an
+/// unresolvable thread. A missing sender only suppresses Open thread; the delivered body
+/// always shows.
 public struct NativeAgentMessageContent: Equatable, Hashable, Sendable {
     /// The sender's thread, when it is one this client could open.
     public var senderID: String?
     public var senderName: String
-    /// The sender's original words, untrusted prose. Empty when `kind` is `gone`: nothing arrived.
+    /// The sender's original words, untrusted prose.
     public var body: String
     public var kind: NativeAgentMessageKind
     /// The sender's short reference as the host knows it ("W525"), shown ahead of the name. Nil
@@ -39,6 +41,11 @@ public struct NativeAgentMessageContent: Equatable, Hashable, Sendable {
         self.body = body
         self.kind = kind
         self.reference = reference
+    }
+
+    /// The protocol boundary's mapping: only a trusted steer reads as one.
+    public init(senderID: String?, senderName: String, body: String, isSteer: Bool?, reference: String?) {
+        self.init(senderID: senderID, senderName: senderName, body: body, kind: isSteer == true ? .steer : .note, reference: reference)
     }
 }
 
@@ -61,17 +68,18 @@ extension NativeAgentMessageContent {
     }
 
     /// The words the open row shows. A message whose thread closed before its summary arrived
-    /// shows the card's fixed copy instead: there is no original body to show.
+    /// shows the card's fixed copy instead: nothing arrived to show. A body that did arrive is
+    /// never replaced, whatever the kind.
     public var shownBody: String {
-        guard kind == .gone else { return body }
+        if !body.isEmpty || kind != .gone { return body }
         let who = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
         return "The \(who.isEmpty ? "agent" : who) finished, but its thread was closed before the summary arrived. What is shown here is all this chat received."
     }
 
     /// The collapsed row's line: the message's first words, same rules as a work report's. A
-    /// closed thread reads as what happened to it.
+    /// closed thread with nothing to show reads as what happened to it.
     public var previewLine: String {
-        kind == .gone ? "Its thread closed before the summary arrived." : nativePreviewLine(body)
+        body.isEmpty && kind == .gone ? "Its thread closed before the summary arrived." : nativePreviewLine(body)
     }
 
     /// The message as Markdown blocks. The body is opaque: a pasted "[from:" prefix is content, never a header.

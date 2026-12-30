@@ -132,6 +132,7 @@ public enum NativeMountedCost {
         case .steer(_, let text, _, _, _): line + text.utf8.count * textByte
         // Closed until pressed, as an activity line is.
         case .workReports(_, let reports, _): reports.count * 2 * line
+        case .agentMessages(_, let messages, _): messages.count * 2 * line
         case .thinking, .note, .goalRecord, .hook, .error, .retrying, .compaction, .question: line
         }
     }
@@ -163,6 +164,8 @@ public enum NativeMountedCost {
         for message in turn.messages {
             let returned = message.workReports.count
             if returned > 0 { reports += returned; continue }
+            // PROTOCOL (W532): a message with `agentMessage` costs one closed row
+            // (`reports += 1; continue`), like a report, instead of its bytes below.
             for block in message.blocks where block.kind == .text { bytes += block.text.utf8.count }
         }
         return bytes * textByte + reports * 2 * line

@@ -14,6 +14,11 @@ struct UserTurnTests {
                             timestamp: time, origin: origin)
     }
 
+    /// The turn's bubble blocks, in order.
+    static func bubbles(_ view: UserTurn) -> [UserTurn.Bubble] {
+        view.blocks.compactMap { if case .bubble(let bubble) = $0 { bubble } else { nil } }
+    }
+
     @Test func aDeliveryFromTheQueueShowsEachMessageWithTheTimeItWasSent() throws {
         let parts = [NativeQueuePart(text: "Also cover partial refunds.", sentAt: 1_000_000), NativeQueuePart(text: "Then open a PR.", sentAt: 1_060_000)]
         let turn = try #require(nativeTurns([Self.user("u", "joined", at: 2_000_000, origin: .queue(parts: parts))]).first)
@@ -21,8 +26,8 @@ struct UserTurnTests {
         let view = UserTurn(turn: turn)
 
         #expect(view.fromQueue == 2)
-        #expect(view.bubbles.map(\.text) == parts.map(\.text))
-        #expect(view.bubbles.map(\.caption) == parts.map { nativeClockText($0.sentAt) })
+        #expect(Self.bubbles(view).map(\.text) == parts.map(\.text))
+        #expect(Self.bubbles(view).map(\.caption) == parts.map { nativeClockText($0.sentAt) })
     }
 
     @Test func aSentMessageShowsItsOwnTimeAndAnUnreadSendWaitsAt70Percent() throws {
@@ -31,7 +36,7 @@ struct UserTurnTests {
         let view = UserTurn(turn: turn)
 
         #expect(view.fromQueue == nil)
-        #expect(view.bubbles.map(\.caption) == [nativeClockText(3_000_000), nil])
-        #expect(view.bubbles.map(\.pending) == [false, true])
+        #expect(Self.bubbles(view).map(\.caption) == [nativeClockText(3_000_000), nil])
+        #expect(Self.bubbles(view).map(\.pending) == [false, true])
     }
 }

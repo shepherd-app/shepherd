@@ -463,7 +463,8 @@ struct DesignReferenceThreadTests {
                                           timestamp: 1_000, designReferences: [record])
         let turn = try #require(nativeTurns([message]).first)
         let view = UserTurn(turn: turn)
-        #expect(view.bubbles.map(\.text) == ["Build this."] && view.bubbles.first?.references == [record])
+        let bubbles = view.blocks.compactMap { if case .bubble(let bubble) = $0 { bubble } else { nil } }
+        #expect(bubbles.map(\.text) == ["Build this."] && bubbles.first?.references == [record])
     }
 
     @Test func theLookedAtLineOpensToWhatTheAgentGot() {
