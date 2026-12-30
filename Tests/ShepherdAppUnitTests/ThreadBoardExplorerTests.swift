@@ -1,3 +1,4 @@
+import DesignSurfaceKit
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
@@ -7,7 +8,7 @@ import Testing
 @Suite("Pinned thread board explorer")
 struct ThreadBoardExplorerTests {
     let path = DesignPath("A.dc.html")!
-    let source = "<x-dc>Kept</x-dc>"
+    let source = "\u{FEFF}<x-dc>Kept</x-dc>\r\n"
 
     private func fixture() -> (ThreadBoardSnapshot.Pin, DesignReferencePayload, DesignExportFiles) {
         let ref = DesignReference(designID: DesignID(rawValue: "checkout"), board: path, revision: 13)!
@@ -23,7 +24,7 @@ struct ThreadBoardExplorerTests {
     @Test func acceptsOnlyTheAuthorizedCopy() {
         let (pin, original, files) = fixture()
         func size(_ payload: DesignReferencePayload) -> CGSize? {
-            ThreadBoardSnapshot(payload: payload, files: files).validatedSize(for: pin)
+            ThreadBoardSnapshot(payload: payload, files: files, verifiedFiles: true).validatedSize(for: pin)
         }
         #expect(size(original) == CGSize(width: 320, height: 180))
         var changed = original
@@ -48,14 +49,99 @@ struct ThreadBoardExplorerTests {
     @Test func rejectsSubstitutionAndAllowsKeptProposals() {
         var (pin, payload, files) = fixture()
         files.sources[path] = source.replacingOccurrences(of: "Kept", with: "Live")
-        #expect(ThreadBoardSnapshot(payload: payload, files: files).validatedSize(for: pin) == nil)
+        #expect(ThreadBoardSnapshot(payload: payload, files: files, verifiedFiles: true).validatedSize(for: pin) == nil)
         files.sources[path] = source
         payload.boardSHA = nil
-        #expect(ThreadBoardSnapshot(payload: payload, files: files).validatedSize(for: pin) == nil)
+        #expect(ThreadBoardSnapshot(payload: payload, files: files, verifiedFiles: true).validatedSize(for: pin) == nil)
         for kind in [DesignReferencePayload.Proposal.Kind.change, .draft] {
             payload.proposal = .init(kind: kind, baseSHA: "previous")
-            #expect(ThreadBoardSnapshot(payload: payload, files: files).validatedSize(for: pin) != nil)
+            #expect(ThreadBoardSnapshot(payload: payload, files: files, verifiedFiles: true).validatedSize(for: pin) != nil)
         }
+    }
+
+    @Test func readerMustAttestTheWholeBundleEvenWhenRootMatches() {
+        let (pin, payload, original) = fixture()
+        let imported = DesignPath("Part.dc.html")!
+        var kept = original
+        kept.members.append(imported)
+        kept.sources[imported] = "Kept"
+        kept.support["theme.css"] = Data("Kept".utf8)
+        kept.assets["icon"] = .init(name: "icon.png", data: Data([1]))
+
+        // Simulate the reader's proof with a scratch copy. The explorer must consume
+        // the reader's verdict even when the root digest and revision still match.
+        func accepted(_ files: DesignExportFiles) -> Bool {
+            let proof = files == kept
+            return ThreadBoardSnapshot(payload: payload, files: files, verifiedFiles: proof).validatedSize(for: pin) != nil
+        }
+        #expect(accepted(kept))
+        #expect(ThreadBoardSnapshot(payload: payload, files: kept, verifiedFiles: false).validatedSize(for: pin) == nil)
+        var changed = kept
+        changed.sources[imported] = "Live"
+        #expect(!accepted(changed))
+        changed = kept
+        changed.members.removeLast()
+        #expect(!accepted(changed))
+        changed = kept
+        changed.support["theme.css"] = Data("Live".utf8)
+        #expect(!accepted(changed))
+        changed = kept
+        changed.assets["icon"]?.data = Data([2])
+        #expect(!accepted(changed))
+        changed = kept
+        changed.index.title = "Live"
+        #expect(!accepted(changed))
+    }
+
+    @Test func sameLengthProposalNeedsExactPinnedBytes() {
+        let (pin, original, kept) = fixture()
+        var payload = original
+        payload.boardSHA = nil
+        var changed = kept
+        changed.sources[path] = source.replacingOccurrences(of: "Kept", with: "Live")
+        #expect(changed.sources[path]?.utf8.count == payload.source?.bytes)
+        for kind in [DesignReferencePayload.Proposal.Kind.change, .draft] {
+            payload.proposal = .init(kind: kind)
+            for files in [kept, changed] {
+                let proof = files.sources[path].map { $0.utf8.elementsEqual(source.utf8) } == true
+                let snapshot = ThreadBoardSnapshot(payload: payload, files: files, verifiedFiles: proof)
+                #expect((snapshot.validatedSize(for: pin) != nil) == proof)
+            }
+        }
+    }
+
+    @MainActor @Test func onlyTerminationEndsAnOtherwiseUsableBoard() {
+        #expect(!ThreadBoardSession.endsSession(.problem(.init(phase: "import", message: "Partial render"))))
+        #expect(!ThreadBoardSession.endsSession(.link(path)))
+        #expect(ThreadBoardSession.endsSession(.terminated))
+        #expect(!ThreadBoardSession.hasCapacity(5))
+        #expect(ThreadBoardSession.hasCapacity(4))
+    }
+
+    @MainActor @Test func hungReadTimesOutAndRetryIgnoresLateAnswer() async {
+        let (pin, payload, files) = fixture()
+        let session = ThreadBoardSession()
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        var reply: CheckedContinuation<ThreadBoardSnapshot?, Never>?
+        let first = Task { @MainActor in
+            await session.load(pin, timeout: .zero) { _, _ in
+                await withCheckedContinuation { continuation in
+                    reply = continuation
+                    signal.finish()
+                }
+            }
+        }
+        for await _ in started {}
+        await first.value
+        #expect(session.failed)
+        await session.load(pin) { _, _ in
+            #expect(!session.failed)
+            reply?.resume(returning: ThreadBoardSnapshot(payload: payload, files: files, verifiedFiles: true))
+            session.stop()
+            return nil
+        }
+        #expect(session.view == nil)
+        #expect(!session.failed)
     }
 
     @MainActor @Test func teardownIgnoresLateReadAndMissingCopyFallsBack() async {
@@ -64,7 +150,7 @@ struct ThreadBoardExplorerTests {
         await session.load(pin) { agent, copy in
             #expect(agent == pin.agent && copy == pin.copy)
             session.stop()
-            return ThreadBoardSnapshot(payload: payload, files: files)
+            return ThreadBoardSnapshot(payload: payload, files: files, verifiedFiles: true)
         }
         #expect(session.view == nil)
         #expect(!session.failed)

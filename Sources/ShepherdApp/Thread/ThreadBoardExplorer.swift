@@ -10,6 +10,11 @@ import SwiftUI
 struct ThreadBoardSnapshot: Sendable {
     let payload: DesignReferencePayload
     let files: DesignExportFiles
+    /// Set only by the authorized reader after checking this exact bundle against the
+    /// authoritative pinned copy, including proposal bytes, imports, members, support,
+    /// assets, index and renderSHA where applicable. Never derive this from boardSHA alone
+    /// or accept a verification flag from the wire.
+    let verifiedFiles: Bool
 
     typealias Reader = @MainActor (AgentID, UUID) async -> ThreadBoardSnapshot?
 
@@ -20,17 +25,17 @@ struct ThreadBoardSnapshot: Sendable {
     }
 
     func validatedSize(for pin: Pin) -> CGSize? {
-        guard payload.agentID == pin.agent, payload.id == pin.copy,
+        guard verifiedFiles, payload.agentID == pin.agent, payload.id == pin.copy,
               payload.reference == pin.reference, pin.reference.revision == payload.revision,
               pin.reference.kind == .board, let path = pin.reference.board,
-              files.boards == [path], let source = files.sources[path],
+              files.boards == [path], files.members.contains(path), let source = files.sources[path],
               let file = payload.source, file.name == DesignReferenceFileNames.source(pin.reference),
               file.bytes > 0, file.bytes <= 16 * 1024 * 1024, source.utf8.count == file.bytes,
               let width = payload.width, let height = payload.height,
               width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
         // Drafts and changes have no boardSHA. baseSHA describes the board they replace.
         if let sha = payload.boardSHA {
-            guard FleetHash(of: Data(source.utf8)).hex == sha else { return nil }
+            guard FleetSyncProtocol.hash(Data(source.utf8)) == sha else { return nil }
         } else if payload.proposal == nil {
             return nil
         }
@@ -45,12 +50,13 @@ struct ThreadBoardExplorer: View {
 
     let board: DesignReferenceChips.Board
     let placement: Placement
-    var active = true
+    let active: Bool
     var read: ThreadBoardSnapshot.Reader? = nil
+    @Environment(\.mainWindowVisible) private var visible
     @Environment(\.designReferences) private var references
 
     var body: some View {
-        if active, let references, let copy = board.copy, board.reference.kind == .board,
+        if active, visible, let references, let copy = board.copy, board.reference.kind == .board,
            board.reference.revision != nil, let read {
             let pin = ThreadBoardSnapshot.Pin(agent: references.agentID, copy: copy, reference: board.reference)
             Session(board: board, pin: pin, read: read, inline: placement == .inline)
@@ -103,6 +109,7 @@ struct ThreadBoardExplorer: View {
         let read: ThreadBoardSnapshot.Reader
         let done: (() -> Void)?
         @State private var session = ThreadBoardSession()
+        @State private var retry = 0
         @State private var zoom = SHPictureZoom.fit
         @State private var pan = CGSize.zero
         @State private var panning = false
@@ -143,12 +150,13 @@ struct ThreadBoardExplorer: View {
                         Button("+") { step(true, size: view.boardSize) }.accessibilityLabel("Zoom in")
                         Button(panning ? "Interact" : "Pan") { panning.toggle() }
                     }
+                    if session.failed { Button("Retry") { retry += 1 } }
                     if let done { Button("Done", action: done) }
                 }
                 .buttonStyle(.shBoardLink())
             }
             .clipped()
-            .task { await session.load(pin, read: read) }
+            .task(id: retry) { await session.load(pin, read: read) }
             .onDisappear { session.stop() }
         }
 
@@ -173,6 +181,10 @@ struct ThreadBoardExplorer: View {
             return host
         }
 
+        static func dismantleNSView(_ host: NSView, coordinator: ()) {
+            host.subviews.forEach { $0.removeFromSuperview() }
+        }
+
         func updateNSView(_ host: NSView, context: Context) {
             view.zoom = scale
             view.setFrameOrigin(CGPoint(x: room.width / 2 - view.frame.width / 2 + offset.width,
@@ -186,18 +198,28 @@ final class ThreadBoardSession {
     private(set) var view: DesignBoardView?
     private(set) var failed = false
     private var attempt: UUID?
+    @ObservationIgnored private var pending: Task<ThreadBoardSnapshot?, Never>?
     private static let live = NSHashTable<DesignBoardView>.weakObjects()
 
-    func load(_ pin: ThreadBoardSnapshot.Pin, read: ThreadBoardSnapshot.Reader) async {
+    func load(_ pin: ThreadBoardSnapshot.Pin, timeout: Duration = .seconds(15),
+              read: @escaping ThreadBoardSnapshot.Reader) async {
         stop()
         let token = UUID()
         attempt = token
         failed = false
-        guard let snapshot = await read(pin.agent, pin.copy), attempt == token, !Task.isCancelled,
+        // A transport can ignore cancellation. Bound the wait independently, then
+        // cancel the read and invalidate its token on timeout, retry or disappearance.
+        let request = Task { @MainActor in await read(pin.agent, pin.copy) }
+        pending = request
+        let result = await DesignReferenceChips.within(timeout) { await request.value }
+        guard attempt == token else { return }
+        pending = nil
+        request.cancel()
+        guard let snapshot = result ?? nil, !Task.isCancelled,
               let path = pin.reference.board,
               let size = await Task.detached(priority: .userInitiated, operation: {
                   snapshot.validatedSize(for: pin)
-              }).value, attempt == token, !Task.isCancelled, Self.live.allObjects.count < 5 else {
+              }).value, attempt == token, !Task.isCancelled, Self.hasCapacity(Self.live.allObjects.count) else {
             fail(token)
             return
         }
@@ -205,10 +227,7 @@ final class ThreadBoardSession {
         let board = DesignBoardView(surface: surface, board: path, size: size)
         Self.live.add(board)
         board.onEvent = { [weak self] event in
-            switch event {
-            case .terminated, .problem: self?.fail(token)
-            case .booted, .resized, .link: break
-            }
+            if Self.endsSession(event) { self?.fail(token) }
         }
         do {
             _ = try await board.load(timeout: .seconds(15))
@@ -216,6 +235,16 @@ final class ThreadBoardSession {
             view = board
         } catch {
             fail(token)
+        }
+    }
+
+    static func hasCapacity(_ count: Int) -> Bool { count < 5 }
+
+    static func endsSession(_ event: DesignBoardEvent) -> Bool {
+        switch event {
+        case .terminated: true
+        // A runtime problem can leave a useful, interactive board. load() throws on boot failure.
+        case .problem, .booted, .resized, .link: false
         }
     }
 
@@ -227,6 +256,8 @@ final class ThreadBoardSession {
 
     func stop() {
         attempt = nil
+        pending?.cancel()
+        pending = nil
         view?.onEvent = nil
         view = nil
     }
