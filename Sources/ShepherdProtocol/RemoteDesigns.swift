@@ -49,6 +49,12 @@ extension RemoteProtocol {
     /// The most file bytes one design reply carries: files inline in `boards`, or one piece of a
     /// file or upload. Base64 keeps it well under the 1 MiB frame.
     public static let designChunkBytes = 256 * 1024
+    /// A board explorer snapshot's decoded files stay under this; larger copies fall back to
+    /// their picture.
+    public static let boardSnapshotMaxBytes = 4 * 1024 * 1024
+    /// A snapshot's encoded wire form stays under this. It travels inline while it fits one
+    /// chunk budget, else in bounded `RemoteDesignChunk` pieces; no frame limit moves.
+    public static let boardSnapshotMaxWireBytes = 6 * 1024 * 1024
 }
 
 /// Where a board's files come from when it renders: a design's project files by their path
@@ -199,6 +205,43 @@ public struct RemoteDesignChunk: Codable, Hashable, Sendable {
 
     /// The last piece.
     public var isLast: Bool { offset + data.count >= total }
+}
+
+/// A board explorer snapshot's files on the wire: deterministic JSON (sorted keys, unescaped
+/// slashes), so every chunk of one snapshot slices identical bytes and the reassembled hash
+/// is stable across re-derivations. Sources travel keyed by path string: `sortedKeys` cannot
+/// order `DesignPath`-keyed maps (they encode as flat arrays in dictionary order).
+public enum BoardSnapshotWire: Sendable {
+    private struct WireFiles: Codable {
+        var index: Data
+        var boards: [DesignPath]
+        var members: [DesignPath]
+        var sources: [String: String]
+        var support: [String: Data]
+        var assets: [String: DesignExportFiles.Asset]
+    }
+
+    public static func encode(_ files: DesignExportFiles) throws -> Data {
+        let wire = WireFiles(index: try files.index.encoded(), boards: files.boards, members: files.members,
+                             sources: Dictionary(uniqueKeysWithValues: files.sources.map { ($0.key.rawValue, $0.value) }),
+                             support: files.support, assets: files.assets)
+        let coder = JSONEncoder()
+        coder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try coder.encode(wire)
+    }
+
+    public static func decode(_ data: Data) throws -> DesignExportFiles {
+        let wire = try JSONDecoder().decode(WireFiles.self, from: data)
+        var sources: [DesignPath: String] = [:]
+        for (raw, text) in wire.sources {
+            guard let path = DesignPath(raw) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "bad board path \(raw)"))
+            }
+            sources[path] = text
+        }
+        return DesignExportFiles(index: try DesignIndex.decode(wire.index), boards: wire.boards, members: wire.members,
+                                 sources: sources, support: wire.support, assets: wire.assets)
+    }
 }
 
 /// Several boards written as one change (Tweak's "Every <name>", an undo): the write, each
@@ -391,6 +434,15 @@ public enum RemoteDesignRequest: Codable, Hashable, Sendable {
     /// What a "Looked at…" line says: `aspects` of the copy of `ref` the thread was sent
     /// (`designReferencesCapability`).
     case referenceLookedAt(agentID: AgentID, ref: String, aspects: [DesignReferenceAspect])
+    /// A pinned board's explorer snapshot (`designReferencesCapability`): the kept copy's manifest
+    /// plus its root board and necessary pinned dependencies at the exact pinned revision (a
+    /// proposal's drawn source for the root). Only the authorized thread's own copy; stale,
+    /// revoked, missing or oversized copies fail closed to the picture fallback.
+    case referenceBoardSnapshot(agentID: AgentID, payloadID: UUID)
+    /// One piece of a snapshot too large for one reply (`designReferencesCapability`): the
+    /// encoded files from `offset`, `designChunkBytes` at most. The host re-derives and
+    /// re-authorizes the whole snapshot per piece, so a revocation between pieces aborts.
+    case referenceBoardSnapshotChunk(agentID: AgentID, payloadID: UUID, offset: Int)
     /// A board a host's thread drew (`DesignReferencePayload.Proposal`): add or apply it to the
     /// design (`accept`), or discard it (`designBoardsCapability`). Answered with `referenceKept`.
     case settleBoardProposal(agentID: AgentID, payloadID: UUID, accept: Bool)
@@ -426,7 +478,8 @@ public enum RemoteDesignRequest: Codable, Hashable, Sendable {
              .buildSystem, .importBegin, .importChunk, .importFinish, .importCancel, .gitOpen, .importPrepare, .importConfirm,
              .importDiscard: nil
         case .pinReference(let reference), .referenceFreshness(let reference): reference.designID
-        case .referenceKept, .referencePicture, .referenceLookedAt, .settleBoardProposal, .mentionCatalog: nil
+        case .referenceKept, .referencePicture, .referenceLookedAt, .referenceBoardSnapshot, .referenceBoardSnapshotChunk,
+             .settleBoardProposal, .mentionCatalog: nil
         case .index(let id), .boards(let id, _, _), .file(let id, _, _, _), .asset(let id, _, _), .comments(let id),
              .addComment(let id, _, _), .replyToComment(let id, _, _, _), .resolveComment(let id, _, _, _),
              .writeBoards(let id, _, _), .updateIndex(let id, _, _), .duplicateBoard(let id, _, _), .restoreVersions(let id, _, _),
@@ -460,7 +513,8 @@ public enum RemoteDesignRequest: Codable, Hashable, Sendable {
         case .duplicate, .removeFromRecents: RemoteProtocol.designLifecycleCapability
         case .systemFile, .renameSystem, .duplicateSystem, .deleteSystem, .resyncSystem, .buildSystem, .deleteSystemBuild:
             RemoteProtocol.designSystemsCapability
-        case .pinReference, .referenceKept, .referencePicture, .referenceFreshness, .referenceLookedAt, .mentionCatalog:
+        case .pinReference, .referenceKept, .referencePicture, .referenceFreshness, .referenceLookedAt, .referenceBoardSnapshot,
+             .referenceBoardSnapshotChunk, .mentionCatalog:
             RemoteProtocol.designReferencesCapability
         case .importBegin, .importChunk, .importFinish, .importCancel, .importPrepare, .importConfirm, .importDiscard:
             RemoteProtocol.designImportCapability
@@ -513,6 +567,11 @@ public enum RemoteDesignResult: Codable, Hashable, Sendable {
     case referenceFreshness(DesignReferenceFreshness)
     /// Nil when the thread holds no copy of it.
     case referenceLookedAt(DesignReferenceLookedAt?)
+    /// A pinned board's explorer snapshot (`referenceBoardSnapshot`): the kept copy's manifest
+    /// plus its root and necessary pinned dependencies, inline while the encoded files fit one
+    /// chunk budget, else nil with the files fetched by `referenceBoardSnapshotChunk`. The
+    /// client falls back to the picture on any refusal.
+    case referenceBoardSnapshot(DesignReferencePayload, files: DesignExportFiles?)
     /// An import began (`importBegin`): send its bytes under this id.
     case importStarted(uploadID: UUID)
     case ok

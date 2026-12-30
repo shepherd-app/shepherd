@@ -9502,6 +9502,13 @@ public final class SessionServer: @unchecked Sendable {
         return (payload, folder)
     }
 
+    /// A pinned board's explorer snapshot: the authorized thread's kept copy plus its root and
+    /// necessary pinned dependencies at the exact pinned revision. Nil on any revocation, mismatch,
+    /// eviction, oversize or malformed input; the caller falls back to the picture.
+    public func designBoardSnapshot(agentID: AgentID, payloadID: UUID) async -> (payload: DesignReferencePayload, files: DesignExportFiles)? {
+        await DesignReferenceService(server: self).boardSnapshot(agentID: agentID, payloadID: payloadID, state: state)
+    }
+
     /// How a sent chip stands against its design now (DesignRefStates): current, updated since
     /// (the design's revision now and what changed, from the copy sent), or deleted. Reads off
     /// the main thread and the server's queue.
@@ -9562,9 +9569,16 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func isOrdinaryDesignToolUser(_ agent: Agent) -> Bool {
-        agent.designID == nil && agent.coordinatorFor == nil && !store.state.isDesignAgent(agent)
+        Self.allowsOrdinaryDesignToolUse(agent, in: store.state)
+    }
+
+    /// An ordinary or lead chat with Design access: no design of its own, not a coordinator or a
+    /// design's agent, and interactive (a loop's Solutions thread excepted). Shared by the tool
+    /// gate and the explorer's shown-copy reads so the two can never drift apart.
+    static func allowsOrdinaryDesignToolUse(_ agent: Agent, in state: ShepherdState) -> Bool {
+        agent.designID == nil && agent.coordinatorFor == nil && !state.isDesignAgent(agent)
             // A loop's Solutions thread may draw an option's mockup.
-            && (!Self.unattendedAgentIDs(in: store.state).contains(agent.id) || agent.automationOrigin?.loopStep?.step == .solutions)
+            && (!Self.unattendedAgentIDs(in: state).contains(agent.id) || agent.automationOrigin?.loopStep?.step == .solutions)
     }
 
     /// Server queue: the ordinary thread behind a request that makes designs or design systems

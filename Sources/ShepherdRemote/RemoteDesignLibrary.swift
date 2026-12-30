@@ -201,6 +201,44 @@ public final class RemoteDesignLibrary {
         return data
     }
 
+    /// A pinned board's explorer snapshot (`referenceBoardSnapshot`): the kept copy's manifest
+    /// plus its root and necessary pinned dependencies. Small files ride inline; larger ones
+    /// reassemble from bounded pieces (`referenceBoardSnapshotChunk`) verified for size,
+    /// sequence, identity and whole-hash like a picture, with the copy's manifest re-read
+    /// before use so a revocation between the last piece and use still fails. Throws on any
+    /// refusal; the caller falls back to the picture.
+    public func referenceBoardSnapshot(agentID: AgentID, payloadID: UUID) async throws -> (payload: DesignReferencePayload, files: DesignExportFiles) {
+        guard case .referenceBoardSnapshot(let payload, files: let inline) = try await request(.referenceBoardSnapshot(agentID: agentID, payloadID: payloadID)) else {
+            throw RemoteDesignSource.unexpected
+        }
+        if let inline {
+            return (payload, inline)
+        }
+        var wire = Data()
+        var expected: (sha: String, total: Int)?
+        repeat {
+            guard case .chunk(let piece) = try await request(.referenceBoardSnapshotChunk(agentID: agentID, payloadID: payloadID, offset: wire.count)),
+                  piece.offset == wire.count, piece.total <= RemoteProtocol.boardSnapshotMaxWireBytes,
+                  expected.map({ $0 == (piece.sha256, piece.total) }) ?? true,
+                  !piece.data.isEmpty || piece.total == 0 else {
+                throw RemoteHostClientError.rejected(code: "corrupt", message: "The snapshot didn't arrive whole.")
+            }
+            expected = (piece.sha256, piece.total)
+            wire.append(piece.data)
+        } while wire.count < expected!.total
+        guard FleetSyncProtocol.hash(wire) == expected?.sha else {
+            throw RemoteHostClientError.rejected(code: "corrupt", message: "The snapshot didn't arrive whole.")
+        }
+        let files = try BoardSnapshotWire.decode(wire)
+        // Before use: the copy must still be the one the pieces were cut from.
+        guard case .referenceKept(let fresh, _, _) = try await request(.referenceKept(agentID: agentID, payloadID: payloadID)),
+              fresh.id == payload.id, fresh.reference == payload.reference, fresh.revision == payload.revision,
+              fresh.sourceSHA == payload.sourceSHA, fresh.boardSHA == payload.boardSHA else {
+            throw RemoteHostClientError.rejected(code: "revoked", message: "The snapshot's copy changed mid-read.")
+        }
+        return (payload, files)
+    }
+
     // MARK: The @ picker (design.references.v1)
 
     /// What a host thread's @ picker lists: the host's designs as listed (references named as the

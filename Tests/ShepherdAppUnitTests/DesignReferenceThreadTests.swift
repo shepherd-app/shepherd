@@ -352,6 +352,69 @@ struct DesignReferenceThreadTests {
         #expect(chips.boards.count == 1, "a copy the thread no longer has draws no card")
     }
 
+    @Test func beforeRequiresTheSameBoardRevisionAndHash() throws {
+        let reference = try #require(DesignReference(designID: Self.checkout, board: Self.a, revision: 13))
+        let chips = DesignReferenceChips(agentID: AgentID(), io: .init())
+        var shown = DesignReferenceChips.Board(design: "Checkout", board: "A", meta: [], hasPicture: true, reference: reference)
+        shown.picture = SHReferenceImage(id: "before", image: Image(systemName: "photo"))
+        var change = shown
+        change.proposal = .init(kind: .change, baseSHA: "original")
+        shown.boardSHA = "different"
+        let copy = UUID()
+        chips.seed(boards: [copy: shown])
+        #expect(chips.original(for: change) == nil)
+        shown.boardSHA = "original"
+        shown.reference.revision = 14
+        chips.seed(boards: [copy: shown])
+        #expect(chips.original(for: change) == nil)
+        shown.reference = reference
+        chips.seed(boards: [copy: shown])
+        #expect(chips.original(for: change)?.id == "before")
+
+        let panes = RightPaneState(defaults: ScratchDefaults())
+        let local = SidePaneOwner.local(chips.agentID)
+        let remote = SidePaneOwner.remote(RemoteAgentRef(hostID: UUID(), agentID: chips.agentID))
+        panes.boards = [local: change, remote: shown]
+        panes.maximized.insert(local)
+        panes.forget(local)
+        #expect(panes.boards[local] == nil && panes.maximized.isEmpty)
+        #expect(panes.boards[remote] == shown)
+    }
+
+    @Test func boardNavigationKeepsTheCopyAndSettlementWithItsThread() async throws {
+        let agent = AgentID()
+        let reference = try #require(DesignReference(designID: Self.checkout, board: Self.a, revision: 13))
+        var payload = DesignReferencePayload(agentID: agent, reference: reference, design: "Checkout", revision: 13, capturedAt: 0)
+        payload.proposal = .init(kind: .change, baseSHA: "original")
+        let kept = Locked(payload)
+        var beside: [UUID] = [], full: [UUID] = [], applied: [UUID] = []
+        let io = DesignReferenceChips.IO(
+            payload: { _ in (kept.current, URL(fileURLWithPath: "/nonexistent")) },
+            showBeside: { if let id = $0.copy { beside.append(id) } },
+            fullScreen: { if let id = $0.copy { full.append(id) } },
+            settle: { id, accept in
+                if accept { applied.append(id) }
+                kept.withValue { $0.proposal?.state = .added }
+            })
+        let chips = DesignReferenceChips(agentID: agent, io: io)
+        let other = DesignReferenceChips(agentID: AgentID(), io: io)
+        await other.loadBoard(payload.id)
+        await chips.loadBoard(UUID())
+        #expect(other.boards.isEmpty && chips.boards.isEmpty)
+        await chips.loadBoard(payload.id)
+        let board = try #require(chips.boards[payload.id])
+        #expect(board.designTarget == nil && board.comparison(in: chips) != nil)
+        chips.io.showBeside(board)
+        chips.io.fullScreen(board)
+        #expect(beside == [payload.id] && full == beside)
+        #expect(await chips.settle(payload.id, accept: true) == nil)
+        _ = await chips.settle(payload.id, accept: true)
+        _ = await other.settle(payload.id, accept: true)
+        #expect(applied == [payload.id])
+        #expect(chips.boards[payload.id]?.designTarget == reference.unpinned)
+        #expect(chips.boards[payload.id]?.reference == reference)
+    }
+
     /// ThreadBoardDraft: a drawn board is never stale, its card offers Discard and Add to design,
     /// and settling it reads the copy again; a refusal comes back as words for the card.
     @Test func aDrawnBoardSettlesFromItsCard() async throws {
