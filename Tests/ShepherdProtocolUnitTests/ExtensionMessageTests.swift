@@ -399,6 +399,11 @@ struct ExtensionMessageTests {
          .orchestrator(id: 9, agent: agent, request: .dispatch(work: [.init(title: "Fix", brief: "Do it")]))),
         (#"{"type":"orchestrator","id":10,"agentID":"a1","request":{"dispatch":{"work":[{"title":"Fix","brief":"Do it","baseBranch":"origin/nightly"}]}}}"#,
          .orchestrator(id: 10, agent: agent, request: .dispatch(work: [.init(title: "Fix", brief: "Do it", baseBranch: "origin/nightly")]))),
+        // A review decision the lead writes: an older one names no link, a hold names the work it waits on.
+        (#"{"type":"orchestrator","id":11,"agentID":"a1","request":{"review":{"work":2,"head":"abc","action":"verifying","evidence":"Running suite"}}}"#,
+         .orchestrator(id: 11, agent: agent, request: .review(work: 2, head: "abc", action: .verifying, evidence: "Running suite"))),
+        (#"{"type":"orchestrator","id":12,"agentID":"a1","request":{"review":{"work":2,"head":"abc","action":"verifying","evidence":"Waiting","waitingOn":5}}}"#,
+         .orchestrator(id: 12, agent: agent, request: .review(work: 2, head: "abc", action: .verifying, evidence: "Waiting", waitingOn: 5))),
         (#"{"type":"createAutomation","id":1,"name":"pr-watch #4821","prompt":"Watch the PR.","cwd":"/tmp/repo"}"#,
          .createAutomation(id: 1, name: "pr-watch #4821", prompt: "Watch the PR.", cwd: "/tmp/repo", enabled: true, start: true)),
         // What the panes extension's triggerSettings() writes.

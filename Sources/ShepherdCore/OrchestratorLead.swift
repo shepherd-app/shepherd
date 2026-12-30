@@ -352,6 +352,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         if work[index].state == .waiting || work[index].state == .needsYou {
             work[index].set(.working, "", at: work[index].updatedAt)
             updates.removeAll { $0.work == id }
+            rearmVerificationWaiters(of: id, at: work[index].updatedAt)
         }
         if let model { work[index].model = model }
         work[index].brief = nil
@@ -366,6 +367,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].brief = nil
         work[index].set(.done, OrchestratorUpdate.commandHandled, at: now)
         tell(work[index].id, .finished, OrchestratorUpdate.commandHandled, at: now)
+        rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
     public mutating func couldNotStart(_ id: Int, thread: AgentID, _ reason: String, keepThread: Bool = false, at now: Date) {
@@ -383,12 +385,14 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
         work[index].set(.failed, reason, at: now)
         tell(id, .failed, reason, at: now)
+        rearmVerificationWaiters(of: id, at: now)
     }
 
     public mutating func refusePlacement(_ id: Int, _ reason: String, at now: Date) {
         guard !stopped, let index = index(id), work[index].state == .waiting else { return }
         work[index].set(.failed, reason, at: now)
         tell(id, .failed, reason, at: now)
+        rearmVerificationWaiters(of: id, at: now)
     }
 
     /// A delivered follow-up is not evidence of a running turn.
@@ -398,6 +402,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         if work[index].state == .failed { work[index].brief = nil } // Legacy retained failures.
         work[index].set(.waiting, detail, at: now)
         updates.removeAll { $0.work == work[index].id }
+        rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
     /// Confirmed turn activity.
@@ -408,6 +413,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].brief = nil
         work[index].set(.working, "", at: now)
         updates.removeAll { $0.work == id }
+        rearmVerificationWaiters(of: id, at: now)
     }
 
     /// Reserve capture before delivery, without reopening work or discarding earlier news on refusal.
@@ -491,10 +497,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             work[index].retirementIssue = missing
             work[index].reportDigests = []
             tell(work[index].id, .needsYou, missing, at: now)
+            rearmVerificationWaiters(of: work[index].id, at: now)
             return true
         }
         work[index].awaitingMergedTurn = nil
         tell(work[index].id, .finished, result, at: now)
+        rearmVerificationWaiters(of: work[index].id, at: now)
         return true
     }
 
@@ -502,6 +510,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].state == .working else { return }
         work[index].set(.failed, OrchestratorWork.firstLine(reason), at: now)
         tell(work[index].id, .failed, reason, at: now)
+        rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
     /// The host verified the thread's branch carries `commit` beyond what it started from. What follows it may start.
@@ -521,6 +530,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].updatedAt = now
         tell(work[index].id, .failed,
              "W\(work[index].id) “\(work[index].title)” no longer has its verified commit on its branch, so work after it is held. Have it commit and push again, or dispatch new work from its branch.", at: now)
+        rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
     /// Its branch is really called `name` now (renamed outside Shepherd): the record follows it, so verification and
@@ -537,6 +547,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard let index = work.firstIndex(where: { $0.threadID == thread }), [.working, .waiting, .failed].contains(work[index].state) else { return }
         work[index].set(.needsYou, OrchestratorWork.firstLine(reason), at: now)
         if tellLead { tell(work[index].id, .needsYou, reason, at: now) }
+        rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
     /// Its thread works again after a question was answered or a limit passed.
@@ -547,6 +558,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         invalidateReview(of: work[index].id)
         work[index].brief = nil
         work[index].set(.working, "", at: now)
+        rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
     /// No sign of life for a while. Said once per stretch of work.
@@ -594,6 +606,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             }
         }
         work[index].pullRequest = seen
+        rearmVerificationWaiters(of: work[index].id, at: now)
         guard seen.merged, work[index].state != .merged else { return false }
         // A GitHub observation is not a receipt for the worker's final message.
         if work[index].state == .working { work[index].awaitingMergedTurn = true }
@@ -623,6 +636,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
         guard next != item.pullRequest else { return false }
         work[i].pullRequest = next
+        rearmVerificationWaiters(of: work[i].id, at: now)
         if next?.merged == true {
             work[i].set(.merged, "", at: now)
             trim()
@@ -660,6 +674,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
         updates.removeAll { $0.work == id && ($0.kind != .finished || work[index].placement?.remote != nil) }
+        rearmVerificationWaiters(of: id, at: now)
         trim()
     }
 
@@ -713,6 +728,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].reviewOperations = nil
         work[index].reviewSending = nil
         if work[index].state.isOpen { work[index].set(.stopped, "Its thread was deleted", at: now) }
+        rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
     /// Stops everything: waiting work never starts. Returns the threads to stop.

@@ -24,6 +24,10 @@ enum OrchestratorText {
         let stage = lead.reviewStage(for: item.id, agents: agents)
         var parts = ["W\(item.id) \(item.title)", stage?.rawValue ?? (item.isPending ? "pending" : word(item.state))]
         if let mark = item.reviewMark ?? item.settledReview { parts.append("Lead: \(mark.action.rawValue): \(mark.evidence)") }
+        if let mark = item.reviewMark, mark.action == .verifying, let waitingOn = mark.waitingOn {
+            let state = lead[waitingOn].map { word($0.state) } ?? "cleared"
+            parts.append("Waiting on W\(waitingOn) (\(state))")
+        }
         if let head = item.pullRequest?.head { parts.append("head \(head)") }
         if let pull = item.pullRequest { parts.append("checks: \(pull.checks?.rawValue ?? "unknown")") }
         if item.pullRequest?.availability == .draft { parts.append("draft") }
@@ -75,6 +79,10 @@ enum OrchestratorText {
         if let branch = item.branch { lines.append("Branch: \(branch)") }
         if let url = item.pullRequest?.url { lines.append("Pull request: \(url)") }
         if let thread = item.threadID { lines.append("Thread: \(thread.rawValue)") }
+        if let waitingOn = item.reviewMark?.waitingOn, item.reviewMark?.action == .verifying {
+            let state = lead[waitingOn].map { Self.word($0.state) } ?? "cleared"
+            lines.append("Verification waits on W\(waitingOn) (\(state)). Re-mark when it settles; nothing continues on its own.")
+        }
         if item.reviewArchive != nil {
             let label = item.reportDigests == nil ? "Review reports" : "Reports"
             lines.append("\(label): orchestrator_status(work: \(item.id), report: \(firstReport ?? 1)) to read from the beginning.")

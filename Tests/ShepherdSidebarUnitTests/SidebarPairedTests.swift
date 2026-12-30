@@ -371,6 +371,57 @@ struct SidebarPairedTests {
         #expect(rows.first?.displayedSubtitle?.ownLine == true)
     }
 
+    @Test func verificationHoldNamesItsDependencyAndState() throws {
+        let now = Date(timeIntervalSince1970: 1)
+        let space = SpaceID()
+        var lead = Agent(name: "Release", spaceID: space, tabID: TabID(), paneID: PaneID(), status: .done)
+        var record = OrchestratorLead()
+        var children: [Agent] = []
+        for name in ["Change", "Other", "Worker"] {
+            let id = try record.add(.init(title: name, brief: "Work", spaceID: space), at: now)
+            var child = Agent(name: name, spaceID: space, tabID: TabID(), paneID: PaneID(),
+                              status: name == "Worker" ? .working : .done)
+            child.startedBy = StartedBy(agentID: lead.id, agentTitle: lead.name, at: Double(id), depth: 1)
+            children.append(child)
+            _ = record.claim(id, thread: child.id, branch: name, at: now)
+            _ = record.started(id, thread: child.id, model: nil)
+            if name != "Worker" {
+                record.turnEnded(child.id, text: "Opened", pullRequest: .init(
+                    number: 1450 + id, url: name, merged: false, head: "abc", checks: .absent, availability: .open), at: now)
+            }
+        }
+        try record.markReview(1, head: "abc", action: .verifying, evidence: "Waiting", waitingOn: 3, at: now)
+        try record.markReview(2, head: "abc", action: .verifying, evidence: "Suite", at: now)
+        func outcome(dependency: OrchestratorWork?) throws -> (text: String, tone: SHSidebarRow.Subtitle.Tone)? {
+            SidebarDerivation.outcome(try #require(record[1]), stage: record.reviewStage(for: 1, agents: []), dependency: dependency)
+        }
+        #expect(try outcome(dependency: record[3])?.text == "Waiting on W3 · #1451")
+        #expect(try outcome(dependency: record[3])?.tone == .quiet)
+        #expect(SidebarDerivation.summary(record, agents: []) == ["1 verifying", "1 waiting on W3", "1 working"])
+        lead.orchestrator = record
+        let rows = SidebarDerivation.lists(SidebarSource(local: ShepherdState(agents: [lead] + children))).orchestrators
+        #expect(rows.first { $0.title == "Change" }?.displayedSubtitle?.text == "Waiting on W3 · #1451")
+        #expect(rows.first { $0.title == "Change" }?.displayedSubtitle?.tone == .quiet)
+        #expect(rows.first?.displayedSubtitle?.text == "1 verifying")
+        // A failed, settled or cleared dependency reads as such, and wants the lead's attention.
+        record.turnFailed(children[2].id, "Host lost", at: now)
+        #expect(try outcome(dependency: record[3])?.text == "Waiting on W3 · failed · #1451")
+        #expect(try outcome(dependency: record[3])?.tone == .attention)
+        let settledThread = AgentID()
+        let settled = try record.add(.init(title: "Settled", brief: "Work", spaceID: space), at: now)
+        _ = record.claim(settled, thread: settledThread, branch: "settled", at: now)
+        _ = record.started(settled, thread: settledThread, model: nil)
+        record.turnEnded(settledThread, text: "Opened", pullRequest: .init(
+            number: 1459, url: "settled", merged: false, head: "shead", checks: .passed, availability: .open), at: now)
+        record.pullRequestSeen(settledThread, .init(number: 1459, url: "settled", merged: true, head: "shead",
+                                                   checks: .passed, availability: .open), at: now)
+        try record.markReview(1, head: "abc", action: .verifying, evidence: "Waiting", waitingOn: settled, at: now)
+        #expect(try outcome(dependency: record[settled])?.text == "Waiting on W\(settled) · merged · #1451")
+        #expect(try outcome(dependency: record[settled])?.tone == .attention)
+        #expect(try outcome(dependency: nil)?.text == "Waiting on W\(settled) · cleared · #1451")
+        #expect(try outcome(dependency: nil)?.tone == .attention)
+    }
+
     private func branch(_ states: [OrchestratorWork.State]) throws -> [Agent] {
         var lead = agent("lead", .working)
         var record = OrchestratorLead()
