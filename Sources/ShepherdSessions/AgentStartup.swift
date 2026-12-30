@@ -94,6 +94,12 @@ extension RPCThreadState {
             arm()
         }
 
+        // An empty reviewed set retains its operation ID for the pane binding
+        // check, but no opening will be dispatched to acknowledge a turn.
+        private var awaitsOpening: Bool {
+            openingID != nil && retry?.held.operations?.isEmpty != true
+        }
+
         func dialogsChanged(_ dialogs: [NativeThreadDialog]) {
             let human = dialogs.contains { $0.unavailable == nil }
             guard human != waiting else { return }
@@ -103,7 +109,7 @@ extension RPCThreadState {
                 events.yield(.needsInput)
             } else {
                 events.yield(.pending)
-                if served && openingID == nil { finish(.ready) } else { arm() }
+                if served && !awaitsOpening { finish(.ready) } else { arm() }
             }
         }
 
@@ -114,7 +120,7 @@ extension RPCThreadState {
         func ready() {
             served = true
             guard !waiting else { return }
-            if openingID == nil { finish(.ready) } else { arm() }
+            if !awaitsOpening { finish(.ready) } else { arm() }
         }
 
         func permits(_ operation: UUID) -> Bool {

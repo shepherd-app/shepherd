@@ -1065,9 +1065,12 @@ struct OrchestratorFleetTests {
         #expect(disk?.unreadOpenings == [authorized.entry.id, review.entry.id])
     }
 
-    @Test(arguments: [false, true])
-    func revokedHeldSendStaysDroppedAcrossPiRestart(keepLocal: Bool) async throws {
-        try await retryHeldSends(keepLocal: keepLocal)
+    @Test func revokedHeldSendStaysDroppedAcrossPiRestart() async throws {
+        try await retryHeldSends(keepLocal: true)
+    }
+
+    @Test func revokedHeldSendStaysDroppedAcrossPiRestartWithoutSurvivors() async throws {
+        try await retryHeldSends(keepLocal: false)
     }
 
     enum BindingFailure: Sendable { case rename, stop }
@@ -1287,6 +1290,21 @@ struct OrchestratorFleetTests {
         #expect(messages(containing: "g1 local held", in: rebound) == keepLocal)
         #expect(!messages(containing: "g1 revoked held", in: rebound))
 
+        if !keepLocal {
+            // An empty reviewed set has no opening whose turn could finish startup.
+            // Require real handoff eligibility before accepting any new input.
+            try await Fleet.wait("bound owner can hand off") {
+                server.queue.sync {
+                    guard server.makeHandoff() != nil else { return false }
+                    server.abandonHandoff()
+                    return true
+                }
+            }
+            #expect(server.queue.sync {
+                guard let thread = server.rpcThread(forAgent: owner) else { return false }
+                return thread.session.id == bound && thread.isServable && thread.startup == nil
+            })
+        }
         server.queue.sync { server.checkpointHandoffSessions() }
         #expect(try coldRead()?.pending.contains { $0.entry.id == revokedOp } != true)
         // An omitted operation must not return through recovery as a queued
