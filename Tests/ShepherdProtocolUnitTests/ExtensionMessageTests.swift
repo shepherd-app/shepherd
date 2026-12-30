@@ -56,14 +56,14 @@ struct ExtensionMessageTests {
              .loopList, .loopRead, .loopSignal, .createLoop, .updateLoop, .loopPick, .loopSuggest, .loopOptions, .loopReflect, .loopMetric, .loopNote,
              .designList, .designRead, .designWriteBoard, .designEditBoard, .designUpdateIndex, .designComments, .designCommentReply,
              .designEditBoards, .designSearch, .designCheckpoint, .designRender, .designExport, .designExtract,
-             .designSystemRead, .designSystemWrite, .designProposeComments, .designGet, .designNote, .designPropose,
+             .designSystemRead, .designSystemWrite, .designProposeComments, .designShow, .designGet, .designNote, .designPropose,
              .designCreate, .designSystemList, .designSystemCreate,
              .projectPublish, .projectContext, .orchestrator, .projectRuntime, .helloBrowser, .browser, .registerProject, .refreshProjects, .addChildProject, .editProject, .deleteProject,
              .fleetListHosts, .fleetDispatch, .fleetDispatchStatus, .fleetDispatchMessage, .fleetDispatchCancel, .fleetDispatchClose, .fleetDispatchRename, .fleetListDispatches:
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 96
+    static let caseCount = 97
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -249,6 +249,8 @@ struct ExtensionMessageTests {
         .designProposeComments(id: 28, agentID: agent, designID: design, call: "toolu_01",
                                proposals: [DesignMarkupProposal(element: "A-phone.dc.html#31:1/1/2", text: "Thicker bars on phone."),
                                            DesignMarkupProposal(element: "not an id", text: "Counts “here” too?")]),
+        .designShow(id: 36, agentID: agent, designID: design, path: "A.dc.html", source: nil, title: nil),
+        .designShow(id: 37, agentID: agent, designID: design, path: nil, source: "<x-dc></x-dc>", title: "B"),
         .designGet(id: 29, agentID: agent, reference: "shepherd-design-ref://local/d1/flows%2FCart.dc.html#12:0/1@7", what: "element"),
         .designGet(id: 32, agentID: agent, reference: "shepherd-design-ref://local/d1@7", what: "image"),
         .designNote(id: 33, agentID: agent, reference: "shepherd-design-ref://local/d1/A.dc.html#2:0/1@7",

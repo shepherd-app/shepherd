@@ -1383,6 +1383,79 @@ struct DesignReferenceIntegrationTests {
 // MARK: - Boards a thread draws (ThreadBoardDraft, ThreadBoardChange)
 
 extension DesignReferenceIntegrationTests {
+    @Test @MainActor func leadShowsAPinnedCardWithoutAGrant() async throws {
+        let setup = try await OrchestratorDeskTests.Setup(isolatedPi: true)
+        defer { setup.stop() }
+        let h = setup.h
+        h.server.setDesignsServed(true)
+        drawing(h)
+        let id = try await design(h)
+        let lead = setup.lead
+        let host = HostSocket(path: h.socketPath, agentID: lead.rawValue)
+        defer { host.close() }
+        let tools = ShepherdTools.available(environment: ["SHEPHERD_ORCHESTRATOR": "1", "SHEPHERD_DESIGN_TOOLS": "1"])
+        let show = try #require(tools.first { $0.name == "design_show" })
+        let blocks = try await blocking { try show.call(["designID": id.rawValue, "path": Self.board.rawValue], host) }
+        let frame: [String: Any] = ["role": "toolResult", "toolName": show.name, "toolCallId": "call", "content": blocks.map(\.json)]
+        let message = try JSONDecoder().decode(RPCMessage.self, from: JSONSerialization.data(withJSONObject: frame))
+        var history = RPCThreadState.HistoryProjector()
+        let rows = history.append([message])
+        let copy = try #require(rows.first?.designBoard)
+        let turn = nativeTurnPresentation(rows, live: false)
+        let bursts = turn.items.compactMap { if case .activity(_, let bursts) = $0 { bursts } else { nil } }.flatMap { $0 }
+        #expect(bursts.map(\.showsBoard) == [true])
+        #expect(grants(h, lead).isEmpty)
+        let original = try #require(await h.server.designReferencePayload(agentID: lead, payloadID: copy)?.payload)
+        #expect(original.shown == true && original.picture != nil && original.reference.revision == original.revision)
+        _ = try await h.server.writeDesignBoard(id, path: Self.board, source: DesignTests.board(root: "<div>Later</div>"))
+        h.server.designReferencePayloads.prune(keeping: [lead: []])
+        #expect(await h.server.designReferencePayload(agentID: lead, payloadID: copy)?.payload == original)
+        guard case .updatedSince = await h.server.designReferenceFreshness(agentID: lead, payloadID: copy) else {
+            Issue.record("shown card did not go stale"); return
+        }
+    }
+
+    @Test func targetedShowChecksAccessAndLeavesProposalsPending() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let captures = drawing(h)
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        let agent = pi.agent.id
+        let designID = try await design(h)
+        let client = try ExtensionClient(path: h.socketPath)
+        let path = Self.board.rawValue
+        let source = DesignTests.board(root: "<div>Review</div>", size: (320, 480))
+        h.server.setDesignsServed(false)
+        try client.send(.designShow(id: 1, agentID: agent, designID: designID, path: path, source: nil, title: nil))
+        guard case .error(1, "design_disabled", _) = try await client.reply() else { Issue.record("disabled design shown"); return }
+        h.server.setDesignsServed(true)
+        try client.send(.designShow(id: 2, agentID: agent, designID: DesignID(), path: path, source: source, title: nil))
+        guard case .error(2, "not_your_design", _) = try await client.reply() else { Issue.record("foreign design accepted"); return }
+        try client.send(.designShow(id: 3, agentID: agent, designID: designID, path: "../A.dc.html", source: nil, title: nil))
+        guard case .error(3, _, _) = try await client.reply() else { Issue.record("invalid path accepted"); return }
+        #expect(captures.current.isEmpty)
+        let initial = try await h.server.designs.snapshot(designID)
+        try client.send(.designShow(id: 4, agentID: agent, designID: designID, path: nil, source: source, title: "B"))
+        guard case .designReference(4, let draft) = try await client.reply(), let draftID = draft.lookedAt?.payload else {
+            Issue.record("draft refused"); return
+        }
+        try client.send(.designShow(id: 5, agentID: agent, designID: designID, path: path, source: source, title: nil))
+        guard case .designReference(5, let change) = try await client.reply(), let changeID = change.lookedAt?.payload else {
+            Issue.record("change refused"); return
+        }
+        #expect(await h.server.designReferencePayload(agentID: agent, payloadID: draftID)?.payload.proposal?.kind == .draft)
+        #expect(await h.server.designReferencePayload(agentID: agent, payloadID: changeID)?.payload.proposal?.kind == .change)
+        #expect(try await h.server.designs.snapshot(designID).revision == initial.revision)
+        #expect(grants(h, agent).isEmpty)
+        _ = try await h.server.writeDesignBoard(designID, path: Self.board, source: DesignTests.board(root: "<div>Later</div>"))
+        await #expect(throws: DesignReferenceError.self) {
+            try await h.server.settleDesignBoardProposal(agentID: agent, payloadID: changeID, accept: true)
+        }
+        let added = try await h.server.settleDesignBoardProposal(agentID: agent, payloadID: draftID, accept: true)
+        #expect(added.proposal?.state == .added)
+    }
+
     private func propose(_ client: ExtensionClient, _ id: Int, agent: AgentID, _ reference: String, source: String,
                          title: String? = nil) async throws -> ExtensionReply {
         try client.send(.designPropose(id: id, agentID: agent, reference: reference, source: source, title: title))

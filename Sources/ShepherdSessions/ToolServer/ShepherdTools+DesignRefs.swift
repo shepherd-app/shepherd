@@ -1,21 +1,23 @@
 import Foundation
+import ShepherdProtocol
 
 extension ShepherdTools {
-    // The copies of design pieces the user sent this thread: design_get reads one, design_show draws one (or a board the
-    // agent drew) in the thread as a card, design_note leaves a note on one's canvas. Shepherd keeps the copies and answers
-    // only from them, never from the design as it is now. (`shepherd-design-refs.ts`.) Inert in a design's own agent.
-
     /// What is handed to the model inline as an image; a larger PNG is left as its file.
     static let designImageBytesMax = 4_500_000
     static let designNoteLength = 500
     static let designAspects = ["summary", "image", "html", "element", "tokens", "changes"]
     private static let designRefsTimeout: TimeInterval = 60
 
-    /// pi registers the three once the thread holds a reference: at load when `SHEPHERD_DESIGN_REFS` is `granted`, otherwise at
-    /// the first message that carries a design-ref fence, which a tool server cannot see. Both values offer the tools here.
+    /// A thread with the Design tool can show a current board before it holds a reference.
+    /// Reading and annotating sent copies remain gated by SHEPHERD_DESIGN_REFS.
     static func designReferences(_ context: Context) -> [ShepherdTool] {
-        guard !context.designRefs.isEmpty, context.designID.isEmpty else { return [] }
-        return [
+        guard context.designID.isEmpty, context.designTools || !context.designRefs.isEmpty else { return [] }
+        let targeted = context.designTools
+        let target: [(String, String)] = targeted ? [
+            ("designID", Schema.string("The design ID from design_list")),
+            ("path", Schema.string("Board path from design_read, e.g. A.dc.html")),
+        ] : []
+        let tools = [
             ShepherdTool.blocks(
                 name: "design_get",
                 description: "Read the copy of a design piece the user sent you in this thread (a design-ref record's ref): what it was when sent, "
@@ -45,29 +47,41 @@ extension ShepherdTools {
             },
             ShepherdTool(
                 name: "design_show",
-                description: "Show the user a board or element you were sent (a design-ref record's ref) as a picture in this thread, "
-                    + "as it was when sent. Use it when the user asks what a design looks like instead of describing it. "
-                    + "With source (a whole .dc.html board, as a design's boards are written), show a board you drew instead: "
-                    + "with title, a new board for ref's design; without, a change to ref's board. Neither reaches the design "
-                    + "until the user adds or applies it from the thread.",
-                parameters: Schema.object([
+                description: "Show a pinned, explorable board card inline in this thread. "
+                    + (targeted ? "Use designID and path for a current board when the user asks. board_render is private inspection. " : "")
+                    + "Use ref alone for a copy sent to this thread. Include source to propose a change, or source and title for a new draft. "
+                    + "Only the user adds or applies it from the card.",
+                parameters: Schema.object(target + [
                     ("ref", Schema.string("The ref of a design-ref record in this thread")),
-                    ("source", Schema.string("A board you drew: its whole .dc.html source, with $preview set")),
-                    ("title", Schema.string("A new board's title, e.g. \"B · Pay on phone\"")),
-                ], required: ["ref"])
+                    ("source", Schema.string("Whole .dc.html source with $preview set")),
+                    ("title", Schema.string("A new board's title")),
+                ], required: targeted ? [] : ["ref"])
             ) { arguments, host in
-                let ref = scalarText(arguments["ref"])
+                let ref = arguments["ref"] as? String
                 let source = arguments["source"] as? String
-                let reply = try host.request(
-                    source != nil
-                        ? payload("designPropose", ["reference": ref, "source": source, "title": arguments["title"] as? String])
-                        : payload("designGet", ["reference": ref, "what": "summary"]),
-                    timeout: designRefsTimeout, timeoutMessage: "Shepherd did not reply in time", codedResultsFail: false)
-                let answer = reply["answer"] as? [String: Any]
-                guard let lookedAt = answer?["lookedAt"] as? [String: Any], lookedAt["payload"] is String else {
+                let title = arguments["title"] as? String
+                let request: [String: Any]
+                if let ref {
+                    guard arguments["designID"] == nil, arguments["path"] == nil, source != nil || title == nil else {
+                        throw ToolFailure("Use ref or designID and path. A title requires source.")
+                    }
+                    request = source.map { payload("designPropose", ["reference": ref, "source": $0, "title": title]) }
+                        ?? payload("designGet", ["reference": ref, "what": "summary"])
+                } else {
+                    guard targeted, let design = arguments["designID"] as? String, !design.isEmpty else {
+                        throw ToolFailure("Give a designID and board path or a sent ref.")
+                    }
+                    request = payload("designShow", ["designID": design, "path": arguments["path"], "source": source, "title": title])
+                }
+                let reply = try host.request(request, timeout: designRefsTimeout, timeoutMessage: "Shepherd did not reply in time", codedResultsFail: false)
+                guard let answer = reply["answer"] as? [String: Any], let lookedAt = answer["lookedAt"] as? [String: Any],
+                      let raw = lookedAt["payload"] as? String, let id = UUID(uuidString: raw) else {
                     throw ToolFailure("Shepherd's design_show reply had no copy to show")
                 }
-                return source != nil ? scalarText(answer?["text"]) : "Showed \(lookedAt["title"].map { scalarText($0) } ?? ref) in the thread, as it was when sent."
+                let text = ref != nil && source == nil
+                    ? "Showed \(scalarText(lookedAt["title"])) in the thread, as it was when sent."
+                    : scalarText(answer["text"])
+                return NativeThreadMessage.boardReceipt(id, text: text)
             },
             ShepherdTool(
                 name: "design_note",
@@ -87,5 +101,6 @@ extension ShepherdTools {
                 return "Left a note on \(ref): \(text)"
             },
         ]
+        return context.designRefs.isEmpty ? tools.filter { $0.name == "design_show" } : tools
     }
 }

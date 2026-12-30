@@ -279,6 +279,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
 
     // MARK: Design references (request/reply)
 
+    /// Show a current board or propose a draft/change using ordinary design tool access.
+    case designShow(id: Int, agentID: AgentID, designID: DesignID, path: String?, source: String?, title: String?)
     /// An ordinary thread's `design_get(ref, what)`: one aspect (`DesignReferenceAspect`) of the
     /// copy of a design piece the user sent the thread. Answered with `designReference` only from
     /// a copy the thread was sent (`not_granted` otherwise), and never to a design's agent
@@ -359,7 +361,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case designEditBoards, designSearch, designCheckpoint, designRender, designExport, designExtract
         case designSystemRead, designSystemWrite, designProposeComments
         case designCreate, designSystemList, designSystemCreate
-        case designGet, designNote, designPropose
+        case designShow, designGet, designNote, designPropose
         case helloBrowser, browser
         case registerProject, refreshProjects, addChildProject, editProject, deleteProject, projectRuntime, projectPublish, projectContext, orchestrator
     }
@@ -826,6 +828,15 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
                 agentID: try c.decode(AgentID.self, forKey: .agentID),
                 designID: try c.decode(DesignID.self, forKey: .designID),
                 system: try c.decode(DesignSystemWrite.self, forKey: .system)
+            )
+        case .designShow:
+            self = .designShow(
+                id: try c.decode(Int.self, forKey: .id),
+                agentID: try c.decode(AgentID.self, forKey: .agentID),
+                designID: try c.decode(DesignID.self, forKey: .designID),
+                path: try c.decodeIfPresent(String.self, forKey: .path),
+                source: try c.decodeIfPresent(String.self, forKey: .source),
+                title: try c.decodeIfPresent(String.self, forKey: .title)
             )
         case .designGet:
             self = .designGet(
@@ -1379,6 +1390,14 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(agentID, forKey: .agentID)
             try c.encode(designID, forKey: .designID)
             try c.encode(system, forKey: .system)
+        case .designShow(let id, let agentID, let designID, let path, let source, let title):
+            try c.encode(Kind.designShow, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(designID, forKey: .designID)
+            try c.encodeIfPresent(path, forKey: .path)
+            try c.encodeIfPresent(source, forKey: .source)
+            try c.encodeIfPresent(title, forKey: .title)
         case .designGet(let id, let agentID, let reference, let what):
             try c.encode(Kind.designGet, forKey: .type)
             try c.encode(id, forKey: .id)

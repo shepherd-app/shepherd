@@ -9268,6 +9268,12 @@ public final class SessionServer: @unchecked Sendable {
             designRequest(id: id, agentID: agentID, designID: designID, path: nil, client: client, ownerOnly: true) { server, _ in
                 .designProposals(id: id, proposals: try await server.proposeDesignComments(designID, call: call, proposals: proposals))
             }
+        case .designShow(let id, let agentID, let designID, let path, let source, let title):
+            guard ordinaryDesignToolUser(id: id, agentID: agentID, client: client) != nil else { return }
+            designRequest(id: id, agentID: agentID, designID: designID, path: path, client: client) { server, board in
+                let answer = try await server.showDesignBoard(agentID: agentID, designID: designID, path: board, source: source, title: title)
+                return .designReference(id: id, answer: answer)
+            }
         case .designGet(let id, let agentID, let reference, let what):
             designGetRequest(id: id, agentID: agentID, reference: reference, what: what, client: client)
         case .designNote(let id, let agentID, let reference, let text):
@@ -9621,6 +9627,8 @@ public final class SessionServer: @unchecked Sendable {
                 answer = .error(id: id, code: "design_refused", message: error.description)
             } catch let error as DesignRenderFailure {
                 answer = .error(id: id, code: error.code, message: error.message)
+            } catch let error as DesignReferenceError {
+                answer = .error(id: id, code: error.code, message: error.description)
             } catch {
                 answer = .error(id: id, code: "design_failed", message: String(describing: error))
             }

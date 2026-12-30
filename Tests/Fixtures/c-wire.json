@@ -312,6 +312,10 @@
       "designSearch": [
         "{\"agentID\":\"a1\",\"designID\":\"d1\",\"id\":46,\"query\":{\"attribute\":\"aria-label\",\"class\":\"chip\",\"ignoreCase\":true,\"limit\":10,\"paths\":[\"A.dc.html\"],\"regex\":true,\"scope\":\"labels\",\"tag\":\"div\",\"text\":\"Pay now\",\"usages\":\"Card\",\"value\":\"Close\"},\"type\":\"designSearch\"}\n"
       ],
+      "designShow": [
+        "{\"agentID\":\"a1\",\"designID\":\"d1\",\"id\":36,\"path\":\"A.dc.html\",\"type\":\"designShow\"}\n",
+        "{\"agentID\":\"a1\",\"designID\":\"d1\",\"id\":37,\"source\":\"<x-dc></x-dc>\",\"title\":\"B\",\"type\":\"designShow\"}\n"
+      ],
       "designSystemCreate": [
         "{\"agentID\":\"a1\",\"id\":84,\"system\":{\"namespace\":\"acme-web\",\"sources\":[\"web/static/tokens.css\"],\"title\":\"Acme web\",\"tokens\":{\"colors\":[]}},\"type\":\"designSystemCreate\"}\n"
       ],

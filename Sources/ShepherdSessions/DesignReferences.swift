@@ -230,7 +230,8 @@ struct DesignReferenceService: Sendable {
     /// the boards') source, the tokens note, and what the app draws (the picture, the page, the
     /// element's markup and computed styles), then the manifest. Nothing is kept if any of it
     /// fails.
-    func capture(_ reference: DesignReference, for agentID: AgentID, state: ShepherdState, at now: Double) async throws -> SentDesignReference {
+    func capture(_ reference: DesignReference, for agentID: AgentID, state: ShepherdState, at now: Double,
+                 shown: Bool = false) async throws -> SentDesignReference {
         let resolved = try await resolve(reference, state: state, exact: true)
         let pinned = reference.pinned(at: resolved.revision)
         let id = UUID()
@@ -247,6 +248,7 @@ struct DesignReferenceService: Sendable {
                 pageTitle: pinned.page.map { id in
                     resolved.snapshot.index.pageName(id) ?? id
                 })
+            if shown { payload.shown = true }
             payload.renderSHA = pinned.page != nil
                 ? try await server.designs.pinnedRenderSHA(pinned.designID, revision: resolved.revision, page: pinned.page)
                 : resolved.renderSHA
