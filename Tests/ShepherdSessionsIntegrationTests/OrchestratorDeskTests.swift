@@ -265,6 +265,21 @@ struct OrchestratorDeskTests {
                 throw error
             }
         }
+
+        /// A state edit that retries while background saves (ticker, tells) contend. Bounded.
+        func commitRetrying(_ edit: @escaping @Sendable (inout ShepherdState) throws -> Void) async throws {
+            var lastError: Error = OrchestratorRefusal("state edit failed")
+            for _ in 0..<20 {
+                do {
+                    try await h.server.commitStateOffQueue(edit)
+                    return
+                } catch SessionServerError.persistFailed(let reason) {
+                    lastError = SessionServerError.persistFailed(reason)
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            throw lastError
+        }
     }
 
     @Test func neonEffortSuffixRefusedBeforeWorkerCreation() async throws {
@@ -3442,6 +3457,350 @@ struct OrchestratorDeskTests {
         let server = s.h.server
         let liveModel = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: agent.id)?.model }
         #expect(liveModel == "stub/model-a")
+    }
+
+    @Test func pendingFollowUpWithIdleWorkerSurfacesOnceAfterTimeout() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Follow up", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        #expect(s.record[1]?.state == .waiting && s.record[1]?.brief == nil)
+        let leadID = s.lead, workerID = agent.id
+        let staleUpdate = Date().addingTimeInterval(-3600)
+        let staleStamp = Date().addingTimeInterval(-7200).timeIntervalSince1970 * 1000
+        try await s.commitRetrying { state in
+            guard let owner = state.agents.firstIndex(where: { $0.id == leadID }),
+                  let work = state.agents[owner].orchestrator?.work.firstIndex(where: { $0.id == 1 }),
+                  let workerIndex = state.agents.firstIndex(where: { $0.id == workerID }) else { return }
+            state.agents[owner].orchestrator?.work[work].updatedAt = staleUpdate
+            if let stamp = state.agents[workerIndex].completedAt {
+                state.agents[workerIndex].completedAt = min(stamp, staleStamp)
+            }
+        }
+        await s.desk.tick()
+        try await s.settled(1, .needsYou)
+        #expect(s.record[1]?.detail.contains("uncertain") == true)
+        let message = try await s.news("W1")
+        #expect(message.contains("uncertain") || message.contains("No turn started"))
+        try await s.quietLead()
+        let updatesBefore = s.record.updates.count
+        await s.desk.tick()
+        #expect(s.record[1]?.state == .needsYou)
+        #expect(s.record.updates.count == updatesBefore, "surfaced once")
+    }
+
+    @Test func pendingFollowUpWithLateCompletionRecoversAfterTimeout() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Late", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        let leadID = s.lead, workerID = agent.id
+        let staleUpdate = Date().addingTimeInterval(-3600)
+        let staleStamp = Date().addingTimeInterval(-7200).timeIntervalSince1970 * 1000
+        try await s.commitRetrying { state in
+            guard let owner = state.agents.firstIndex(where: { $0.id == leadID }),
+                  let work = state.agents[owner].orchestrator?.work.firstIndex(where: { $0.id == 1 }),
+                  let workerIndex = state.agents.firstIndex(where: { $0.id == workerID }) else { return }
+            state.agents[owner].orchestrator?.work[work].updatedAt = staleUpdate
+            if let stamp = state.agents[workerIndex].completedAt {
+                state.agents[workerIndex].completedAt = min(stamp, staleStamp)
+            }
+        }
+        await s.desk.tick()
+        try await s.settled(1, .needsYou)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        try await s.finishesNextTurn(1, text: "Late reply")
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+    }
+
+    @Test func pendingFollowUpWithMissingWorkerSurfacesOnceAndKeepsCheckout() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Gone", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        let branch = try #require(s.record[1]?.branch)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        let workerID = agent.id
+        try await s.commitRetrying { state in
+            guard let workerIndex = state.agents.firstIndex(where: { $0.id == workerID }) else { return }
+            let tabID = state.agents[workerIndex].tabID
+            state.agents.remove(at: workerIndex)
+            state.tabs.removeAll { $0.id == tabID }
+        }
+        await s.desk.tick()
+        try await s.settled(1, .needsYou)
+        #expect(s.record[1]?.threadID == workerID, "keeps the reference for inspection")
+        #expect(s.record[1]?.branch == branch)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        await s.desk.tick()
+        #expect(s.record[1]?.state == .stopped, "settles once the lead heard")
+        #expect(s.record[1]?.branch == branch, "checkout reference kept")
+    }
+
+    @Test func pendingFollowUpWithWorkingWorkerReopensWithoutInterruption() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Busy", brief: "stall"))
+        try await s.runs(1)
+        let agent = try #require(s.thread(1))
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "First"), from: s.lead)
+        _ = try await s.desk.perform(.send(work: 1, text: "Second"), from: s.lead)
+        #expect(s.record[1]?.state == .waiting)
+        await s.desk.tick()
+        try await s.settled(1, .working)
+        #expect(s.thread(1)?.status == .working, "never interrupted")
+        #expect(s.record.updates.isEmpty, "no news for a resumed worker")
+    }
+
+    @Test func pendingFollowUpSurvivesHandoffAndTimesOut() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Handoff", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        let leadID = s.lead, workerID = agent.id
+        let staleUpdate = Date().addingTimeInterval(-3600)
+        let staleStamp = Date().addingTimeInterval(-7200).timeIntervalSince1970 * 1000
+        try await s.commitRetrying { state in
+            guard let owner = state.agents.firstIndex(where: { $0.id == leadID }),
+                  let work = state.agents[owner].orchestrator?.work.firstIndex(where: { $0.id == 1 }),
+                  let workerIndex = state.agents.firstIndex(where: { $0.id == workerID }) else { return }
+            state.agents[owner].orchestrator?.work[work].updatedAt = staleUpdate
+            if let stamp = state.agents[workerIndex].completedAt {
+                state.agents[workerIndex].completedAt = min(stamp, staleStamp)
+            }
+        }
+        try await s.updateHost {}
+        #expect(s.record[1]?.state == .waiting, "pending survives the handoff")
+        await s.desk.tick()
+        try await s.settled(1, .needsYou)
+        _ = try await s.news("W1")
+    }
+
+    @Test func pendingFollowUpRespectsStop() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Stopped", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        try await s.desk.stop(s.lead)
+        #expect(s.record[1]?.state == .stopped)
+        await s.desk.tick()
+        #expect(s.record[1]?.state == .stopped, "no recovery while stopped")
+        #expect(s.record.updates.isEmpty)
+    }
+
+    @Test func pendingFollowUpIgnoresReassignedWorker() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Moved", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        let leadID = s.lead, workerID = agent.id
+        let staleUpdate = Date().addingTimeInterval(-3600)
+        let staleStamp = Date().addingTimeInterval(-7200).timeIntervalSince1970 * 1000
+        try await s.commitRetrying { state in
+            guard let owner = state.agents.firstIndex(where: { $0.id == leadID }),
+                  let work = state.agents[owner].orchestrator?.work.firstIndex(where: { $0.id == 1 }),
+                  let workerIndex = state.agents.firstIndex(where: { $0.id == workerID }) else { return }
+            state.agents[owner].orchestrator?.work[work].updatedAt = staleUpdate
+            if let stamp = state.agents[workerIndex].completedAt {
+                state.agents[workerIndex].completedAt = min(stamp, staleStamp)
+            }
+            state.agents[workerIndex].startedBy?.orchestratorWork = 2
+        }
+        await s.desk.tick()
+        #expect(s.record[1]?.state == .waiting, "reassigned worker left alone")
+        #expect(s.record.updates.isEmpty)
+    }
+
+    @Test func pendingFollowUpIgnoresStaleFailureUntilTimeout() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Flaky", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        try await s.finishesNextTurn(1, text: "flaky wobble")
+        try await s.settled(1, .failed)
+        #expect(s.record[1]?.detail.contains("529") == true)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        #expect(agent.lastFailure != nil)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        #expect(s.record[1]?.state == .waiting)
+        await s.desk.tick()
+        #expect(s.record[1]?.state == .waiting, "stale failure is not recovered")
+        #expect(s.record.updates.isEmpty, "no duplicate failure report")
+        let leadID = s.lead, workerID = agent.id
+        let staleUpdate = Date().addingTimeInterval(-3600)
+        let staleStamp = Date().addingTimeInterval(-7200).timeIntervalSince1970 * 1000
+        try await s.commitRetrying { state in
+            guard let owner = state.agents.firstIndex(where: { $0.id == leadID }),
+                  let work = state.agents[owner].orchestrator?.work.firstIndex(where: { $0.id == 1 }),
+                  let workerIndex = state.agents.firstIndex(where: { $0.id == workerID }) else { return }
+            state.agents[owner].orchestrator?.work[work].updatedAt = staleUpdate
+            if let stamp = state.agents[workerIndex].completedAt {
+                state.agents[workerIndex].completedAt = min(stamp, staleStamp)
+            }
+        }
+        await s.desk.tick()
+        try await s.settled(1, .needsYou)
+        #expect(s.record[1]?.detail.contains("uncertain") == true)
+        _ = try await s.news("W1")
+    }
+
+    @Test func pendingFallbackIgnoresStaleQuotaFailure() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "stub/model-b", "anthropic/claude-opus-4-5"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog },
+                                environment: ["STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#]) { lead, _ in
+            lead.fallbackModels = ["anthropic/claude-opus-4-5"]
+        }
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Quota", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        try await s.finishesNextTurn(1, text: "limit quota hit")
+        try await eventuallyOnMain("fallback move recorded") {
+            s.record[1]?.model == "anthropic/claude-opus-4-5" && s.record[1]?.isPending == true
+        }
+        let box = Unchecked(value: worker)
+        guard case .message(_, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
+            Issue.record("missing fallback delivery")
+            return
+        }
+        #expect(text.contains("you now run on anthropic/claude-opus-4-5"))
+        await s.desk.tick()
+        #expect(s.record[1]?.isPending == true, "stale quota is not re-driven")
+        #expect(s.record[1]?.model == "anthropic/claude-opus-4-5")
+        #expect(s.record.updates.isEmpty, "no duplicate limit handling")
+        let leadID = s.lead, workerID = agent.id
+        let staleUpdate = Date().addingTimeInterval(-3600)
+        let staleStamp = Date().addingTimeInterval(-7200).timeIntervalSince1970 * 1000
+        try await s.commitRetrying { state in
+            guard let owner = state.agents.firstIndex(where: { $0.id == leadID }),
+                  let work = state.agents[owner].orchestrator?.work.firstIndex(where: { $0.id == 1 }),
+                  let workerIndex = state.agents.firstIndex(where: { $0.id == workerID }) else { return }
+            state.agents[owner].orchestrator?.work[work].updatedAt = staleUpdate
+            if let stamp = state.agents[workerIndex].completedAt {
+                state.agents[workerIndex].completedAt = min(stamp, staleStamp)
+            }
+        }
+        await s.desk.tick()
+        try await s.settled(1, .needsYou)
+        #expect(s.record[1]?.detail.contains("uncertain") == true)
+        #expect(s.record[1]?.model == "anthropic/claude-opus-4-5", "no duplicate fallback")
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil, "fallback delivered once")
+        _ = try await s.news("W1")
+    }
+
+    @Test func pendingFollowUpLateSuccessWinsOverStaleFailure() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Recovery", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        try await s.finishesNextTurn(1, text: "flaky wobble")
+        try await s.settled(1, .failed)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        try await s.finishesNextTurn(1, text: "Say more")
+        try await s.settled(1, .inReview)
+        #expect(try await s.news("W1").contains("finished a turn"))
+    }
+
+    @Test func pendingFollowUpTickRecoversFreshFailure() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Fresh failure", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.quietLead()
+        let agent = try #require(s.thread(1))
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        let pendingAt = try #require(s.record[1]?.updatedAt).timeIntervalSince1970 * 1000
+        let workerID = agent.id
+        try await s.commitRetrying { state in
+            guard let workerIndex = state.agents.firstIndex(where: { $0.id == workerID }) else { return }
+            state.agents[workerIndex].completedAt = pendingAt + 5000
+            state.agents[workerIndex].lastFailure = "529 overloaded"
+        }
+        await s.desk.tick()
+        try await s.settled(1, .failed)
+        #expect(s.record[1]?.detail.contains("529") == true)
+        _ = try await s.news("W1")
     }
 
     enum ContinuationDrift: CaseIterable { case modelChanged, sessionReplaced, noClient }

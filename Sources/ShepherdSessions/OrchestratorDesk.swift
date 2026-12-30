@@ -126,6 +126,8 @@ private enum MissingStartupReceiptResolution: Sendable {
 final class OrchestratorDesk {
     /// Work without a sign of life for this long is mentioned to the lead, once.
     static let quietAfter: TimeInterval = 20 * 60
+    /// A follow-up or continuation with no turn after this long is uncertain: the lead hears once.
+    static let pendingAfter: TimeInterval = 10 * 60
     static let tickInterval: Duration = .seconds(60)
     /// How long threads get after this host starts to go on by themselves, as ones an update parked do.
     static let restartGrace: TimeInterval = 45
@@ -2585,6 +2587,115 @@ final class OrchestratorDesk {
         }
     }
 
+    /// A pending follow-up or continuation (waiting with a thread, brief consumed) reconciles from
+    /// live turn evidence, even with no fresh status or completion event. A working worker reopens
+    /// without interruption; a settled turn recovers; an idle worker past the timeout is uncertain
+    /// and the lead hears once. Accepted operations are never resent; sends without an operation
+    /// are never retried automatically.
+    private func reconcilePending(thread: AgentID, item: OrchestratorWork, lead id: AgentID) async {
+        guard let current = lead(id), !current.stopped, current[item.id] == item,
+              item.isPending, item.brief == nil, item.placement?.remote == nil else { return }
+        guard let worker = server.state.agents.first(where: { $0.id == thread }) else {
+            await note(id) { lead, now in
+                guard !lead.stopped, lead[item.id] == item else { return }
+                lead.needsPerson(thread, "Its thread is gone. Inspect the checkout before dispatching new work from its branch.",
+                                 tellLead: true, at: now)
+            }
+            tell(id)
+            return
+        }
+        if let startedBy = worker.startedBy, startedBy.agentID == id,
+           startedBy.orchestratorWork != item.id {
+            return
+        }
+        switch worker.status {
+        case .working:
+            working.insert(thread)
+            continued.insert(thread)
+            do {
+                let changed = try await changeState(id) { lead, state, now in
+                    guard !lead.stopped, lead[item.id] == item,
+                          state.agents.first(where: { $0.id == thread })?.status == .working else { return false }
+                    lead.workingAgain(thread, at: now)
+                    return true
+                }
+                if changed { pump(id) }
+            } catch {
+                ShepherdLog.warning("orchestrator \(id): pending worker could not be reopened: \(error)")
+            }
+        case .blocked:
+            do {
+                let proof = await verifyCommit(thread, lead: id)
+                let changed = try await changeState(id) { lead, state, now in
+                    guard !lead.stopped, lead[item.id] == item,
+                          state.agents.first(where: { $0.id == thread })?.status == .blocked else { return false }
+                    lead.needsPerson(thread, "Asked you a question in its thread", tellLead: false, at: now)
+                    _ = Self.record(proof, for: thread, in: &lead, at: now)
+                    return true
+                }
+                if changed, case .verified = proof { pump(id) }
+            } catch {
+                ShepherdLog.warning("orchestrator \(id): blocked pending worker could not be saved: \(error)")
+            }
+        case .idle, .done:
+            let workUpdatedAt = item.updatedAt.timeIntervalSince1970 * 1000
+            // lastFailure is retained until the next working/done report, so a bare failure proves
+            // nothing about this follow-up — acting on it would re-report a failure the lead already
+            // heard, or re-drive a quota fallback. Only a stamp newer than the pending row shows a
+            // turn ended for it; anything else waits for the timeout below.
+            if worker.completedAt.map({ $0 > workUpdatedAt }) == true {
+                await recoverSettled(thread, item: item, worker: worker, lead: id)
+                return
+            }
+            let running = await server.enqueueValue { [server] in
+                server.rpcThread(forAgent: thread)?.running == true
+            }
+            if running {
+                working.insert(thread)
+                await note(id) { lead, now in
+                    guard !lead.stopped, lead[item.id] == item else { return }
+                    lead.workingAgain(thread, at: now)
+                }
+                return
+            }
+            if let operation = item.continuation?.operation {
+                let accepted = await server.enqueueValue { [server] in
+                    guard let threadState = server.rpcThread(forAgent: thread) else { return false }
+                    return threadState.operationsByEntry.values.contains(operation)
+                        || threadState.origins.values.contains { $0.operationID == operation }
+                        || threadState.history.contains { $0.operationID == operation }
+                }
+                if accepted {
+                    guard Date().timeIntervalSince(item.updatedAt) > Self.pendingAfter else { return }
+                    cancelContinuation(thread)
+                    await note(id) { lead, now in
+                        guard !lead.stopped, lead[item.id] == item else { return }
+                        lead.needsPerson(thread, "The continuation was accepted but no turn started. Inspect the worker thread before retrying.",
+                                         tellLead: true, at: now)
+                    }
+                    tell(id)
+                    return
+                }
+                guard Date().timeIntervalSince(item.updatedAt) > Self.pendingAfter else { return }
+                cancelContinuation(thread)
+                await note(id) { lead, now in
+                    guard !lead.stopped, lead[item.id] == item else { return }
+                    lead.needsPerson(thread, "No turn started after the continuation. Delivery is uncertain; inspect the worker thread before retrying.",
+                                     tellLead: true, at: now)
+                }
+                tell(id)
+                return
+            }
+            guard Date().timeIntervalSince(item.updatedAt) > Self.pendingAfter else { return }
+            await note(id) { lead, now in
+                guard !lead.stopped, lead[item.id] == item else { return }
+                lead.needsPerson(thread, "No turn started after the follow-up. Delivery is uncertain; inspect the worker thread before retrying.",
+                                 tellLead: true, at: now)
+            }
+            tell(id)
+        }
+    }
+
     /// Once a minute, and as the host starts: work that waited out a restart, deleted threads, quiet ones, and news not delivered yet.
     func tick() async {
         server.queue.async { [server] in server.pruneReviewReports() }
@@ -2616,6 +2727,11 @@ final class OrchestratorDesk {
                         } catch {
                             ShepherdLog.warning("orchestrator \(leadAgent.id): missing opening could not be saved: \(error)")
                         }
+                    } else if item.isPending, item.brief == nil {
+                        await reconcilePending(thread: thread, item: item, lead: leadAgent.id)
+                    } else if item.state == .needsYou,
+                              current.updates.contains(where: { $0.work == item.id }) {
+                        // Already surfaced; leave it for the person.
                     } else {
                         await note(leadAgent.id) { lead, now in lead.threadGone(thread, at: now) }
                     }
@@ -2639,6 +2755,10 @@ final class OrchestratorDesk {
                                            keepThread: true, at: now)
                     }
                     tell(leadAgent.id)
+                    continue
+                }
+                if item.isPending, item.brief == nil {
+                    await reconcilePending(thread: thread, item: item, lead: leadAgent.id)
                     continue
                 }
                 if item.state == .working, item.brief == nil, agent.status == .idle || agent.status == .done {
