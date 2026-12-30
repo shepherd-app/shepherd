@@ -56,8 +56,8 @@ extension SessionServer {
                 case .cancelled: message = "Start cancelled. Check the thread before sending more work."
                 case .ready: return
                 }
-                let text = AgentMessageFraming.framed(from: "agent_spawn \(receipt.agentID.rawValue)", message)
-                _ = await self.pushMessage(toAgent: parent, text: text)
+                let sent = AgentMessageFraming.framedMessage(from: "agent_spawn \(receipt.agentID.rawValue)", message)
+                _ = await self.pushMessage(toAgent: parent, text: sent.text, agentMessage: sent.agent)
             }
         }
     }

@@ -86,9 +86,9 @@ extension SessionServer {
                 return
             }
             // The target's panes extension adds report-only context or sends a user task.
-            let framed = AgentMessageFraming.framed(from: sender.name, text)
+            let sent = AgentMessageFraming.framedMessage(from: sender.name, senderID: sender.id.rawValue, text)
             Task { @MainActor in
-                if await self.pushMessage(toAgent: target.id, text: framed, delivery: delivery) {
+                if await self.pushMessage(toAgent: target.id, text: sent.text, delivery: delivery, agentMessage: sent.agent) {
                     respond(.ok)
                 } else {
                     respond(.failed(code: "not_running", message: "\(target.name) has no live Shepherd connection, or message dispatch failed"))

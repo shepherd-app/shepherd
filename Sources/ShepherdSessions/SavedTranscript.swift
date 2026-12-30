@@ -15,7 +15,7 @@ enum SavedTranscript {
         }
         origins?.restoreReports(in: &rows, sessionID: sessionID)
         for index in rows.indices {
-            if rows[index].workReports.isEmpty {
+            if rows[index].workReports.isEmpty && rows[index].agentMessage == nil {
                 rows[index].workReportBatch = nil
                 rows[index].blocks = [.init(kind: .text, text: rows[index].blocks.map(\.text).joined(separator: "\n")
                     .trimmingCharacters(in: .whitespacesAndNewlines))]
