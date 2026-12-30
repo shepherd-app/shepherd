@@ -122,6 +122,30 @@ struct NativeThreadWireTests {
         #expect(row.fleetResultID == nil && row.blocks.first?.text == "Result")
     }
 
+    @Test func anAgentMessageRoundTripsAndOlderRowsHaveNone() throws {
+        let agent = NativeAgentMessage(senderID: "agent-1", senderName: "Release", body: "rerun the tests")
+        #expect(agent == NativeAgentMessage(senderID: "agent-1", senderName: "Release", body: "rerun the tests"))
+        var row = NativeThreadMessage(entryID: "u", role: "user", blocks: [.init(kind: .text, text: "framed")])
+        #expect(row.agentMessage == nil)
+        row.agentMessage = agent
+        let decoded = try JSONDecoder().decode(NativeThreadMessage.self, from: JSONEncoder().encode(row))
+        #expect(decoded == row && decoded.agentMessage == agent)
+        let older = try JSONDecoder().decode(NativeThreadMessage.self,
+            from: Data(#"{"entryID":"u","role":"user","blocks":[{"kind":"text","text":"hi"}],"truncated":false}"#.utf8))
+        #expect(older.agentMessage == nil)
+        var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(row)) as? [String: Any])
+        fields["agentMessage"] = ["future": true]
+        let unknown = try JSONDecoder().decode(NativeThreadMessage.self, from: JSONSerialization.data(withJSONObject: fields))
+        #expect(unknown.agentMessage == nil && unknown.blocks.first?.text == "framed")
+        var queued = NativeQueuedMessage(id: Self.op, text: "framed", sentAt: 1)
+        #expect(queued.agentMessage == nil)
+        queued.agentMessage = agent
+        #expect(try JSONDecoder().decode(NativeQueuedMessage.self, from: JSONEncoder().encode(queued)) == queued)
+        let olderQueued = try JSONDecoder().decode(NativeQueuedMessage.self,
+            from: Data(#"{"id":"00000000-0000-0000-0000-000000000001","text":"kept","images":[],"sentAt":1}"#.utf8))
+        #expect(olderQueued.agentMessage == nil)
+    }
+
     /// `Tests/Extensions/native-thread-wire.json` is shared with the JS children tests: every
     /// frame must decode and re-encode to exactly the same JSON.
     @Test func goldenFramesRoundTripExactly() throws {

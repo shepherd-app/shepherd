@@ -620,7 +620,8 @@ final class OrchestratorDesk {
             if let reservation {
                 try await change(id) { lead, _ in try lead.reserveReviewSend(thread, token: reservation) }
             }
-            let outcome = await deliver(AgentMessageFraming.framed(from: name, text), to: thread, review: reservation)
+            let sent = AgentMessageFraming.framedMessage(from: name, senderID: id.rawValue, text)
+            let outcome = await deliver(sent.text, to: thread, review: reservation, agentMessage: sent.agent)
             if let reservation {
                 if outcome.delivered { try await reviewDelivered?(thread) }
                 try await change(id) { lead, now in
@@ -2146,7 +2147,7 @@ final class OrchestratorDesk {
 
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
     private func deliver(_ text: String, to id: AgentID, wake: OrchestratorWake? = nil, review: UUID? = nil,
-                         expectedTurnSequence: Int? = nil,
+                         expectedTurnSequence: Int? = nil, agentMessage: NativeAgentMessage? = nil,
                          additionalAuthorization: (@Sendable () -> Bool)? = nil) async -> DeliveryResult {
         // Provider fallback and restart continuations are also dispatched review work.
         if review == nil, wake == nil, let owner = leadID(of: id), lead(owner)?.work(of: id)?.reviews != nil {
@@ -2154,7 +2155,7 @@ final class OrchestratorDesk {
             do {
                 try await change(owner) { lead, _ in try lead.reserveReviewSend(id, token: token) }
                 let sent = await deliver(text, to: id, review: token, expectedTurnSequence: expectedTurnSequence,
-                                         additionalAuthorization: additionalAuthorization)
+                                         agentMessage: agentMessage, additionalAuthorization: additionalAuthorization)
                 try await change(owner) { lead, now in lead.resolveReviewSend(id, token: token, accepted: sent.delivered, at: now) }
                 return sent
             } catch { return .unavailable }
@@ -2189,7 +2190,7 @@ final class OrchestratorDesk {
         let authorizeDispatch: @Sendable () -> Bool = {
             authorization() && dispatchAuthorization() && (additionalAuthorization?() ?? true)
         }
-        if await server.pushMessage(toAgent: id, text: text, wake: wake, review: review,
+        if await server.pushMessage(toAgent: id, text: text, agentMessage: agentMessage, wake: wake, review: review,
                                     authorizedBy: ownerID, authorization: authorizeDispatch) { return .sent }
         guard await additionalAuthorizationHolds() else { return .unavailable }
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
@@ -2205,7 +2206,7 @@ final class OrchestratorDesk {
             if let refusal = SpawnSpeed.deliveryRefusal(to: live, requested: work?.speed, model: work?.model) {
                 return .refused(refusal)
             }
-            if await server.pushMessage(toAgent: id, text: text, wake: wake, review: review,
+            if await server.pushMessage(toAgent: id, text: text, agentMessage: agentMessage, wake: wake, review: review,
                                         authorizedBy: ownerID, authorization: authorizeDispatch) { return .sent }
             guard await additionalAuthorizationHolds() else { return .unavailable }
             try? await Task.sleep(for: .milliseconds(500))

@@ -60,6 +60,8 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var automationDelivery: UUID?
         var scope: AutomationDeliveryScope?
         var workReportBatch: NativeWorkReportBatch?
+        /// Another agent's message, when the delivery is one. Nil from older builds.
+        var agentMessage: NativeAgentMessage? = nil
         var received: Bool
         var dispatched: Bool
         var expectedPiSessionID: String? = nil

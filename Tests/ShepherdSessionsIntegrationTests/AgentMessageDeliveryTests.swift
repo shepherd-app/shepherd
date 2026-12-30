@@ -1,0 +1,239 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+@testable import ShepherdSessions
+import ShepherdTestSupport
+
+/// Another agent's message through the host: queued with its card while the thread works,
+/// landed with it when pi reads it, and still the agent's after a restart. A person's paste
+/// of the same framed words never earns the card, and an edit can't transfer it.
+@Suite("Agent message delivery", .integrationTimeLimit)
+struct AgentMessageDeliveryTests {
+    @Test func aQueuedAgentMessageKeepsItsCardWhileAnIdenticalPasteHasNone() async throws {
+        let t = try ThreadEventTests.Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        let sent = AgentMessageFraming.framedMessage(from: "Release", senderID: "agent-1", "rerun the tests")
+        let agentID = UUID(), pasteID = UUID()
+        await withCheckedContinuation { done in
+            t.queue.async {
+                t.state.handle(.agentStart)
+                t.state.send(id: agentID, text: sent.text, delivery: .followUp, images: [], agentMessage: sent.agent) { _ in }
+                t.state.send(id: pasteID, text: sent.text, delivery: .followUp, images: []) { _ in }
+                done.resume()
+            }
+        }
+        let queued: [NativeQueuedMessage] = await withCheckedContinuation { done in
+            t.queue.async { done.resume(returning: t.state.items.map(\.presented)) }
+        }
+        #expect(queued.map(\.id) == [agentID, pasteID])
+        #expect(queued.first?.agentMessage == sent.agent)
+        #expect(queued.last?.agentMessage == nil)
+        let editAgent: NativeThreadResult = await withCheckedContinuation { done in
+            t.queue.async { t.state.perform(.edit(id: agentID, text: sent.text), operationID: UUID()) { done.resume(returning: $0) } }
+        }
+        #expect(editAgent.failureCode == "read_only")
+        let editPaste: NativeThreadResult = await withCheckedContinuation { done in
+            t.queue.async { t.state.perform(.edit(id: pasteID, text: sent.text), operationID: UUID()) { done.resume(returning: $0) } }
+        }
+        #expect(editPaste.failureCode == nil)
+        let kept: [NativeQueuedMessage] = await withCheckedContinuation { done in
+            t.queue.async { done.resume(returning: t.state.items.map(\.presented)) }
+        }
+        #expect(kept.first?.text == sent.text && kept.first?.agentMessage == sent.agent)
+        #expect(kept.last?.agentMessage == nil)
+    }
+
+    @Test func aSteeredAgentMessageLandsInTheTurnThatReadIt() async throws {
+        let t = try ThreadEventTests.Thread(bootstrap: false)
+        defer { t.stop() }
+        let sent = AgentMessageFraming.framedMessage(from: "Release", senderID: "agent-1", "rerun the tests")
+        let rows: [NativeThreadMessage] = await withCheckedContinuation { done in
+            t.queue.async {
+                t.state.items = [
+                    .init(entry: NativeQueuedMessage(id: UUID(), text: sent.text, sentAt: 1, state: .steering),
+                          images: [], agentMessage: sent.agent),
+                    .init(entry: NativeQueuedMessage(id: UUID(), text: sent.text, sentAt: 2, state: .steering),
+                          images: []),
+                ]
+                t.state.userMessageStarted(RPCMessage(role: "user", content: [.text(sent.text)], timestamp: 1000))
+                t.state.userMessageStarted(RPCMessage(role: "user", content: [.text(sent.text)], timestamp: 1001))
+                done.resume(returning: t.state.live.map(\.value).filter { $0.role == "user" })
+            }
+        }
+        #expect(rows.count == 2)
+        #expect(rows.first?.agentMessage == sent.agent && rows.first?.origin == .steered)
+        #expect(rows.last?.agentMessage == nil && rows.last?.origin == .steered)
+        let origins: [String: ThreadOriginStore.Record] = await withCheckedContinuation { done in
+            t.queue.async { done.resume(returning: t.state.origins) }
+        }
+        #expect(origins["user:1000"]?.agentMessage == sent.agent)
+        #expect(origins["user:1001"]?.agentMessage == nil)
+        #expect(origins["user:1000"]?.operationID != nil && origins["user:1001"]?.operationID != nil)
+    }
+
+    @Test func onlyASingleDeliveryKeepsTheCard() async throws {
+        let sent = AgentMessageFraming.framedMessage(from: "Release", senderID: "agent-1", "rerun the tests")
+        let agentItem = RPCThreadState.QueueItem(
+            entry: NativeQueuedMessage(id: UUID(), text: sent.text, sentAt: 1), images: [], agentMessage: sent.agent)
+        let personItem = RPCThreadState.QueueItem(
+            entry: NativeQueuedMessage(id: UUID(), text: "my own words", sentAt: 2), images: [])
+        let joined = try await drained(items: [agentItem, personItem], mode: .all)
+        #expect(joined.agentMessage == nil)
+        #expect(joined.parts?.count == 2)
+        let single = try await drained(items: [agentItem], mode: .oneAtATime)
+        #expect(single.agentMessage == sent.agent)
+        #expect(single.parts == nil)
+        #expect(single.pending?.agentMessage == sent.agent)
+    }
+
+    private func drained(items: [RPCThreadState.QueueItem], mode: NativeQueueMode)
+        async throws -> (agentMessage: NativeAgentMessage?, parts: [NativeQueuePart]?, pending: NativeThreadMessage?) {
+        let t = try ThreadEventTests.Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        return await withCheckedContinuation { done in
+            t.queue.async {
+                t.state.modeOverride = mode
+                t.state.items = items
+                t.state.drainIfReady()
+                let dispatch = t.state.dispatches.first
+                let pending = t.state.live.map(\.value).first { $0.operationID == dispatch?.id }
+                done.resume(returning: (dispatch?.agentMessage, dispatch?.parts, pending))
+            }
+        }
+    }
+
+    /// Stub RPC on both paths: pi's extension receipt and the other harnesses' direct delivery.
+    @Test(arguments: [AgentEngine.pi, .kestrel])
+    func onlyTheHostDeliveryShowsTheAgentCard(engine: AgentEngine) async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, engine: engine)
+        _ = try await pi.ready()
+        #expect(pi.agent.engine == engine)
+        let sent = AgentMessageFraming.framedMessage(from: "Release", senderID: AgentID().rawValue, "rerun the tests")
+        let id = pi.agent.id
+        if engine == .pi {
+            let client = try ExtensionClient(path: host.socketPath)
+            defer { client.closeConnection() }
+            try client.send(.helloAgent(agentID: id))
+            try await eventually("extension registration") {
+                await host.server.pushMessage(toAgent: id, text: sent.text, agentMessage: sent.agent)
+            }
+            guard case .message(let delivery, let words, .task) = try client.readReply() else {
+                Issue.record("Missing agent delivery")
+                return
+            }
+            #expect(words == sent.text)
+            try client.send(.peerMessageReceived(agentID: id, deliveryID: delivery))
+            _ = try await pi.waitForStdin("prompt")
+        } else {
+            #expect(await host.server.pushMessage(toAgent: id, text: sent.text, agentMessage: sent.agent))
+        }
+        let delivered = try await pi.snapshot("agent delivery") { !$0.running && $0.messages.contains { $0.agentMessage == sent.agent } }
+        let row = try #require(delivered.messages.first { $0.agentMessage == sent.agent })
+        #expect(row.blocks.first?.text == sent.text && row.origin == nil)
+        // A fresh history projection proves the same row from the host's origins.
+        host.server.originStore.flush()
+        var reopened = delivered.messages
+        for index in reopened.indices {
+            reopened[index].agentMessage = nil
+            reopened[index].operationID = nil
+        }
+        let records = Dictionary(host.server.originStore.loadSession(sessionID: delivered.piSessionID).entries.map { ($0.id, $0.record) },
+                                 uniquingKeysWith: { $1 })
+        for index in reopened.indices where reopened[index].role == "user" {
+            reopened[index].restoreDelivery(operation: records[reopened[index].entryID]?.operationID,
+                                            batch: records[reopened[index].entryID]?.workReportBatch,
+                                            agent: records[reopened[index].entryID]?.agentMessage)
+        }
+        let restored = try #require(reopened.first { $0.agentMessage == sent.agent })
+        #expect(restored.operationID == row.operationID)
+        // The person's identical paste stays the person's.
+        _ = try await pi.send(sent.text, from: delivered)
+        let pasted = try await pi.snapshot("pasted prompt") { snapshot in
+            !snapshot.running && snapshot.messages.filter { $0.role == "user" && $0.blocks.first?.text == sent.text }.count == 2
+        }
+        #expect(pasted.messages.filter { $0.agentMessage == sent.agent }.count == 1)
+        #expect(pasted.messages.last { $0.role == "user" }?.agentMessage == nil)
+    }
+
+    @Test func anAgentCardSurvivesBusyQueueingAndARestart() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h, engine: .kestrel)
+        _ = try await pi.send("tools:1 build", from: try await pi.ready())
+        let running = try await pi.snapshot { $0.running && $0.provisional.contains { $0.toolCallID != nil && $0.status == "running" } }
+        let sent = AgentMessageFraming.framedMessage(from: "Release", senderID: AgentID().rawValue, "rerun the tests")
+        #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: sent.text, agentMessage: sent.agent))
+        let queued = try await pi.snapshot { $0.queue?.items.count == 1 }
+        #expect(queued.queue?.items.first?.agentMessage == sent.agent)
+        pi.finishTool(1)
+        let delivered = try await pi.snapshot("queued delivery") {
+            !$0.running && $0.messages.contains { $0.agentMessage == sent.agent }
+        }
+        let row = try #require(delivered.messages.first { $0.agentMessage == sent.agent })
+        let stamp = try #require(row.timestamp)
+        let messages = h.dir.appendingPathComponent("messages.json")
+        let rows = delivered.messages.filter { ($0.role == "user" || $0.role == "assistant") && $0.timestamp != nil }.map {
+            ["role": $0.role, "content": $0.blocks.filter { $0.kind == .text }.map(\.text).joined(),
+             "timestamp": $0.timestamp ?? 0] as [String: Any]
+        }
+        try JSONSerialization.data(withJSONObject: rows).write(to: messages)
+        h.stop(keepFiles: true)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path])
+        let latest = try await restored.snapshot("restored card") { $0.messages.contains { $0.agentMessage == sent.agent } }
+        let kept = try #require(latest.messages.first { $0.agentMessage == sent.agent })
+        #expect(kept.blocks.first?.text == sent.text && kept.timestamp == stamp)
+        #expect(kept.operationID == row.operationID)
+        #expect(latest.queue?.items.isEmpty != false)
+    }
+
+    @Test @MainActor func aLeadFollowUpShowsTheLeadCard() async throws {
+        let s = try await OrchestratorDeskTests.Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Follow up", brief: "do it"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1))
+        let server = s.h.server
+        try await eventuallyOnMain("the worker to settle its opening") {
+            server.queue.sync {
+                guard let thread = server.rpcThread(forAgent: worker.id) else { return false }
+                return thread.isServable && !thread.running && !thread.history.isEmpty
+            }
+        }
+        let client = try ExtensionClient(path: s.h.socketPath)
+        defer { client.closeConnection() }
+        try client.send(.helloAgent(agentID: worker.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue the task"), from: s.lead)
+        let reader = Unchecked(value: client)
+        guard case .message(let delivery, let words, .task) = try await blocking({ try reader.value.readReply() }) else {
+            Issue.record("Missing lead delivery")
+            return
+        }
+        let expected = AgentMessageFraming.framedMessage(from: "Shop work", senderID: s.lead.rawValue, "Continue the task")
+        #expect(words == expected.text)
+        try client.send(.peerMessageReceived(agentID: worker.id, deliveryID: delivery))
+        try await eventuallyOnMain("the worker to hold the lead's card") {
+            server.queue.sync { server.rpcThread(forAgent: worker.id)?.history.contains { $0.agentMessage == expected.agent } == true }
+        }
+        let row = server.queue.sync { server.rpcThread(forAgent: worker.id)?.history.first { $0.agentMessage == expected.agent } }
+        #expect(row?.blocks.first?.text == expected.text)
+    }
+
+    private func resume(_ original: PiAgent, on host: ScratchServer, env: [String: String] = [:]) async throws -> PiAgent {
+        let log = host.dir.appendingPathComponent("resumed-\(UUID().uuidString).log")
+        let session = try await host.server.createSession(params: CreateSessionParams(
+            cwd: host.dir.path, command: StubPi.command,
+            env: env.merging(["STUB_PI_LOG": log.path, "SHEPHERD_AGENT_ID": original.agent.id.rawValue]) { $1 }, runtime: .rpc),
+            resuming: "stub-session")
+        var tab = try #require(host.server.state.tabs.first { $0.id == original.agent.tabID })
+        tab.layout = tab.layout.updatingLeaf(try #require(original.agent.paneID)) { $0.sessionID = session.id }
+        try await host.server.updateTab(tab)
+        return PiAgent(host: host, agent: original.agent, sessionID: session.id, log: log)
+    }
+}

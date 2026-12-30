@@ -113,6 +113,9 @@ final class ThreadOriginStore: @unchecked Sendable {
         var command: String?
         var fleetResultID: UUID?
         var workReportBatch: NativeWorkReportBatch?
+        /// Another agent's message the host delivered as this message, proven against its text
+        /// on every restore. Never parsed from prose and never set beside a report batch.
+        var agentMessage: NativeAgentMessage?
         /// The send this host delivered as the message (`NativeThreadMessage.operationID`), kept past a restart so a Project's
         /// own wake-ups stay recognizable in a relaunched coordinator's history.
         var operationID: UUID?
@@ -125,7 +128,7 @@ final class ThreadOriginStore: @unchecked Sendable {
             self.command = command
         }
 
-        private enum CodingKeys: String, CodingKey { case steered, parts, references, command, fleetResultID, workReportBatch, operationID, projectInput }
+        private enum CodingKeys: String, CodingKey { case steered, parts, references, command, fleetResultID, workReportBatch, operationID, projectInput, agentMessage }
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -135,8 +138,10 @@ final class ThreadOriginStore: @unchecked Sendable {
             command = try fields.decodeWhenPresent(.command)
             fleetResultID = try fields.decodeWhenPresent(.fleetResultID)
             workReportBatch = try? fields.decodeWhenPresent(.workReportBatch)
+            agentMessage = try? fields.decodeWhenPresent(.agentMessage)
             // A malformed worker receipt must not become an ordinary, unchecked send ID.
-            operationID = fields.contains(.workReportBatch) && workReportBatch == nil
+            operationID = (fields.contains(.workReportBatch) && workReportBatch == nil)
+                || (fields.contains(.agentMessage) && agentMessage == nil)
                 ? nil : try fields.decodeWhenPresent(.operationID)
             projectInput = try? fields.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)
         }

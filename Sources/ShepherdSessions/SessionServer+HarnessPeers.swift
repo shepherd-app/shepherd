@@ -19,6 +19,7 @@ extension SessionServer {
     /// queue (a run reads it at its next step; an idle thread starts with it, as pi's `sendUserMessage` does), a stop that
     /// keeps what is queued, and whether it is idle. `done` runs on the server queue.
     func answerHarnessCoordination(targetAgentID: AgentID, request: AgentCoordinationRequest,
+                                   agentMessage: NativeAgentMessage? = nil,
                                    done: @escaping (AgentCoordinationResult) -> Void) {
         func failed(_ message: String) -> AgentCoordinationResult { .init(text: String(("Error: " + message).prefix(1000)), code: "recipient_error") }
         guard let thread = rpcThread(forAgent: targetAgentID), thread.isServable, thread.session.isAlive else {
@@ -39,7 +40,7 @@ extension SessionServer {
             }
             thread.lastInputFromPerson = false
             thread.send(id: UUID(), text: text, delivery: thread.running ? .steer : .followUp, images: [],
-                        alone: true, fromPerson: false, explicitPeerSteer: true) { result in
+                        alone: true, agentMessage: agentMessage, fromPerson: false, explicitPeerSteer: true) { result in
                 if case .failure(_, let message) = result { done(failed(message)); return }
                 done(.init(text: "steering dispatch requested; acceptance and consumption are not confirmed"))
             }
