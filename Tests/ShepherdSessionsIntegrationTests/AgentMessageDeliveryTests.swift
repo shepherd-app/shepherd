@@ -18,6 +18,13 @@ struct AgentMessageDeliveryTests {
         return stamped
     }
 
+    /// One steer request over the socket and its reply. A refused attempt has no side effects.
+    private func steered(_ client: ExtensionClient, _ sender: AgentID, _ target: AgentID, id: Int) async throws -> ExtensionReply {
+        try client.send(.coordinateAgent(id: id, agentID: sender, targetAgentID: target,
+                                         request: .init(operation: .steer, text: "hold the release")))
+        return try await client.reply()
+    }
+
     @Test func aQueuedAgentMessageKeepsItsCardWhileAnIdenticalPasteHasNone() async throws {
         let t = try ThreadEventTests.Thread()
         defer { t.stop() }
@@ -345,6 +352,83 @@ struct AgentMessageDeliveryTests {
         #expect(unlabeled.agentMessage?.reference == nil)
         #expect(unlabeled.agentMessage?.senderID == workerPi.agent.id.rawValue)
         #expect(unlabeled.agentMessage?.body == "finished the docs")
+    }
+
+    @Test func anExtensionRelayedSteerKeepsItsSender() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let senderPi = try await PiAgent.launch(on: host)
+        let targetPi = try await PiAgent.launch(on: host)
+        _ = try await senderPi.ready()
+        _ = try await targetPi.send("tools:1 build", from: try await targetPi.ready())
+        _ = try await targetPi.snapshot { $0.running && $0.provisional.contains { $0.toolCallID != nil && $0.status == "running" } }
+        let senderClient = try ExtensionClient(path: host.socketPath)
+        defer { senderClient.closeConnection() }
+        try senderClient.send(.helloAgent(agentID: senderPi.agent.id))
+        let targetClient = try ExtensionClient(path: host.socketPath)
+        defer { targetClient.closeConnection() }
+        try targetClient.send(.helloAgent(agentID: targetPi.agent.id))
+        // The hellos above race the steer; a refused attempt only proves they have not
+        // landed yet, so steer again until the server answers (as sends already do).
+        var attempt = 0
+        var senderReply = try await steered(senderClient, senderPi.agent.id, targetPi.agent.id, id: attempt)
+        try await eventually("extension registration") {
+            if case .agentResult = senderReply { return true }
+            attempt += 1
+            senderReply = try await steered(senderClient, senderPi.agent.id, targetPi.agent.id, id: attempt)
+            return false
+        }
+        guard case .agentResult(_, let result) = senderReply else {
+            Issue.record("Missing steer result, got \(senderReply)")
+            return
+        }
+        #expect(result.text == "steering dispatch requested; acceptance and consumption are not confirmed")
+        // The host injects: the target extension gets a receipt to acknowledge, not an order to inject.
+        let targetReply = try await targetClient.reply()
+        guard case .message(let delivery, let words, .task) = targetReply else {
+            Issue.record("Missing steer receipt, got \(targetReply)")
+            return
+        }
+        let framed = AgentMessageFraming.framed(from: senderPi.agent.name, "hold the release")
+        #expect(words == framed)
+        try targetClient.send(.peerMessageReceived(agentID: targetPi.agent.id, deliveryID: delivery))
+        let steering = try await targetPi.snapshot("steer to inject") { $0.queue?.items.first?.state == .steering }
+        #expect(steering.queue?.items.first?.agentMessage?.isSteer == true)
+        targetPi.finishTool(1)
+        let done = try await targetPi.snapshot("steer to land") {
+            !$0.running && $0.messages.contains { $0.agentMessage?.isSteer == true }
+        }
+        let row = try #require(done.messages.first { $0.agentMessage?.isSteer == true })
+        #expect(row.agentMessage?.senderID == senderPi.agent.id.rawValue)
+        #expect(row.agentMessage?.senderName == senderPi.agent.name)
+        #expect(row.agentMessage?.body == "hold the release")
+        #expect(row.origin == .steered)
+        #expect(done.messages.filter { $0.role == "user" && $0.blocks.first?.text == framed }.count == 1)
+        // A reload proves the same steered row from the host's origins.
+        host.server.originStore.flush()
+        var reopened = done.messages
+        for index in reopened.indices {
+            reopened[index].agentMessage = nil
+            reopened[index].operationID = nil
+            reopened[index].origin = nil
+        }
+        let records = Dictionary(host.server.originStore.loadSession(sessionID: done.piSessionID).entries.map { ($0.id, $0.record) },
+                                 uniquingKeysWith: { $1 })
+        for index in reopened.indices where reopened[index].role == "user" {
+            reopened[index].restoreDelivery(operation: records[reopened[index].entryID]?.operationID,
+                                            batch: records[reopened[index].entryID]?.workReportBatch,
+                                            agent: records[reopened[index].entryID]?.agentMessage)
+        }
+        let relabeled = try #require(reopened.first { $0.agentMessage?.isSteer == true })
+        #expect(relabeled.agentMessage?.senderID == senderPi.agent.id.rawValue)
+        #expect(relabeled.operationID == row.operationID)
+        // The person's identical paste stays the person's.
+        _ = try await targetPi.send(framed, from: done)
+        let pasted = try await targetPi.snapshot("pasted steer") { snapshot in
+            !snapshot.running && snapshot.messages.filter { $0.role == "user" && $0.blocks.first?.text == framed }.count == 2
+        }
+        #expect(pasted.messages.filter { $0.agentMessage?.isSteer == true }.count == 1)
+        #expect(pasted.messages.last { $0.role == "user" }?.agentMessage == nil)
     }
 
     @Test @MainActor func aLeadFollowUpShowsTheLeadCard() async throws {

@@ -139,6 +139,6 @@ struct AgentMessageTests {
             "id": 1, "agentID": AgentID().rawValue, "text": "framed", "delivery": "task",
             "received": true, "dispatched": false,
         ]))
-        #expect(older.agentMessage == nil)
+        #expect(older.agentMessage == nil && older.asSteer == nil)
     }
 }
