@@ -9,7 +9,7 @@ struct WorkerOutputs: Equatable, Sendable {
     private let digest: Data
 
     init(path: String, ignored: String, tracked: Set<String>, lifetime: ClosedRange<Date>, buildRoot: String? = nil) throws {
-        let refused = GitWorktree.Failure(message: "Checkout changed or contains ignored files.")
+        let refused = GitWorktree.Failure(message: "Checkout changed or contains ignored files.", contentBlocked: true)
         let root = URL(fileURLWithPath: path)
         let fm = FileManager.default
         var hash = SHA256()
@@ -140,7 +140,7 @@ private extension WorkerOutputs {
     /// walk the tree first, then use their paths strictly as lookup keys.
     static func verifyBuild(url: URL, package: String, tracked: Set<String>, prefix: String,
                             inspect: (String) throws -> Void, read: (String) throws -> Data) throws {
-        let refused = GitWorktree.Failure(message: "Unrecognized Swift build output.")
+        let refused = GitWorktree.Failure(message: "Unrecognized Swift build output.", contentBlocked: true)
         let fm = FileManager.default
         let base = package + ".build/"
         var files: [String: Data] = [:]

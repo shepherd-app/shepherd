@@ -3,6 +3,7 @@ import Testing
 import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdSessions
+import ShepherdSidebar
 import ShepherdTestSupport
 
 private final class OrchestratorStageGate: @unchecked Sendable {
@@ -981,6 +982,98 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.state == .done && s.record[1]?.detail == "It was the cache", "its row stays")
     }
 
+    /// Nightly 1471: a worker that ran the normal verification leaves ignored outputs WorkerOutputs refuses
+    /// (`.build/check`, verify and pi-engine staging, locks, caches) — disposal alone is blocked. The settled
+    /// thread still retires from the sidebar while the checkout, branch and every unknown file stay untouched
+    /// and recoverable; the complete report, PR and review evidence stay readable across a restart, with the
+    /// exact retained path and reason in lead history.
+    @Test func aVerifyLayoutRetiresItsThreadAndKeepsItsCheckout() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try ".build/\n.swiftpm/\n".write(to: s.repo.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        try "// swift-tools-version: 6.0\n".write(to: s.repo.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "."], in: s.repo)
+        _ = try git(["commit", "-qm", "tracked inputs"], in: s.repo)
+        func sidebarIDs() -> [SidebarRowID] {
+            SidebarDerivation.lists(SidebarSource(local: s.h.server.state)).all.map(\.id)
+        }
+        let marker = "middle evidence 💡"
+        let brief = "tools:0\nFindings\n" + String(repeating: "a", count: 8200) + marker + String(repeating: "z", count: 2000)
+        try await s.dispatch(.init(title: "Ship it", brief: brief))
+        let checkout = try await s.checkout(1)
+        let workerID = try #require(s.record[1]?.threadID)
+        #expect(sidebarIDs().contains(.local(workerID)), "the worker is in the sidebar while it works")
+        // As scripts/verify.py and scripts/check.py leave them: results and locks under .build, staged
+        // engine files, and the package workspace — all ignored, and beside them nothing WorkerOutputs
+        // accepts, so disposal stays blocked while ownership still proves.
+        let fm = FileManager.default
+        let outputs = [
+            (".build/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by (Swift Package Manager)."),
+            (".build/workspace-state.json", #"{"version":6,"object":{"dependencies":[],"artifacts":[]}}"#),
+            (".build/check/ShepherdCoreUnitTests.durations.json", #"{"tests":40}"#),
+            (".build/check/ShepherdCoreUnitTests/run.log", "pass"),
+            (".build/verify/lock", ""),
+            (".build/in-use.lock", ""),
+            (".build/pi-engine/Resources/pi-engine/manifest.json", "{}"),
+            (".build/pi-engine/Helpers/node", "stub"),
+            (".swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata",
+             #"<?xml version="1.0" encoding="UTF-8"?><Workspace version="1.0"><FileRef location="self:"></FileRef></Workspace>"#),
+        ]
+        for (relative, text) in outputs {
+            let url = checkout.appendingPathComponent(relative)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let feature = worker.worktreeBranch ?? ""
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 1551)
+        s.desk.pullRequestSeen(worker.id, ThreadPullRequest(ref: ref, state: .merged, headRefName: feature, headRefOid: "abc"))
+        try await s.settled(1, .merged)
+        try await s.quietLead()
+        try await eventuallyOnMain("the settled thread to retire with its checkout kept") {
+            s.record[1]?.threadID == nil
+                && s.record[1]?.retirementIssue == "Checkout kept: Checkout changed or contains ignored files."
+        }
+        let record = try #require(s.record[1])
+        #expect(!s.h.server.state.agents.contains { $0.id == workerID }, "the thread leaves the sidebar")
+        #expect(!sidebarIDs().contains(.local(workerID)))
+        #expect(sidebarIDs().contains(.local(s.lead)), "the lead stays")
+        #expect(record.reportReceipt != nil && record.reportedAt != nil, "the report was acknowledged")
+        #expect(record.pullRequest?.merged == true && record.pullRequest?.number == 1551, "PR evidence stays")
+        #expect(record.retainedCheckoutPath == path, "lead history keeps the exact checkout path")
+        #expect(fm.fileExists(atPath: path), "the checkout stays in place")
+        #expect(try GitWorktree.identity(at: path).branch == feature, "the branch is untouched")
+        #expect(try git(["worktree", "list", "--porcelain"], in: s.repo).contains(path), "the checkout stays registered")
+        for (relative, text) in outputs {
+            #expect(try String(contentsOf: checkout.appendingPathComponent(relative), encoding: .utf8) == text,
+                    "unknown content survives: \(relative)")
+        }
+        let detail = try await s.desk.perform(.status(work: 1), from: s.lead)
+        #expect(detail.contains(path) && detail.contains("Checkout kept"), "detail names the retained checkout")
+        let board = try await s.desk.perform(.status(work: nil), from: s.lead)
+        #expect(board.contains(path), "the board names the retained checkout")
+        let page = try await s.desk.perform(.status(work: 1, report: 1, offset: 8192), from: s.lead)
+        #expect(page.contains(marker), "the complete report stays readable")
+        try s.restart()
+        await s.desk.tick()
+        #expect(s.record[1]?.threadID == nil, "retirement survives a restart")
+        #expect(!s.h.server.state.agents.contains { $0.id == workerID })
+        #expect(!sidebarIDs().contains(.local(workerID)))
+        #expect(s.record[1]?.retainedCheckoutPath == path)
+        #expect(s.record[1]?.retirementIssue == "Checkout kept: Checkout changed or contains ignored files.")
+        for (relative, text) in outputs {
+            #expect(try String(contentsOf: checkout.appendingPathComponent(relative), encoding: .utf8) == text,
+                    "unknown content survives a restart: \(relative)")
+        }
+        let again = try await s.desk.perform(.status(work: 1, report: 1, offset: 8192), from: s.lead)
+        #expect(again.contains(marker), "the complete report survives a restart")
+        await s.desk.tick()
+        #expect(s.record[1]?.threadID == nil, "no later pass resurrects or drops the row")
+    }
+
     @Test func aLimitWithNoApprovedModelWaitsForThePerson() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -1850,11 +1943,19 @@ struct OrchestratorDeskTests {
         try await s.dispatch(.init(title: "Old", brief: "Say hello", kind: .research))
         try await s.finishes(1)
         try await s.settled(1, .done)
-        // This exercises manual clearing of a retained worker. Clean workers
-        // retire as soon as the report lands.
+        // This exercises manual clearing of a retained worker: only an ownership change still
+        // retains the thread once its report lands, so the checkout is switched away (its dirty
+        // user file proving clearing touches nothing). Clean workers retire as soon as the
+        // report lands.
         let oldPath = try #require(s.thread(1)?.worktreePath)
         let notes = URL(fileURLWithPath: oldPath).appendingPathComponent("notes.txt")
         try "keep".write(to: notes, atomically: true, encoding: .utf8)
+        _ = try git(["switch", "-qc", "feature/detour"], in: URL(fileURLWithPath: oldPath))
+        let oldID = try #require(s.thread(1)?.id)
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == oldID })
+            state.agents[index].worktreeBranch = "feature/detour"
+        }
         #expect(try await s.news("W1").contains("Old"), "the heard row's report was delivered")
         try await eventuallyOnMain("Old heard") { s.record.updates.isEmpty }
         let oldThread = try #require(s.thread(1)?.id)

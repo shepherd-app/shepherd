@@ -255,8 +255,9 @@ struct OrchestratorCheckoutTests {
 
     /// The screenshot case (merged PR #1551): a settled checkout holding preexisting ignored files AND directories is
     /// retained intact — ignored never proves a file is a regenerable build output (`.env`, a local database). The gate
-    /// refuses, the desk names why on the row, and the thread, checkout and every ignored file survive.
-    @Test @MainActor func mergedWorkerWithIgnoredOutputsIsRetainedWithItsCheckoutIntact() async throws {
+    /// refuses disposal, the settled thread still retires from the sidebar, and the desk keeps the exact checkout path
+    /// and reason in lead history while the checkout, branch and every ignored file survive untouched.
+    @Test @MainActor func mergedWorkerWithIgnoredOutputsRetiresItsThreadAndKeepsItsCheckoutIntact() async throws {
         let repo = try makeScratchRepo(files: ["README.md": "initial", ".gitignore": "ignored.txt\n.build/\n.env\n"])
         defer { try? FileManager.default.removeItem(at: repo) }
         let root = try makeScratchDirectory("automatic-close")
@@ -274,6 +275,7 @@ struct OrchestratorCheckoutTests {
             Issue.record("preexisting ignored files must block automatic removal")
         } catch let failure as GitWorktree.Failure {
             #expect(failure.message == "Checkout changed or contains ignored files.")
+            #expect(failure.contentBlocked, "ownership is proven; only disposal is blocked")
         }
 
         let host = try ScratchServer.fresh()
@@ -306,10 +308,15 @@ struct OrchestratorCheckoutTests {
         desk.pullRequestSeen(worker.agent.id, ThreadPullRequest(ref: ref, state: .merged, headRefName: "worker"))
         try await eventuallyOnMain("the merge to settle and the retention reason to land") {
             host.server.state.agents.first { $0.id == owner.agent.id }?.orchestrator?[id]?.retirementIssue
-                == "Thread kept: Checkout changed or contains ignored files."
+                == "Checkout kept: Checkout changed or contains ignored files."
         }
-        #expect(host.server.state.agents.contains { $0.id == worker.agent.id }, "the thread is retained")
+        let record = try #require(host.server.state.agents.first { $0.id == owner.agent.id }?.orchestrator?[id])
+        #expect(!host.server.state.agents.contains { $0.id == worker.agent.id }, "the thread retires from the sidebar")
+        #expect(record.threadID == nil)
+        #expect(record.retainedCheckoutPath == path.path, "lead history keeps the exact checkout path")
         #expect(FileManager.default.fileExists(atPath: path.path), "the checkout is retained")
+        #expect(try GitWorktree.identity(at: path.path).branch == "worker", "the branch is untouched")
+        #expect(try git(["worktree", "list", "--porcelain"], in: repo).contains(path.path), "the checkout stays registered")
         #expect(try String(contentsOf: path.appendingPathComponent(".build/output.o"), encoding: .utf8) == "build output")
         #expect(try String(contentsOf: path.appendingPathComponent("ignored.txt"), encoding: .utf8) == "precious")
         #expect(try String(contentsOf: path.appendingPathComponent(".env"), encoding: .utf8) == "SECRET=top")
