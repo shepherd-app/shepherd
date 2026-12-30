@@ -1067,6 +1067,17 @@ struct OrchestratorFleetTests {
 
     @Test(arguments: [false, true])
     func revokedHeldSendStaysDroppedAcrossPiRestart(keepLocal: Bool) async throws {
+        try await retryHeldSends(keepLocal: keepLocal)
+    }
+
+    enum BindingFailure: Sendable { case rename, stop }
+
+    @Test(arguments: [BindingFailure.rename, .stop])
+    func failedRetryCannotClearTheOwnersCheckpoint(_ failure: BindingFailure) async throws {
+        try await retryHeldSends(keepLocal: true, failure: failure)
+    }
+
+    private func retryHeldSends(keepLocal: Bool, failure: BindingFailure? = nil) async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model],
                                              modelsB: [Self.model], orchestrators: true)
         defer { a.stop(); b.stop() }
@@ -1122,15 +1133,89 @@ struct OrchestratorFleetTests {
             try await a.server.perform(.restartPi(newConversation: false, model: Self.model, retry: held),
                                        on: owner, hosting: hosting)
         }
+        let server = a.server
+        let previous = try #require(server.queue.sync { server.rpcThread(forAgent: owner) })
+        let directory = a.host.dir.appendingPathComponent("agent-recovery")
+        func coldRead() throws -> AgentRecoveryStore.Checkpoint? {
+            try AgentRecoveryStore(directory: directory).checkpoint(for: owner)
+        }
+        if let failure {
+            let reviewed = try #require(server.queue.sync { server.heldIdentity(firstSession) })
+            let admission = try await server.authorizeAndBeginRetry(reviewed, sessionID: firstSession, agentID: owner, model: Self.model)
+            let route = try #require(admission.retry)
+            let workspace = a.host.dir.appendingPathComponent("state.json")
+            let backup = a.host.dir.appendingPathComponent("before-bind")
+            let newer = UUID()
+            let prepared = Locked(false)
+            await server.queue.run {
+                server.stateWritePrepared = {
+                    server.stateWritePrepared = nil
+                    prepared.withValue { $0 = true }
+                    switch failure {
+                    case .rename:
+                        // The staged workspace cannot replace a directory.
+                        do {
+                            try FileManager.default.moveItem(at: workspace, to: backup)
+                            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false)
+                        } catch { Issue.record(error) }
+                    case .stop:
+                        // The pane owner stops with a newer queue while the
+                        // replacement's retirement still names the old revision.
+                        guard let previous = server.rpcThread(forAgent: owner) else { Issue.record("Owner missing"); return }
+                        previous.openingPrompts.removeAll { $0.entry.id == revokedOp }
+                        previous.items.append(.init(entry: .init(id: newer, text: "newer queued", sentAt: 1), images: []))
+                        server.killSessionOnQueue(firstSession)
+                    }
+                }
+            }
+            let result = try await server.startBoundThread(owner, hosting: hosting, checksResume: false, retry: route)
+            try #require(prepared.current)
+            try #require(result == nil)
+            try #require(paneSession() == firstSession)
+            try await Fleet.wait("unbound replacement has exited") {
+                await server.listSessions().allSatisfy { !$0.isAlive }
+            }
+            if failure == .rename {
+                try FileManager.default.removeItem(at: workspace)
+                try FileManager.default.moveItem(at: backup, to: workspace)
+            }
+            let saved = try coldRead()
+            server.queue.sync {
+                #expect(server.checkpointAgentRecovery(sessionID: firstSession, thread: previous, force: true))
+            }
+            #expect(try coldRead() == saved)
+            #expect(saved?.pending.map(\.entry.id) == [localOp])
+            #expect(saved?.unreadOpenings == [localOp])
+            #expect(saved?.items.map(\.entry.id) == (failure == .stop ? [newer] : []))
+            return
+        }
         let survivors = keepLocal ? [localOp] : []
         try await retry(firstSession, reviewing: survivors)
         let bound = try #require(paneSession())
         try #require(bound != firstSession)
-        let server = a.server
         try #require(server.queue.sync {
             guard let thread = server.rpcThread(forAgent: owner) else { return false }
             return thread.session.id == bound && !thread.awaitingStartupBinding && !thread.isServable
         })
+
+        // A dead pre-service RPC still holds its launch ID. Force the same
+        // save as host handoff, then exercise a late recovery callback.
+        let atBind = try coldRead()
+        server.queue.sync {
+            #expect(server.checkpointAgentRecovery(sessionID: firstSession, thread: previous, force: true))
+            _ = previous.onRecoveryChanged?()
+        }
+        #expect(try coldRead() == atBind)
+        let staleSave = await withCheckedContinuation { continuation in
+            server.queue.sync {
+                guard let prepare = previous.onPrepareRecovery else { continuation.resume(returning: true); return }
+                prepare(nil, Progress(totalUnitCount: 1), { true }) { continuation.resume(returning: $0) }
+            }
+        }
+        #expect(!staleSave)
+        #expect(try coldRead() == atBind)
+        server.queue.sync { server.checkpointHandoffSessions() }
+        #expect(try coldRead() == atBind)
 
         // Snapshot only durable files at bind. A clean shutdown would rewrite the
         // checkpoint and hide a resurrection between binding and bootstrap.
@@ -1202,6 +1287,8 @@ struct OrchestratorFleetTests {
         #expect(messages(containing: "g1 local held", in: rebound) == keepLocal)
         #expect(!messages(containing: "g1 revoked held", in: rebound))
 
+        server.queue.sync { server.checkpointHandoffSessions() }
+        #expect(try coldRead()?.pending.contains { $0.entry.id == revokedOp } != true)
         // An omitted operation must not return through recovery as a queued
         // local review row, which would also block the next durable opening.
         #expect(rebound?.queue?.items.contains { $0.id == revokedOp } != true)

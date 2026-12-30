@@ -11701,7 +11701,12 @@ public final class SessionServer: @unchecked Sendable {
             }
             state.tabs[index].layout = state.tabs[index].layout.updatingLeaf(paneID) { $0.sessionID = sessionID }
         }, willCommit: {
-            if let retirement = expected.retirement { try self.agentRecovery.commit(retirement, staged: staged) }
+            if let retirement = expected.retirement {
+                try self.agentRecovery.commit(retirement, staged: staged)
+                // The dead RPC still has the pre-retirement openings. Even if
+                // workspace rename fails, only the filtered checkpoint may survive.
+                if let previous = expected.3 { self.sessions[previous]?.thread?.recoveryHeld = true }
+            }
         }, didCommit: { before in
             let previous = before.tabs.first(where: { $0.id == tabID })?.layout.leaf(withID: paneID)?.sessionID
             // Started only to compact before its thread moves: what was sent meanwhile is for the harness it moves to.
@@ -11709,7 +11714,12 @@ public final class SessionServer: @unchecked Sendable {
                 self.sessions[sessionID]?.thread?.heldForHandOff = true
                 self.sessions[sessionID]?.thread?.handOffBegan = true
             }
-            if let previous, previous != sessionID { self.sessions[previous]?.thread?.startup?.finish(.cancelled) }
+            if let previous, previous != sessionID, let old = self.sessions[previous]?.thread {
+                // The session sweep can retain a dead RPC until its kept start
+                // transfers below. Its launch identity no longer owns recovery.
+                if !old.session.isAlive { old.recoveryHeld = true }
+                old.startup?.finish(.cancelled)
+            }
             // A pi started again in place of one that stopped takes over the
             // opening prompt that one never read.
             let owningAgent = self.store.state.agents.first(where: { $0.tabID == tabID && $0.paneID == paneID })?.id
@@ -14938,7 +14948,7 @@ public final class SessionServer: @unchecked Sendable {
             thread.onStageOpening = { [weak serverWeak, weak thread] item, done in
                 guard let server = serverWeak, let thread else { done(.failed); return }
                 server.queue.async {
-                    guard server.sessions[sid]?.isAlive == true, server.sessions[sid]?.thread === thread,
+                    guard server.sessions[sid]?.isAlive == true, server.sessions[sid]?.thread === thread, !thread.recoveryHeld,
                           let agent = server.recoveryAgentID(sessionID: sid) else { done(.failed); return }
                     switch server.stageHeldOpening(item, agentID: agent, thread: thread) {
                     case .staged, .duplicate: done(.staged)
@@ -16592,6 +16602,11 @@ public final class SessionServer: @unchecked Sendable {
 
     private func clearAgentRecovery(sessionID: SessionID) {
         guard let thread = sessions[sessionID]?.thread else { return }
+        // Killing a failed replacement cancels only its process. Its launch
+        // identity cannot clear the pane owner's checkpoint or a newer Stop.
+        if thread.awaitingStartupBinding, agentID(forSession: sessionID) == nil {
+            thread.recoveryHeld = true
+        }
         thread.stopRequested = true
         thread.paused = true
         thread.restartRequestID = nil
@@ -17009,6 +17024,15 @@ extension SessionServer {
         return nil
     }
 
+    /// Server queue. Include stopped sessions that still own a pane's saved work.
+    func checkpointHandoffSessions() {
+        for (id, session) in sessions {
+            if let thread = session.thread {
+                checkpointAgentRecovery(sessionID: id, thread: thread, force: true)
+            }
+        }
+    }
+
     /// Server queue: everything the next build needs, with this server's readers stopped where they are; nil when an app or a
     /// helper is in the middle of something. After a value nothing here may run again but `abandonHandoff`.
     func makeHandoff() -> HostHandoff? {
@@ -17030,7 +17054,7 @@ extension SessionServer {
         guard let apps = apps.handoff() else { return give() }
         // Live statuses and completions are saved, and every recoverable turn has its checkpoint: what a take-over that failed starts from.
         try? store.update { _ in }
-        for (id, session) in sessions { if let thread = session.thread { _ = checkpointAgentRecovery(sessionID: id, thread: thread, force: true) } }
+        checkpointHandoffSessions()
         originStore.flush()
         runLog.flush()
         loopStore.flush()
