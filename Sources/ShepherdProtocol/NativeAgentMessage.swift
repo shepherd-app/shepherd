@@ -13,6 +13,12 @@ public struct NativeAgentMessage: Codable, Hashable, Sendable {
     public let senderName: String
     /// The sender's own words, without the host's envelope.
     public let body: String
+    /// Whether the host delivered it as a steer into a running turn, from the delivery kind
+    /// alone. Nil from older hosts; either reads as a note.
+    public var isSteer: Bool?
+    /// The sender's short work reference as the host knows it ("W3"), only when the
+    /// receiving lead's own record verifies the sender as its worker. Display only.
+    public var reference: String?
 
     public init(senderID: String?, senderName: String, body: String) {
         self.senderID = senderID

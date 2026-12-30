@@ -123,8 +123,11 @@ struct NativeThreadWireTests {
     }
 
     @Test func anAgentMessageRoundTripsAndOlderRowsHaveNone() throws {
-        let agent = NativeAgentMessage(senderID: "agent-1", senderName: "Release", body: "rerun the tests")
+        var agent = NativeAgentMessage(senderID: "agent-1", senderName: "Release", body: "rerun the tests")
         #expect(agent == NativeAgentMessage(senderID: "agent-1", senderName: "Release", body: "rerun the tests"))
+        #expect(agent.isSteer == nil && agent.reference == nil)
+        agent.isSteer = true
+        agent.reference = "W3"
         var row = NativeThreadMessage(entryID: "u", role: "user", blocks: [.init(kind: .text, text: "framed")])
         #expect(row.agentMessage == nil)
         row.agentMessage = agent
@@ -137,6 +140,9 @@ struct NativeThreadWireTests {
         fields["agentMessage"] = ["future": true]
         let unknown = try JSONDecoder().decode(NativeThreadMessage.self, from: JSONSerialization.data(withJSONObject: fields))
         #expect(unknown.agentMessage == nil && unknown.blocks.first?.text == "framed")
+        fields["agentMessage"] = ["senderID": "agent-1", "senderName": "Release", "body": "rerun the tests"]
+        let olderRecord = try JSONDecoder().decode(NativeThreadMessage.self, from: JSONSerialization.data(withJSONObject: fields))
+        #expect(olderRecord.agentMessage?.isSteer == nil && olderRecord.agentMessage?.reference == nil)
         var queued = NativeQueuedMessage(id: Self.op, text: "framed", sentAt: 1)
         #expect(queued.agentMessage == nil)
         queued.agentMessage = agent

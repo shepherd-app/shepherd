@@ -31,6 +31,15 @@ extension SessionServer {
         !MuseHarness.fullAccess(for: agent) || unattendedAgentIDs(in: state).contains(agent.id)
     }
 
+    /// The sender's short work reference ("W3") when the target is a lead and its own record
+    /// verifies the sender as its worker. Nothing otherwise: the lead's scope says it, never
+    /// prose. Display only; it authorizes nothing.
+    static func senderWorkReference(sender: AgentID, target: AgentID, agents: [Agent]) -> String? {
+        guard let lead = agents.first(where: { $0.id == target })?.orchestrator,
+              let item = lead.work(of: sender) else { return nil }
+        return "W\(item.id)"
+    }
+
     /// Serves peer requests from here on (`onAgentPeerRequest`). Once per server.
     @MainActor
     public func serveAgentPeers(_ hosting: AgentPeerHosting) {
@@ -86,7 +95,8 @@ extension SessionServer {
                 return
             }
             // The target's panes extension adds report-only context or sends a user task.
-            let sent = AgentMessageFraming.framedMessage(from: sender.name, senderID: sender.id.rawValue, text)
+            let reference = Self.senderWorkReference(sender: sender.id, target: target.id, agents: store.state.agents)
+            let sent = AgentMessageFraming.framedMessage(from: sender.name, senderID: sender.id.rawValue, reference: reference, text)
             Task { @MainActor in
                 if await self.pushMessage(toAgent: target.id, text: sent.text, delivery: delivery, agentMessage: sent.agent) {
                     respond(.ok)

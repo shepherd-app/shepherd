@@ -9674,7 +9674,8 @@ public final class SessionServer: @unchecked Sendable {
                 reply(.error(id: id, code: "invalid", message: "steering text must contain 1 to 32768 bytes"), to: client)
                 return
             }
-            let sent = AgentMessageFraming.framedMessage(from: sender.name, senderID: agentID.rawValue, text)
+            let reference = Self.senderWorkReference(sender: agentID, target: targetAgentID, agents: store.state.agents)
+            let sent = AgentMessageFraming.framedMessage(from: sender.name, senderID: agentID.rawValue, reference: reference, text)
             forwarded.text = sent.text
             agentMessage = sent.agent
         }
