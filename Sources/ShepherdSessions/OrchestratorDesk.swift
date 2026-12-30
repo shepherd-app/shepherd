@@ -658,7 +658,7 @@ final class OrchestratorDesk {
             }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
-        case .review(let work, let head, let action, let evidence, let proof):
+        case .review(let work, let head, let action, let evidence, let proof, let waitingOn):
             guard !current.stopped, let thread = current[work]?.threadID,
                   let fresh = await server.pullRequestLinks?.freshPull(thread)?.orchestratorPull else {
                 throw OrchestratorRefusal("Cannot confirm the PR head with GitHub. Check status before retrying.")
@@ -666,7 +666,10 @@ final class OrchestratorDesk {
             await noting?.value
             try await change(id) { lead, now in
                 guard lead[work]?.pullRequest == fresh else { throw OrchestratorRefusal("PR changed. Check status again.") }
-                try lead.markReview(work, head: head, action: action, evidence: evidence, proof: proof, at: now)
+                try lead.markReview(work, head: head, action: action, evidence: evidence, proof: proof, waitingOn: waitingOn, at: now)
+            }
+            if let waitingOn {
+                return "Recorded \(action.rawValue) for W\(work) at \(head), waiting on W\(waitingOn). Re-mark when it settles; nothing continues on its own."
             }
             return "Recorded \(action.rawValue) for W\(work) at \(head)."
         case .setFallbacks(let models):

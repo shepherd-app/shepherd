@@ -225,6 +225,7 @@ struct ShepherdToolsExtensionsTests {
         #expect(try required("project_assign", coordinator) == ["expectedRevision", "spaceID", "title", "prompt"])
         #expect(try required("project_set_reminder", coordinator) == ["note"])
         #expect(try required("project_pr_status", coordinator) == ["spaceID", "number"])
+        #expect(try required("orchestrator_review", ["SHEPHERD_ORCHESTRATOR": "1"]) == ["work", "head", "action", "evidence"])
     }
 
     @Test func parameterLimitsAreInTheNewSchemas() throws {
@@ -261,6 +262,7 @@ struct ShepherdToolsExtensionsTests {
         let speed = try #require(fields["speed"] as? [String: Any])
         #expect(speed["enum"] as? [String] == ["standard", "fast"])
         #expect(try property("orchestrator_dispatch", "work", ["SHEPHERD_ORCHESTRATOR": "1"])["maxItems"] == nil, "no limit on how much is dispatched")
+        #expect(try property("orchestrator_review", "waitingOn", ["SHEPHERD_ORCHESTRATOR": "1"])["minimum"] as? Int == 1)
     }
 
     @Test func anOrdinaryThreadPassesADesignIDToEachDesignToolButTheOnesItOwns() throws {

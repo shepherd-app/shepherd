@@ -107,6 +107,12 @@ test('review decisions carry the observed head and evidence', async t => {
   const review = { work: 2, head: 'abc', action: 'readyToMerge', evidence: 'Unit suite passed', proof: 'local' };
   await tools.get('orchestrator_review').execute('c3', review);
   assert.deepEqual(calls[0].request, { review });
+  const held = { work: 2, head: 'abc', action: 'verifying', evidence: 'Waiting on integration', waitingOn: 5 };
+  await tools.get('orchestrator_review').execute('c4', held);
+  assert.deepEqual(calls[1].request, { review: held });
+  const params = tools.get('orchestrator_review').parameters;
+  assert.equal(params.properties.waitingOn.minimum, 1);
+  assert.ok(!params.required.includes('waitingOn'));
 });
 
 test("the host's refusal is the model's error; a lost answer says to look first", async t => {
