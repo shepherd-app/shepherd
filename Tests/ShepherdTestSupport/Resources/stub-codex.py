@@ -231,12 +231,13 @@ hooks = {}
 others = set()
 
 
-def hook(event, call, command):
+def hook(event, call, command, tool="Bash", arguments=None):
     """The configured hooks of `event`, run as Codex runs them: the reason of one that blocked, and what they said."""
     said = []
     for group in hooks.get(event, []):
         for handler in group["hooks"]:
-            payload = {"hook_event_name": event, "tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": call}
+            payload = {"hook_event_name": event, "tool_name": tool,
+                       "tool_input": arguments if arguments is not None else {"command": command}, "tool_use_id": call}
             if event == "PostToolUse":
                 payload["tool_response"] = "ran " + command
             # As Codex does: the person's shell, not a login one, which reads `.zshenv` before the command.
@@ -368,6 +369,12 @@ for line in sys.stdin:
             goal_ends = None
             reply(thread, turn, "Finished the goal")
             continue
+        if text == "checked agent_list":
+            blocked, _, _ = hook("PreToolUse", "m-" + turn, "", "mcp__shepherd__agent_list", {})
+            if blocked:
+                reply(thread, turn, "blocked: " + blocked)
+                continue
+            text = "call agent_list {}"
         if text.startswith("call "):
             _, name, arguments = text.split(" ", 2)
             arguments = json.loads(arguments)
@@ -387,6 +394,9 @@ for line in sys.stdin:
             item("item/completed", thread, turn, {"type": "mcpToolCall", "id": "m-" + turn, "server": "shepherd",
                                                   "tool": name, "arguments": arguments, "status": "completed",
                                                   "result": result, "error": None})
+            if name == "agent_list" and (not result or result.get("isError") or not result.get("content")):
+                reply(thread, turn, "agent_list failed")
+                continue
             reply(thread, turn, "Called " + name)
             continue
         if "ask me" in text:

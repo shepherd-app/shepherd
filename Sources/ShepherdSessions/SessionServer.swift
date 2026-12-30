@@ -17144,28 +17144,36 @@ extension SessionServer {
         }
     }
 
-    /// Moves each agent a previous build launched to this build's engine, once it can't be noticed: idle for a minute with nothing
-    /// queued, asked, running or being watched. Its conversation is resumed as opening the thread would. One at a time.
+    /// Moves adopted agents to this build's engine one at a time, resuming the conversation at a safe idle boundary.
+    /// A session leaves the set before its single stop attempt. No turn or tool request is retried here.
     @MainActor
     public func refreshAdoptedEngines(every interval: Duration = .seconds(20), idleFor: Duration = .seconds(60),
                                       _ spawn: @escaping @MainActor (Agent) -> AgentSpawn) async {
         while !Task.isCancelled {
-            let idle = await enqueueValue { () -> [(agent: AgentID, session: SessionID, markers: Set<String>)]? in
+            let idle = await enqueueValue { () -> [(agent: AgentID, session: SessionID, markers: Set<String>, lastEvent: ContinuousClock.Instant)]? in
                 self.adoptedSessions = self.adoptedSessions.filter { self.sessions[$0]?.isAlive == true }
                 guard self.isStarted, !self.adoptedSessions.isEmpty else { return nil }
                 return self.adoptedSessions.compactMap { id in
-                    guard self.canRefreshEngine(id, idleFor: idleFor), let agent = self.agentID(forSession: id) else { return nil }
-                    return (agent, id, self.threadProcessMarkers[agent] ?? [])
+                    guard self.canRefreshEngine(id, idleFor: idleFor), let agent = self.agentID(forSession: id),
+                          let thread = self.sessions[id]?.thread else { return nil }
+                    return (agent, id, self.threadProcessMarkers[agent] ?? [], thread.lastEventAt)
                 }
             }
             guard let idle else { return }
             for candidate in idle {
                 let busy = await Task.detached { ThreadProcessSweep.runsCommand(markers: candidate.markers) }.value
-                guard !busy, let agent = state.agents.first(where: { $0.id == candidate.agent }) else { continue }
-                // Decided and stopped in one queue turn: nothing can be sent to it in between.
+                guard !busy else { continue }
+                // Recheck ownership and the scanned launch markers after the off-queue process sweep.
                 let stopped = await enqueueValue { () -> Bool in
-                    guard self.canRefreshEngine(candidate.session, idleFor: idleFor), case .rpc(let session, _)? = self.sessions[candidate.session] else { return false }
+                    guard self.adoptedSessions.contains(candidate.session),
+                          self.agentID(forSession: candidate.session) == candidate.agent,
+                          (self.threadProcessMarkers[candidate.agent] ?? []) == candidate.markers,
+                          self.canRefreshEngine(candidate.session, idleFor: idleFor),
+                          case .rpc(let session, let thread)? = self.sessions[candidate.session],
+                          thread.lastEventAt == candidate.lastEvent else { return false }
                     self.adoptedSessions.remove(candidate.session)
+                    // An open viewer can send during teardown. Never admit work to the departing engine.
+                    thread.workAdmission = { false }
                     self.startRecords[candidate.session]?.requestStop()
                     ShepherdLog.info("rpc session \(candidate.session) is idle; its agent moves to this build's engine")
                     session.kill()
@@ -17173,6 +17181,11 @@ extension SessionServer {
                 }
                 guard stopped else { continue }
                 for _ in 0..<100 where await sessionInfo(sessionID: candidate.session)?.isAlive == true { try? await Task.sleep(for: .milliseconds(50)) }
+                guard let agent = await enqueueValue({ () -> Agent? in
+                    guard self.isStarted, self.boundSession(of: candidate.agent) == candidate.session,
+                          self.sessions[candidate.session]?.isAlive != true else { return nil }
+                    return self.store.state.agents.first { $0.id == candidate.agent }
+                }) else { continue }
                 do { _ = try await respawnAgent(spawn(agent)) } catch { ShepherdLog.warning("engine refresh of \(agent.id) failed: \(error)") }
             }
             try? await Task.sleep(for: interval)
@@ -17187,11 +17200,25 @@ extension SessionServer {
               !Self.unattendedAgentIDs(in: store.state).contains(agentID),
               thread.handoffBlocker == nil, !thread.piBusy, thread.retry == nil, thread.items.isEmpty, thread.dialogs.isEmpty,
               thread.goal?.isActive != true, !thread.subagents.contains(where: { !$0.isTerminal || $0.needsAttention }),
-              thread.lastEventAt.duration(to: .now) >= idleFor,
               // Its replacement must be able to start: until then the engine it has goes on.
-              harnessIsInstalled(agent.engine ?? .pi),
-              !clients.values.contains(where: { $0.watchedThreads.contains(agentID) }) else { return false }
-        return true
+              harnessIsInstalled(agent.engine ?? .pi) else { return false }
+
+        // Every Codex call starts a fresh --tool-hook from the installed executable, even with no custom
+        // hooks. Once the updater unlinks the adopted adapter's executable, LocalPeer can no longer verify
+        // it. Waiting for an unwatched minute can strand the very thread the person is using indefinitely.
+        if agent.engine == .codex {
+            return session.launchAgentID == agentID && boundSession(of: agentID) == id
+                && thread.piSessionID == agent.effectivePiSessionID
+                && session.command.dropFirst().first == CodexHarness.argument
+                && startRecords[id]?.stop != .requested && !drainingForUpdate && !thread.stopRequested
+                && !movingThreads.contains(agentID) && !handingOff.contains(agentID) && thread.workAdmission()
+                && harnessSwitches[agentID] == nil && pendingMCPRefreshes[agentID] == nil
+                && !peerDeliveries.values.contains(where: { $0.agentID == agentID })
+                && thread.canRestartEngine && thread.runningTools.isEmpty
+                && HostChildren.runtime(for: agentID.rawValue)?.canEndWithParent != false
+        }
+        return thread.lastEventAt.duration(to: .now) >= idleFor
+            && !clients.values.contains(where: { $0.watchedThreads.contains(agentID) })
     }
 
     /// Server queue: what this server holds for its agents beside their threads.
