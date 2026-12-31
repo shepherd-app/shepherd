@@ -36,6 +36,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public static let settledLimit = 60
     /// Reviews of one piece of work before it ships with its gaps written down, or goes to the person.
     public static let reviewLimit = 2
+    /// Handling remembered per work, newest first. Evicting the oldest may flip very old
+    /// handled cards loud (safe); it never hides a pending issue, which has no entry at or
+    /// past its delivery. Bounds the persisted and synced index to a few kilobytes.
+    public static let resolvedThroughLimit = 200
 
     public init() {}
 
@@ -66,6 +70,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
         clearedThreads = try c.decodeIfPresent(Set<AgentID>.self, forKey: .clearedThreads) ?? []
         resolvedThrough = try c.decodeIfPresent([Int: Date].self, forKey: .resolvedThrough) ?? [:]
+        pruneResolvedThrough()
         dispatchWitness = try c.decodeIfPresent(String.self, forKey: .dispatchWitness)
         if let dispatchWitness, FleetHash(hex: dispatchWitness) == nil {
             throw DecodingError.dataCorruptedError(forKey: .dispatchWitness, in: c, debugDescription: "Invalid receipt witness")
@@ -374,7 +379,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].model = model ?? work[index].model
         work[index].brief = nil
         work[index].set(.done, OrchestratorUpdate.commandHandled, at: now)
-        resolvedThrough[work[index].id] = now
+        noteHandled(work[index].id, at: now)
         tell(work[index].id, .finished, OrchestratorUpdate.commandHandled, at: now)
         rearmVerificationWaiters(of: work[index].id, at: now)
     }
@@ -421,7 +426,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         invalidateReview(of: id)
         work[index].brief = nil
         work[index].set(.working, "", at: now)
-        resolvedThrough[id] = now
+        noteHandled(id, at: now)
         updates.removeAll { $0.work == id }
         rearmVerificationWaiters(of: id, at: now)
     }
@@ -511,7 +516,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             return true
         }
         work[index].awaitingMergedTurn = nil
-        resolvedThrough[work[index].id] = now
+        noteHandled(work[index].id, at: now)
         tell(work[index].id, .finished, result, at: now)
         rearmVerificationWaiters(of: work[index].id, at: now)
         return true
@@ -539,7 +544,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func invalidateCommit(_ thread: AgentID, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].verifiedCommit != nil else { return }
         work[index].verifiedCommit = nil
-        work[index].detail = "Its branch no longer has the verified commit"
+        work[index].detail = OrchestratorWork.invalidatedDetail
         work[index].updatedAt = now
         tell(work[index].id, .failed,
              "W\(work[index].id) “\(work[index].title)” no longer has its verified commit on its branch, so work after it is held. Have it commit and push again, or dispatch new work from its branch.", at: now)
@@ -571,7 +576,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         invalidateReview(of: work[index].id)
         work[index].brief = nil
         work[index].set(.working, "", at: now)
-        resolvedThrough[work[index].id] = now
+        noteHandled(work[index].id, at: now)
         rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
@@ -626,7 +631,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         if work[index].state == .working { work[index].awaitingMergedTurn = true }
         work[index].settledReview = work[index].reviewMark
         work[index].set(.merged, "", at: now)
-        resolvedThrough[work[index].id] = now
+        noteHandled(work[index].id, at: now)
         trim()
         return true
     }
@@ -654,7 +659,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         rearmVerificationWaiters(of: work[i].id, at: now)
         if next?.merged == true {
             work[i].set(.merged, "", at: now)
-            resolvedThrough[work[i].id] = now
+            noteHandled(work[i].id, at: now)
             trim()
         } else if next?.availability != nil, item.pullRequest == nil || item.pullRequest?.availability != nil {
             // A recovered lookup isn't another result. Only rearm the existing
@@ -689,7 +694,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             work[index].placement = .fleet(remote)
         }
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
-        if state == .done || state == .stopped { resolvedThrough[id] = now }
+        if state == .done || state == .stopped { noteHandled(id, at: now) }
         updates.removeAll { $0.work == id && ($0.kind != .finished || work[index].placement?.remote != nil) }
         rearmVerificationWaiters(of: id, at: now)
         trim()
@@ -735,6 +740,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             if let thread = self[id]?.threadID { clearedThreads.insert(thread) }
             resolvedThrough[id] = now
         }
+        pruneResolvedThrough()
         work.removeAll { gone.contains($0.id) }
         for index in work.indices { work[index].after.removeAll { gone.contains($0) } }
         return gone.count
@@ -746,7 +752,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].threadID = nil
         work[index].reviewOperations = nil
         work[index].reviewSending = nil
-        if work[index].state.isOpen { work[index].set(.stopped, "Its thread was deleted", at: now) }
+        if work[index].state.isOpen { work[index].set(.stopped, OrchestratorWork.deletedDetail, at: now) }
         rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
@@ -872,6 +878,21 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work.removeAll { old.contains($0.id) }
         // Handling stays: a trim is automatic, never an acknowledgement, but it must not
         // lose a deliberate one from before.
+    }
+
+    /// Records deliberate handling for one piece of work, keeping only the newest entries.
+    private mutating func noteHandled(_ id: Int, at now: Date) {
+        resolvedThrough[id] = now
+        pruneResolvedThrough()
+    }
+
+    /// Keeps the newest handling entries; the oldest go first. Eviction never hides a
+    /// pending issue (which has no entry at or past its delivery); at worst a very old
+    /// handled card goes loud again until its work is handled anew.
+    private mutating func pruneResolvedThrough() {
+        guard resolvedThrough.count > Self.resolvedThroughLimit else { return }
+        let keep = Set(resolvedThrough.sorted { $0.value > $1.value }.prefix(Self.resolvedThroughLimit).map(\.key))
+        resolvedThrough = resolvedThrough.filter { keep.contains($0.key) }
     }
 }
 
@@ -1118,6 +1139,10 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public static let noCommitsDetail = "Its branch has no commits yet."
     public static let offBranchDetail = "Its worktree is not on its branch — have it switch back."
     public static let unprovableDetail = "No verified commit on its branch — have it push and open a pull request, or dispatch new work from its branch."
+    /// A deletion stopped open work: absence, never handling of a prior escalation.
+    public static let deletedDetail = "Its thread was deleted"
+    /// Its verified commit vanished (reset or replaced): a new failure, never handling of a prior escalation.
+    public static let invalidatedDetail = "Its branch no longer has the verified commit"
 
     /// Drops a verification detail superseded by fresh evidence. Anything else on the row stays.
     static func clearVerificationDetail(_ work: inout OrchestratorWork) {

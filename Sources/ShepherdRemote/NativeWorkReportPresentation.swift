@@ -63,6 +63,10 @@ public func nativeWorkReportIsResolved(_ report: NativeWorkReport, sentAt: Doubl
     }
     let movedAt = work.updatedAt.timeIntervalSince1970 * 1000
     guard movedAt > sentAt else { return false }
+    // A deletion stopping open work, or an invalidation rewriting the row, is absence or a
+    // new failure — never handling of the prior escalation — even though the timestamp and
+    // detail moved into a settling shape.
+    guard work.detail != OrchestratorWork.deletedDetail && work.detail != OrchestratorWork.invalidatedDetail else { return false }
     if report.status == .quiet {
         guard !work.reminded else { return false }
     } else {
