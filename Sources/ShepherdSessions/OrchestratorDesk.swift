@@ -758,7 +758,7 @@ final class OrchestratorDesk {
 
     /// The person clears settled history: only merged, done and stopped rows no open work references go.
     func clearPastWork(_ id: AgentID) async throws {
-        _ = try await change(id) { lead, _ in lead.clearPastWork() }
+        _ = try await change(id) { lead, now in lead.clearPastWork(at: now) }
     }
 
     /// The person wrote to a stopped Orchestrator: it may dispatch what they ask for now. What they stopped stays stopped.

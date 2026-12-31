@@ -16,11 +16,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Threads whose settled history the person explicitly cleared: positive evidence for hiding their quiet retained
     /// rows, scoped to this lead. Missing on older states, which hide nothing.
     public var clearedThreads: Set<AgentID> = []
-    /// When each work's escalations were last handled (resumed, finished, settled), by work number.
+    /// When each work's escalations were last handled (resumed, finished, settled, cleared), by work number.
     /// A delivered needs-you/failed/stuck card at or before its work's time reads as Resolved;
-    /// strictly newer escalations stay loud. Only handling advances it, never an escalation or
-    /// an unrelated update, so a handled card never goes loud again. Missing on older states,
-    /// which fall back to the work's own movement. Never indexes trimmed or cleared work.
+    /// strictly newer escalations stay loud. Only deliberate handling advances it, never an
+    /// escalation, a deletion, a trim or an unrelated update, so a handled card never goes loud
+    /// again. Entries survive trim and clear so acknowledged history stays quiet; missing on
+    /// older states, which fall back to the work's own movement.
     public var resolvedThrough: [Int: Date] = [:]
     private(set) var nextNumber = 1
     /// The host archives committed batches before replacing this inline tail. The
@@ -65,9 +66,6 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
         clearedThreads = try c.decodeIfPresent(Set<AgentID>.self, forKey: .clearedThreads) ?? []
         resolvedThrough = try c.decodeIfPresent([Int: Date].self, forKey: .resolvedThrough) ?? [:]
-        // Never index work that is gone; older trims predate the index.
-        let live = Set(work.map(\.id))
-        resolvedThrough = resolvedThrough.filter { live.contains($0.key) }
         dispatchWitness = try c.decodeIfPresent(String.self, forKey: .dispatchWitness)
         if let dispatchWitness, FleetHash(hex: dispatchWitness) == nil {
             throw DecodingError.dataCorruptedError(forKey: .dispatchWitness, in: c, debugDescription: "Invalid receipt witness")
@@ -727,14 +725,15 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Drops the settled history `clearablePastWork` names: what the person's Clear Past Work asks for. Open work,
     /// anything it builds on or reviews, unheard news and parked Stop All rows stay. Cleared threads are recorded, so the
-    /// sidebar can tell explicit clearing from a merely missing record. Returns how many rows went.
+    /// sidebar can tell explicit clearing from a merely missing record, and handling is recorded through now, so cleared
+    /// cards stay quiet even when their thread was already deleted. Returns how many rows went.
     @discardableResult
-    public mutating func clearPastWork() -> Int {
+    public mutating func clearPastWork(at now: Date = Date()) -> Int {
         let gone = Set(clearablePastWork.map(\.id))
         guard !gone.isEmpty else { return 0 }
         for id in gone {
             if let thread = self[id]?.threadID { clearedThreads.insert(thread) }
-            resolvedThrough.removeValue(forKey: id)
+            resolvedThrough[id] = now
         }
         work.removeAll { gone.contains($0.id) }
         for index in work.indices { work[index].after.removeAll { gone.contains($0) } }
@@ -871,7 +870,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard settled.count > Self.settledLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }
-        for id in old { resolvedThrough.removeValue(forKey: id) }
+        // Handling stays: a trim is automatic, never an acknowledgement, but it must not
+        // lose a deliberate one from before.
     }
 }
 
@@ -1103,7 +1103,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         set(.waiting, "", at: now)
     }
 
-    static func firstLine(_ text: String) -> String {
+    public static func firstLine(_ text: String) -> String {
         let line = text.split(whereSeparator: \.isNewline).first { !$0.allSatisfy { $0.isWhitespace } } ?? ""
         return String(line.trimmingCharacters(in: CharacterSet(charactersIn: "#*- ").union(.whitespaces)).prefix(160))
     }

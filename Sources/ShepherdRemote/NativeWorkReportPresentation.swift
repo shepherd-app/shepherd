@@ -42,30 +42,32 @@ public func nativeWorkReportsTitle(_ reports: [NativeWorkReport]) -> String {
 
 /// Whether a delivered escalation (needs you, failed, may be stuck) reads as handled.
 /// Finished reports never resolve: they are ordinary returns, not calls to act.
-/// Resolution needs positive evidence after the delivery, scoped to this lead, work and
-/// occurrence: the lead recorded handling through the delivery (`resolvedThrough`), or the
-/// person explicitly cleared its thread. Older states without the index fall back to the
-/// work's own movement past the delivery. Done alone is not enough (W574 was done with a
-/// retention problem before its deletion), and a missing worker alone proves nothing. A
-/// strictly newer escalation stays loud, and a handled card never goes loud again.
-/// Pure, so saved cards resolve the same on reload and on live lead changes.
+/// Resolution needs deliberate evidence after the delivery, scoped to this lead, work and
+/// occurrence: the lead recorded handling through the delivery (`resolvedThrough`, kept even
+/// after the row trims or clears), or the person explicitly cleared its thread. Older states
+/// without the index fall back to the work's own movement past the delivery, with its detail
+/// changed. Done alone is not enough (W574 sat done with its retention detail before and
+/// after its deletion), and a missing worker alone proves nothing. A strictly newer
+/// escalation stays loud, and a handled card never goes loud again. Pure, so saved cards
+/// resolve the same on reload and on live lead changes.
 public func nativeWorkReportIsResolved(_ report: NativeWorkReport, sentAt: Double?, in lead: OrchestratorLead?) -> Bool {
     guard report.status != .finished, [.needsYou, .failed, .quiet].contains(report.status) else { return false }
     guard let sentAt else { return false }
     guard let lead else { return false }
+    if let handledThrough = lead.resolvedThrough[report.work] {
+        return sentAt <= handledThrough.timeIntervalSince1970 * 1000
+    }
     guard let work = lead[report.work] else {
         guard let thread = report.threadID else { return false }
         return lead.clearedThreads.contains(thread)
-    }
-    if let handledThrough = lead.resolvedThrough[report.work] {
-        return sentAt <= handledThrough.timeIntervalSince1970 * 1000
     }
     let movedAt = work.updatedAt.timeIntervalSince1970 * 1000
     guard movedAt > sentAt else { return false }
     if report.status == .quiet {
         guard !work.reminded else { return false }
-    } else if work.detail == report.previewLine {
-        return false
+    } else {
+        let deliveredDetail = report.clippedSummary ?? OrchestratorWork.firstLine(report.body)
+        guard work.detail != deliveredDetail else { return false }
     }
     switch work.state {
     case .working, .inReview, .merged, .done, .stopped: return true
