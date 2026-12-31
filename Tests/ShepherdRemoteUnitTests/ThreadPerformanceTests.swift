@@ -868,4 +868,86 @@ struct ThreadPerformanceTests {
             #expect(builtRows <= 54, "expected O(page) row derivation, built \(builtRows)")
         }
     }
+
+    @Test func incrementalOlderPagePrependPreservesTailThinkingAndPendingOffMainParse() async {
+        // 1. Running with [u0, a0, empty provisional streaming thinking, u-queued]:
+        // empty streaming thinking is NOT the full-list tail, so loadOlder must not add it to u0/reply.
+        let emptyThinking = F.assistant("", thinking: "", status: "streaming", id: "live-empty-thinking")
+        var queuedUser = F.user("queued", id: "u-queued")
+        queuedUser.status = "queued"
+        let host1 = FakeHost(F.snapshot(
+            running: true,
+            messages: [F.user("u0", id: "u0"), F.assistant("a0", id: "a0")],
+            provisional: [emptyThinking, queuedUser],
+            olderCursor: "u0"
+        ))
+        let store1 = manualStore()
+        let loop1 = await start(store1, host1)
+        defer { loop1.cancel(); store1.stop() }
+        #expect(store1.rows == fullRows(store1))
+        host1.next = [.success(.snapshot(value: F.snapshot(
+            running: true,
+            messages: [F.user("u-old", id: "u-old"), F.assistant("a-old", id: "a-old")],
+            olderCursor: nil
+        )))]
+        await store1.loadOlder()
+        #expect(store1.rows == fullRows(store1))
+        #expect(store1.turns == fullRows(store1).map(\.turn))
+        #expect(!store1.turns.contains { $0.messages.contains { $0.entryID == "live-empty-thinking" } })
+
+        // 2. True final streaming thinking (nothing after it): loadOlder keeps it in u0/reply.
+        let host2 = FakeHost(F.snapshot(
+            running: true,
+            messages: [F.user("u0", id: "u0"), F.assistant("a0", id: "a0")],
+            provisional: [emptyThinking],
+            olderCursor: "u0"
+        ))
+        let store2 = manualStore()
+        let loop2 = await start(store2, host2)
+        defer { loop2.cancel(); store2.stop() }
+        #expect(store2.rows == fullRows(store2))
+        host2.next = [.success(.snapshot(value: F.snapshot(
+            running: true,
+            messages: [F.user("u-old", id: "u-old"), F.assistant("a-old", id: "a-old")],
+            olderCursor: nil
+        )))]
+        await store2.loadOlder()
+        #expect(store2.rows == fullRows(store2))
+        #expect(store2.turns == fullRows(store2).map(\.turn))
+        #expect(store2.turns.contains { $0.id == "u0/reply" && $0.messages.contains { $0.entryID == "live-empty-thinking" } })
+
+        // 3. Pending off-main parse lands cleanly after loadOlder shifts turn indices.
+        let largeProse = String(repeating: "Paragraph about incremental paging.\n\n", count: 400)
+        #expect(largeProse.utf8.count >= NativeThreadStore.offMainProseBytes)
+        let host3 = FakeHost(F.snapshot(
+            messages: [
+                F.user("u0", id: "u0"), F.assistant("short", id: "a0"),
+                F.user("u1", id: "u1"), F.assistant(largeProse, id: "a1"),
+            ],
+            olderCursor: "u0"
+        ))
+        let store3 = manualStore()
+        let (gate, releaseGate) = AsyncStream<Void>.makeStream()
+        store3.beforeProseParse = {
+            var it = gate.makeAsyncIterator()
+            _ = await it.next()
+        }
+        let loop3 = await start(store3, host3)
+        defer { releaseGate.finish(); loop3.cancel(); store3.stop() }
+        #expect(store3.activeProseTasks == 1)
+        host3.next = [.success(.snapshot(value: F.snapshot(
+            messages: [F.user("u-old", id: "u-old"), F.assistant("a-old", id: "a-old")],
+            olderCursor: nil
+        )))]
+        await store3.loadOlder()
+        releaseGate.finish()
+        await store3.waitForProse()
+        #expect(store3.rows == fullRows(store3))
+        #expect(store3.turns == fullRows(store3).map(\.turn))
+        if let reply = store3.rows.last, case .prose(_, _, let prose)? = reply.presentation?.items.first {
+            #expect(!prose.isEmpty)
+        } else {
+            Issue.record("expected parsed prose on shifted large reply")
+        }
+    }
 }

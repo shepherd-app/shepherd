@@ -339,7 +339,16 @@ private func withUTF8<Result>(_ text: String, _ body: (UnsafeBufferPointer<UInt8
 private func leadingSpaces(_ line: String) -> Int {
     var count = 0
     for byte in line.utf8 {
-        if byte == 0x20 { count += 1 } else { break }
+        if byte == 0x20 {
+            count += 1
+        } else {
+            // A non-ASCII byte after a space may be a combining mark attached to the final space
+            // (e.g. " \u{0301}"); agree with Character-based dropFirst.
+            if count > 0 && byte >= 0x80 {
+                return line.prefix(while: { $0 == " " }).count
+            }
+            break
+        }
     }
     return count
 }
@@ -363,7 +372,7 @@ private extension String {
         }
         if start == end { return "" }
         if u[start] >= 0x80 || u[u.index(before: end)] >= 0x80 {
-            return String(self[start..<end]).trimmingCharacters(in: .whitespaces)
+            return trimmingCharacters(in: .whitespaces)
         }
         return start == u.startIndex && end == u.endIndex ? self : String(self[start..<end])
     }
@@ -518,7 +527,25 @@ private func parseBlocks(_ lines: [String], _ context: MarkdownContext, atEnd: B
                     i += 1
                     continue
                 }
-            case UInt8(ascii: ">"):
+            default:
+                break
+            }
+            if (i + 1 < lines.count || (context.streaming && atEnd && firstByte == UInt8(ascii: "|"))),
+               trimmed.utf8.contains(UInt8(ascii: "|")) {
+                if i + 1 < lines.count, let table = parseTable(lines, header: i) {
+                    flush()
+                    blocks.append(.table(table.table))
+                    i = table.next
+                    continue
+                }
+                // A header still waiting for its delimiter row: held, never drawn as a paragraph.
+                if context.streaming, atEnd, firstByte == UInt8(ascii: "|"), restIsBlank(after: i) {
+                    flush()
+                    i += 1
+                    continue
+                }
+            }
+            if firstByte == UInt8(ascii: ">") {
                 flush()
                 var inner: [String] = []
                 var next = i
@@ -542,23 +569,6 @@ private func parseBlocks(_ lines: [String], _ context: MarkdownContext, atEnd: B
                 blocks.append(.quote(parseBlocks(inner, context, atEnd: atEnd && restIsBlank(after: next - 1))))
                 i = next
                 continue
-            default:
-                break
-            }
-            if (i + 1 < lines.count || (context.streaming && atEnd && firstByte == UInt8(ascii: "|"))),
-               trimmed.utf8.contains(UInt8(ascii: "|")) {
-                if i + 1 < lines.count, let table = parseTable(lines, header: i) {
-                    flush()
-                    blocks.append(.table(table.table))
-                    i = table.next
-                    continue
-                }
-                // A header still waiting for its delimiter row: held, never drawn as a paragraph.
-                if context.streaming, atEnd, firstByte == UInt8(ascii: "|"), restIsBlank(after: i) {
-                    flush()
-                    i += 1
-                    continue
-                }
             }
             if firstByte == UInt8(ascii: "-") || firstByte == UInt8(ascii: "*") || firstByte == UInt8(ascii: "+")
                 || (firstByte >= UInt8(ascii: "0") && firstByte <= UInt8(ascii: "9")) || firstByte >= 0x80,

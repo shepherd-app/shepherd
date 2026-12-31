@@ -77,7 +77,9 @@ struct NativeTurnProjection {
                 prefixAliases[message.entryID] = "pending:\(operation.uuidString)"
             }
         }
-        let rebuilt = NativeThreadStore.endingCommentAnswers(nativeTurns(prefix, aliases: prefixAliases))
+        let rebuilt = NativeThreadStore.endingCommentAnswers(
+            nativeTurns(prefix, aliases: prefixAliases, tailEntryID: messages.last?.entryID)
+        )
         for turn in turns[..<preserveFrom] {
             byID[turn.id] = nil
             if turn.isUser { userCount -= 1 }
