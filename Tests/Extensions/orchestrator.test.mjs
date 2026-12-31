@@ -61,6 +61,8 @@ test('a worker gets only an advisory channel, with no answer or authority parame
   assert.deepEqual([...tools.keys()], ['consult_lead']);
   assert.equal(hooks.size, 0);
   const tool = tools.get('consult_lead');
+  assert.match(tool.description, /Never ask about presentation/);
+  assert.doesNotMatch(tool.description, /report\.(format|order)/);
   assert.deepEqual(Object.keys(tool.parameters.properties), ['question', 'details', 'options', 'pictures']);
   const prompt = { question: 'Layout?', options: ['One', 'Two'], pictures: ['a.png', ''] };
   await tool.execute('q', prompt);

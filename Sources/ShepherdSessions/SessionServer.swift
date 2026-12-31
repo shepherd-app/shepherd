@@ -1269,9 +1269,6 @@ public final class SessionServer: @unchecked Sendable {
             !movingThreads.contains(pending.owner) && !movingThreads.contains(pending.worker)
     }
 
-    func consultationRecipient(_ agent: AgentID) -> ExtensionConnection? {
-        clients.values.first { $0.agentID == agent && connection($0, speaksFor: agent) }
-    }
     /// Server queue: Settings ▸ Experiments ▸ Orchestrators; nil before `configureOrchestrators`.
     var orchestratorsEnabled: Bool?
     var orchestratorsAvailable: Bool { isStarted && orchestratorsEnabled == true }
@@ -8560,9 +8557,6 @@ public final class SessionServer: @unchecked Sendable {
         }
         client.tunnels = nil
         cancelConsultations { $0.caller === client }
-        for ticket in consultations.values.filter({ $0.recipient === client }).map(\.id) {
-            consultationUnanswered(ticket)
-        }
         browserDriveConnectionClosed(client)
         if client.isLocal, client.authenticated {
             localAppsChanged()
@@ -8693,7 +8687,7 @@ public final class SessionServer: @unchecked Sendable {
                let origin = store.state.agents.first(where: { $0.id == agent })?.dispatchedFrom {
                 let prompt = WorkerConsultation.Prompt(question: question, details: details, options: options ?? [], pictures: pictures ?? [])
                 let blocker = ConsultationPolicy.coordinationBlocker(question)
-                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: blocker ?? "No supported consultation or answer viewer is available. Ask the person here. No permission was granted.")
+                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: blocker ?? "No supported consultation is available. Use your judgment on presentation. Only ask the person here for genuine decisions. No permission was granted.")
                 guard !drainingForUpdate, let engine = fleet?.dispatch,
                       let intent = FleetDispatch.ConsultationIntent(prompt),
                       let lead = origin.agentID,

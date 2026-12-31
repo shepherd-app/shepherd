@@ -791,6 +791,9 @@ struct ShepherdToolsExtensionsTests {
         #expect(Set(properties.keys) == ["harness", "offset"])
         #expect(OrchestratorExtension.spec.instructions.contains("Never infer IDs or append effort suffixes"))
         #expect(OrchestratorExtension.spec.instructions.contains("Dispatch, don't do."))
+        let guidance = try tool("consult_lead", ["SHEPHERD_ORCHESTRATOR": "worker"]).description
+        #expect(guidance.contains("Never ask about presentation"))
+        #expect(!guidance.contains("report.format") && !guidance.contains("report.order"))
         #expect(OrchestratorExtension.spec.tools.map(\.name) == Self.orchestrator)
     }
 }

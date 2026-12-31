@@ -21,7 +21,7 @@ struct ConsultationPolicyTests {
         #expect(!ConsultationPolicy.permits(.init(question: "Layout?", details: nil, options: ["A"], pictures: [text + ".png"])))
     }
 
-    @Test func onlyHostCatalogChoicesCanBeRelayed() {
+    @Test func onlyBareLegacyKeysMatchReportAdvice() {
         typealias Routine = ConsultationPolicy.Routine
         for question in ["Format the disk?", "Layout?", "Only the user can decide", "Approve?", Routine.format.prompt.question] {
             #expect(Routine(request: .init(question: question, details: nil, options: [], pictures: [])) == nil)
@@ -66,7 +66,6 @@ struct ConsultationPolicyTests {
             case .human:
                 #expect(!["review.target", "tests.scope", "build.contention"].contains(key))
                 return nil
-            case .routine: Issue.record("Sent project data to a model"); return nil
             }
         }
         #expect(ConsultationPolicy.assignmentFact(.review, lead: lead, item: item) == .review(first))
@@ -78,6 +77,14 @@ struct ConsultationPolicyTests {
         #expect(fact("review.target")?.contains("W1") == true)
         #expect(fact("tests.scope")?.contains("without editing") == true)
         #expect(fact("build.contention")?.contains("shared build queue") == true)
+        #expect(fact("report.format") == "Use bullets for the worker report.")
+        #expect(fact("report.order") == "Put findings first in the worker report.")
+        #expect(fact("report.order", details: "Which project?") == nil)
+        for fleet in [false, true] {
+            let brief = OrchestratorText.brief(item, in: lead, fleet: fleet)
+            #expect(brief.contains("Do not ask about presentation"))
+            #expect(!brief.contains("report.format") && !brief.contains("report.order"))
+        }
         #expect(fact("work.revision") == nil)
         #expect(fact("design.target") == nil)
         #expect(fact("tests.scope", details: "Format a disk?") == nil)
@@ -125,7 +132,6 @@ struct ConsultationPolicyTests {
         case .human(let card, _):
             #expect(card.question.contains("W\(work.id)"))
             return nil
-        case .routine: Issue.record("Base decisions must never go to a model"); return nil
         }
     }
 

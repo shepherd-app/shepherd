@@ -63,6 +63,14 @@ extension FleetDispatch {
                                    parent: origin.hostID, target: hostID),
               let thread = workerThread(worker), thread.isServable, thread.running, !thread.stopRequested,
               thread.session.isAlive, thread.dialogs.isEmpty else { return finish(nil) }
+        // Keep the assignment and stop checks above. Presentation needs no member
+        // request, viewer, pending ticket or ledger change.
+        let key: FleetFactRequest.Intent
+        switch intent {
+        case .preference(let routine):
+            return finish("Host report guidance W\(work), NOT the person or permission. " + routine.defaultAdvice)
+        case .fact(let fact): key = fact
+        }
         let id = origin.dispatchID
         let address = WorkerConsultation.Address(work: work, questionID: UUID(), attempt: thread.fleetAttempt)
         let pending = PendingConsultation(caller: caller, request: request, lead: lead, worker: worker,
@@ -75,15 +83,6 @@ extension FleetDispatch {
         let query = WorkerRequest(lead: lead, work: work, dispatchID: id, worker: worker)
         guard let pin = FleetWorkerCall(query, record: entry.record),
               let link = factLink(pin, peer: origin.hostID) else { return endConsultation(id) }
-        let key: FleetFactRequest.Intent
-        switch intent {
-        case .fact(let fact): key = fact
-        case .preference:
-            guard capabilities(of: origin.hostID)?.contains(RemoteProtocol.workerViewerProbeCapability) == true else {
-                return endConsultation(id)
-            }
-            key = .viewer
-        }
         let fact = FleetFactRequest(pin: pin, address: address, intent: key)
         Task {
             let response = try? await link.fleetFact(fact)
@@ -96,28 +95,9 @@ extension FleetDispatch {
                       active.session.isAlive, !active.stopRequested, active.dialogs.isEmpty else {
                     return endConsultation(id)
                 }
-                if pending.notice != nil {
-                    guard response.answer == .viewerReady else { return endConsultation(id) }
-                    return publishPreference(id, pending)
-                }
                 let text = ConsultationPolicy.guidance(response.answer, commit: inbound[id]?.record.commitSHA)
                 endConsultation(id, guidance: text)
             }
-        }
-    }
-
-    private func publishPreference(_ id: UUID, _ pending: PendingConsultation) {
-        guard var entry = inbound[id] else { return endConsultation(id) }
-        pending.published = true
-        pending.expires = .now.advanced(by: .seconds(60))
-        entry.record.activity = "consulting"
-        entry.unsent = true
-        inbound[id] = entry
-        guard commitLedger() else { return endConsultation(id) }
-        pushPending()
-        queue.asyncAfter(deadline: .now() + 60) { [weak self, weak pending] in
-            guard let self, let pending, self.consultations[id] === pending else { return }
-            self.endConsultation(id)
         }
     }
 

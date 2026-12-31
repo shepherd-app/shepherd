@@ -46,6 +46,15 @@ public struct WorkerConsultation: Codable, Hashable, Sendable {
             self.init(rawValue: request.question)
         }
 
+        /// Only for bare legacy tool keys. Never infer an intent from dialog text.
+        public var defaultAdvice: String {
+            switch self {
+            case .format: return "Use bullets for the worker report."
+            case .order: return "Put findings first in the worker report."
+            }
+        }
+
+        /// Preserve the exact templates for older Fleet peers.
         public var prompt: WorkerConsultation.Prompt {
             switch self {
             case .format:

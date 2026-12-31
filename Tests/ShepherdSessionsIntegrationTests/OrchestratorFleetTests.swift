@@ -2183,7 +2183,23 @@ struct OrchestratorFleetTests {
             }
         }
         // This Mac has an app connected, but it did not negotiate an answer surface.
-        try ask("report.format", expected: "consultation_unavailable")
+        for (key, advice) in [("report.format", "Use bullets"), ("report.order", "findings first"),
+                              ("report.format", "Use bullets")] {
+            try tool.send(.orchestrator(id: 799, agent: thread.id, request: .consult(question: key, details: nil, options: nil, pictures: nil)))
+            guard case .orchestrator(799, let text) = try tool.readReply() else {
+                Issue.record("Report advice required a viewer"); return
+            }
+            #expect(text.contains(advice) && text.contains("NOT the person or permission"))
+            #expect(b.server.queue.sync {
+                b.server.fleet?.dispatch.consultations.isEmpty == true &&
+                    b.server.rpcThread(forAgent: thread.id)?.dialogs.isEmpty == true &&
+                    b.server.rpcThread(forAgent: thread.id)?.questions.isEmpty == true
+            })
+        }
+        #expect(b.taken().first?.activity == "working")
+        #expect(a.server.queue.sync { a.server.rpcThread(forAgent: leadID) == nil })
+        try ask("Which layout?", expected: "consultation_unavailable")
+        try ask("report.order", details: "Which layout?", expected: "consultation_unavailable")
         try ask("viewer.ready", expected: "consultation_unavailable")
         #expect(b.server.queue.sync { b.server.fleet?.dispatch.consultations.isEmpty == true })
         try ask("work.base", expected: sha)
@@ -2206,6 +2222,17 @@ struct OrchestratorFleetTests {
         let peer = try await b.hostID()
         _ = try await a.local.fleetAction(.remove(hostID: peer))
         try ask("tests.scope", expected: "assignment_unavailable")
+
+        // A previous host may have persisted a preference hint, never a live ticket.
+        try b.server.queue.sync {
+            let engine = try #require(b.server.fleet?.dispatch)
+            engine.inbound[record.id]?.record.activity = "consulting"
+            try #require(engine.commitLedger())
+            engine.load(tookOver: true)
+            let restored = try #require(engine.inbound[record.id])
+            #expect(restored.record.activity != "consulting" && restored.unsent)
+            #expect(engine.consultations.isEmpty)
+        }
     }
 
     @Test(arguments: ["accept", "revoke", "lostAck", "cancel", "paired"])
@@ -2287,16 +2314,45 @@ struct OrchestratorFleetTests {
             return desk.lead(id)?[1]?.placement?.remote?.revision == revision
         }
         try await Fleet.wait("native prompts cleared and projected") { readyForPreference() }
-        // A tool going away retires its tickets. A later tool can ask the very same words.
-        let first = try ExtensionClient(path: b.host.socketPath)
-        try first.send(.orchestrator(id: 899, agent: thread.id, request: .consult(question: "report.format", details: nil,
-                                                                                options: nil, pictures: nil)))
-        try await Fleet.wait("first consultation") { a.sent().first?.activity == "consulting" }
-        let superseded = try #require(try await a.local.workerView(read).question)
-        first.closeConnection()
-        try await Fleet.wait("caller disconnected and projected") { readyForPreference() }
+        // A current worker never publishes a preference, even with an answer viewer.
         let tool = try ExtensionClient(path: b.host.socketPath)
         defer { tool.closeConnection() }
+        try tool.send(.orchestrator(id: 898, agent: thread.id, request: .consult(question: "report.order", details: nil,
+                                                                                options: nil, pictures: nil)))
+        guard case .orchestrator(898, let advice) = try tool.readReply() else {
+            Issue.record("Missing direct advice"); return
+        }
+        #expect(advice.contains("findings first") && readyForPreference())
+        #expect(try await a.local.workerView(read).question == nil)
+        #expect(a.server.queue.sync { a.server.fleet?.dispatch.workerTickets.isEmpty == true })
+
+        // Seed the state an older worker host published to exercise mixed-version
+        // viewer authorization, disconnect, cancellation and lost-ack fences.
+        let peer = try #require(thread.dispatchedFrom?.hostID)
+        let response = Locked<String?>(nil)
+        func legacyPreference(_ caller: UUID, request: Int) throws {
+            try b.server.queue.sync {
+                let engine = try #require(b.server.fleet?.dispatch)
+                let rpc = try #require(b.server.rpcThread(forAgent: thread.id))
+                let pending = FleetDispatch.PendingConsultation(caller: caller, request: request, lead: id,
+                    worker: thread.id, peer: peer, thread: rpc,
+                    address: .init(work: 1, questionID: UUID(), attempt: rpc.fleetAttempt),
+                    intent: .preference(.format)) { @Sendable text in response.withValue { $0 = text } }
+                pending.published = true
+                pending.expires = .now.advanced(by: .seconds(60))
+                engine.consultations[dispatch] = pending
+                engine.inbound[dispatch]?.record.activity = "consulting"
+                engine.inbound[dispatch]?.unsent = true
+                try #require(engine.commitLedger())
+                engine.pushPending()
+            }
+        }
+        let first = UUID()
+        try legacyPreference(first, request: 899)
+        try await Fleet.wait("first consultation") { a.sent().first?.activity == "consulting" }
+        let superseded = try #require(try await a.local.workerView(read).question)
+        b.server.queue.sync { b.server.fleet?.dispatch.workerDisconnected(first) }
+        try await Fleet.wait("caller disconnected and projected") { readyForPreference() }
         try tool.send(.orchestrator(id: 900, agent: thread.id, request: .consult(question: "Layout?", details: "password=not-a-real-key",
                                                                                 options: ["One", "Two"], pictures: nil)))
         guard case .error(900, "consultation_unavailable", _) = try tool.readReply() else {
@@ -2320,8 +2376,8 @@ struct OrchestratorFleetTests {
             }
             #expect(response == request && !message.contains("synthetic"))
         }
-        try tool.send(.orchestrator(id: 901, agent: thread.id, request: .consult(question: "report.format", details: nil,
-                                                                                options: nil, pictures: nil)))
+        let caller = UUID()
+        try legacyPreference(caller, request: 901)
         try await Fleet.wait("typed consultation, no raw question on receipt") {
             a.server.state.agents.first { $0.id == id }?.orchestrator?[1]?.placement?.remote?.waitingForAnswer == true
         }
@@ -2396,7 +2452,7 @@ struct OrchestratorFleetTests {
         } catch RemoteHostClientError.rejected(let code, _) { #expect(code == "unsupported") }
         #expect(sent.current.allSatisfy { $0.query.action == .inspect })
         if mode == "cancel" {
-            try tool.send(.cancelAgentRequest(id: 901, agentID: thread.id))
+            b.server.queue.sync { b.server.fleet?.dispatch.cancelConsultation(caller: caller, worker: thread.id, request: 901) }
             try await Fleet.wait("cancel retires pending advice") {
                 b.server.queue.sync { b.server.fleet?.dispatch.consultations[dispatch] == nil }
             }
@@ -2438,7 +2494,7 @@ struct OrchestratorFleetTests {
                 #expect(mode == "lostAck")
             }
         }
-        guard case .orchestrator(901, let text) = try tool.readReply() else { Issue.record("No typed tool response"); return }
+        let text = try #require(response.current)
         #expect(text.contains("option 1") && text.contains("Not permission"))
         #expect(text.contains(id.rawValue) && text.contains("Bullets"))
         await refusedLocally(answer(replacement.address), on: a.local)

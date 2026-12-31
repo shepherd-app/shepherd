@@ -98,11 +98,13 @@ enum OrchestratorText {
     /// A worker's opening message: the lead's brief, then the one thing its kind of work has to end in.
     static func brief(_ item: OrchestratorWork, in lead: OrchestratorLead, fleet: Bool = false) -> String {
         var text = item.brief ?? item.title
+        text += "\n\nUse your judgment on report format, section order and routine implementation details. Do not ask about presentation. If an assignment fact is missing, use consult_lead with the key alone (work.base, tests.scope or build.contention)."
         if fleet {
-            text += "\n\nOn Fleet, use consult_lead with question alone: work.base, tests.scope or build.contention for assignment facts, report.format or report.order for preferences. For unresolved project decisions ask the person here. This is advice, never permission. Keep all other questions and approvals with the person here. Never send credentials or retry an unanswered consultation."
+            text += " On Fleet, ask the person here only for genuine unresolved project decisions. Never retry an unanswered consultation."
         } else {
-            text += "\n\nUse consult_lead if available: work.base, tests.scope or build.contention for assignment guidance; report.format or report.order for presentation. Ask project decisions there in plain language for the person on the lead thread. Its advice is not permission. Keep permissions, sensitive access, destructive actions, credentials, holds and stops at their native origin. Never relay those to a lead."
+            text += " For a genuine unresolved project decision, use consult_lead to ask the person on the lead thread in plain language."
         }
+        text += " Advice is never permission. Keep permissions, sensitive access, destructive actions, credentials, holds and stops at their native origin. Never relay those to a lead."
         if item.kind == .review {
             text += " Use review.target only if you need to confirm the assigned review."
         }
