@@ -846,6 +846,13 @@ struct CodexEndToEndTests {
                 let shell = try await thread.turn("run before", reply: "ran: before", from: try await thread.ready())
                 let before = try await thread.turn("checked agent_list", reply: "Called agent_list", from: shell)
                 let executable = try #require(old.harness.executable)
+                let original = try FileHandle(forReadingFrom: executable)
+                defer { try? original.close() }
+                func links() -> Int {
+                    var info = stat()
+                    return fstat(original.fileDescriptor, &info) == 0 ? Int(info.st_nlink) : -1
+                }
+                #expect(links() == 2)
                 let replacement = executable.appendingPathExtension("new")
                 try FileManager.default.copyItem(at: executable, to: replacement)
                 // Retire the previous file first. Simply overwriting it with the same test binary
@@ -878,6 +885,7 @@ struct CodexEndToEndTests {
                 try await adopted.turn("reconnect and check agent_list", reply: "Called agent_list", from: during)
                 #expect(next.session(of: id) == thread.pi.sessionID)
                 #expect(next.codex.requests("thread/resume").isEmpty)
+                #expect(links() == 1, "handoff keeps the running adapter verifiable")
 
                 let refresh = Task { @MainActor in
                     await next.server.refreshAdoptedEngines(every: .milliseconds(50)) { agent in
@@ -888,6 +896,7 @@ struct CodexEndToEndTests {
                 try await eventually("the adopted adapter to refresh without a minute of inactivity", timeout: .seconds(30)) {
                     next.session(of: id).map { $0 != thread.pi.sessionID } ?? false
                 }
+                #expect(links() == 0, "refresh must release the old executable")
                 let after = try next.thread(id)
                 let restored = try await after.snapshot("the same conversation") { userCount($0, "run during") == 1 }
                 #expect(restored.piSessionID == before.piSessionID)

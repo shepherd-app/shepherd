@@ -16,7 +16,7 @@ do {
         // The MSP fixture owns its binary and home. Never resolve an account in this test executable.
         try MuseAdapter.run(environment: ProcessInfo.processInfo.environment)
     } else {
-        try CodexAdapter.run(environment: ProcessInfo.processInfo.environment, verify: { _ in })
+        try CodexAdapter.runManaged(verify: { _ in })
     }
     exit(0)
 } catch {
