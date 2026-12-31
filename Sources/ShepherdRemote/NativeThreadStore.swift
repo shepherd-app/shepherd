@@ -1051,14 +1051,19 @@ public final class NativeThreadStore {
             : turns[..<update.start].lastIndex(where: { !$0.isUser }) ?? update.start
         if runs != subagents { subagents = runs }
         // Spawn ownership changes only in the rebuilt suffix, including changed child records.
-        var placements = self.placements
-        for row in rows.dropFirst(rowStart) { placements[row.id] = nil }
-        placements.merge(nativeSubagentPlacements(runs, turns: Array(turns.dropFirst(rowStart)))) { _, new in new }
-        if placements != self.placements { self.placements = placements }
-        let currentTurns = turns.suffix(from: turns.lastIndex(where: \.isUser) ?? turns.startIndex)
-        let trayRuns = nativeTrayRuns(runs, placements: placements, turnOrder: currentTurns.map(\.id), lastUserMessageAt: lastPromptAt)
-        let tray = trayRuns.map(NativeSubagentTray.init)
-        if tray != self.tray { self.tray = tray }
+        if runs.isEmpty {
+            if !self.placements.isEmpty { self.placements = [:] }
+            if self.tray != nil { self.tray = nil }
+        } else {
+            var placements = self.placements
+            for row in rows.dropFirst(rowStart) { placements[row.id] = nil }
+            placements.merge(nativeSubagentPlacements(runs, turns: Array(turns.dropFirst(rowStart)))) { _, new in new }
+            if placements != self.placements { self.placements = placements }
+            let currentTurns = turns.suffix(from: turns.lastIndex(where: \.isUser) ?? turns.startIndex)
+            let trayRuns = nativeTrayRuns(runs, placements: placements, turnOrder: currentTurns.map(\.id), lastUserMessageAt: lastPromptAt)
+            let tray = trayRuns.map(NativeSubagentTray.init)
+            if tray != self.tray { self.tray = tray }
+        }
 
         // A rest ends the run, not the goal. Keep the same reply open through the gap
         // between clearing the wake time and starting the next run. Queued sends can trail it.
@@ -1145,7 +1150,10 @@ public final class NativeThreadStore {
                 rowCostComputations += 1
                 presentationCache[turn.id] = (key, presentation, presentationCost, presentationHeight)
             }
-            let prompt = opener.map { opener in
+            let prompt = opener.map { opener -> String in
+                if opener.messages.count == 1, opener.messages[0].blocks.count == 1, opener.messages[0].blocks[0].kind == .text {
+                    return opener.messages[0].blocks[0].text
+                }
                 if let cached = promptCache[opener.id], cached.messages == opener.messages { return cached.text }
                 promptJoins += 1
                 let text = opener.messages.flatMap(\.blocks).filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
@@ -1158,13 +1166,17 @@ public final class NativeThreadStore {
             var row = NativeThreadRow(turn: turn, presentation: presentation, live: isLive, promptText: prompt,
                                       startedAt: startedAt, recordedTurn: recordedTurn, changes: card)
             row.designComment = Self.opensWithCompaction(turn) ? nil : opener.flatMap(Self.designComment)
-            let proposalMessages = turn.messages.filter { $0.toolName == "markup_propose" }
-            if let cached = markupCache[turn.id], cached.messages == proposalMessages {
-                row.markupProposals = cached.value
+            if turn.messages.contains(where: { $0.toolName == "markup_propose" }) {
+                let proposalMessages = turn.messages.filter { $0.toolName == "markup_propose" }
+                if let cached = markupCache[turn.id], cached.messages == proposalMessages {
+                    row.markupProposals = cached.value
+                } else {
+                    markupParses += 1
+                    row.markupProposals = NativeMarkupProposals(NativeTurn(id: turn.id, isUser: false, messages: proposalMessages))
+                    markupCache[turn.id] = (proposalMessages, row.markupProposals)
+                }
             } else {
-                markupParses += 1
-                row.markupProposals = NativeMarkupProposals(NativeTurn(id: turn.id, isUser: false, messages: proposalMessages))
-                markupCache[turn.id] = (proposalMessages, row.markupProposals)
+                markupCache[turn.id] = nil
             }
             if index == turns.count - 1, !isLive, let opener { row.retryEntryID = Self.retryEntryID(opener) }
             rows.append(row)
@@ -1181,7 +1193,9 @@ public final class NativeThreadStore {
         // that are gone, until it draws these.
         if rowStart == 0, drawnEagerRows != nil, self.rows.first?.id != rows.first?.id { drawnEagerRows = nil }
         liveRowID = liveReply.map { turns[$0].id }
-        if self.rows.count - rowStart != rows.count || self.rows.dropFirst(rowStart) != rows[...] {
+        if self.rows.isEmpty && rowStart == 0 {
+            if !rows.isEmpty { self.rows = rows }
+        } else if self.rows.count - rowStart != rows.count || self.rows.dropFirst(rowStart) != rows[...] {
             self.rows.replaceSubrange(rowStart..., with: rows)
         }
         var costChanged = rowCosts.count - rowStart != costs.count
@@ -1203,10 +1217,233 @@ public final class NativeThreadStore {
         if liveRow != live { liveRow = live }
         let editing = Self.editingPath(live)
         if editingPath != editing { editingPath = editing }
-        let list = rows.map { $0.live ? Self.shell($0) : $0 }
-        if listRows.count - rowStart != list.count || listRows.dropFirst(rowStart) != list[...] {
+        let list = liveReply == nil ? rows : rows.map { $0.live ? Self.shell($0) : $0 }
+        if listRows.isEmpty && rowStart == 0 {
+            if !list.isEmpty { listRows = list }
+        } else if listRows.count - rowStart != list.count || listRows.dropFirst(rowStart) != list[...] {
             listRows.replaceSubrange(rowStart..., with: list)
         }
+        deriveChrome()
+    }
+
+    /// Incremental prepend for `loadOlder`: prepends older history and derives only the new
+    /// prefix turns plus the boundary turn, leaving all already-derived newer turns intact.
+    private func prependOlderHistory(_ older: [NativeThreadMessage]) {
+        let running = loadError == nil && settledRunning
+        let runs = snapshot?.subagents ?? []
+        let provisional = snapshot?.provisional ?? []
+        let hasCollision = older.contains { message in
+            if !provisional.isEmpty, provisional.contains(where: { $0.entryID == message.entryID }) { return true }
+            guard let id = message.toolCallID else { return false }
+            if toolCounts[id] != nil { return true }
+            return provisional.contains { $0.toolCallID == id }
+        }
+        guard !messages.isEmpty,
+              !hasCollision,
+              derivedHost == hostName,
+              derivedChanges == snapshot?.turnChanges,
+              runs == subagents,
+              derivedRunning == running,
+              derivedRetry == snapshot?.retry,
+              presentationDirty == nil,
+              historyDirty == messages.count,
+              displayedHistoryCount == messages.count else {
+            replaceHistory(older + messages)
+            derive()
+            return
+        }
+
+        let interval = Self.signposter.beginInterval("Thread prepend older")
+        defer { Self.signposter.endInterval("Thread prepend older", interval) }
+        derivations += 1
+
+        let addedCount = older.count
+        let olderCosts = older.map(Self.payloadBytes)
+        historyPayloadBytes += olderCosts.reduce(0, +)
+        messages.insert(contentsOf: older, at: 0)
+        messageCosts.insert(contentsOf: olderCosts, at: 0)
+        displayedMessages.insert(contentsOf: older, at: 0)
+        for index in addedCount..<messages.count {
+            messageIndex[messages[index].entryID] = index
+        }
+        for key in toolPositions.keys {
+            toolPositions[key] = toolPositions[key]!.map { $0 + addedCount }
+        }
+        for index in 0..<addedCount {
+            let message = messages[index]
+            messageIndex[message.entryID] = index
+            if !sawTaggedUser, Self.tagsSend(message) { sawTaggedUser = true }
+            if let id = message.toolCallID {
+                toolCounts[id, default: 0] += 1
+                toolPositions[id, default: []].append(index)
+            }
+        }
+        historyDirty = messages.count
+        displayedHistoryCount = messages.count
+        if lastPromptAt == nil,
+           let promptAt = older.last(where: { $0.role == "user" && $0.status != "queued" && $0.status != NativeThreadMessage.sendingStatus && $0.origin != .steered })?.timestamp {
+            lastPromptAt = promptAt
+        }
+
+        let update = projection.prepend(displayedMessages, addedCount: addedCount, aliases: aliases)
+        projectedMessages += update.visited
+        self.turns = projection.turns
+        let turns = self.turns
+        let preserveFrom = update.preserveFrom
+        let rebuiltCount = update.rebuiltCount
+
+        if !runs.isEmpty {
+            var placements = self.placements
+            for row in self.rows[..<preserveFrom] { placements[row.id] = nil }
+            placements.merge(nativeSubagentPlacements(runs, turns: Array(turns[..<rebuiltCount]))) { _, new in new }
+            if placements != self.placements { self.placements = placements }
+            let currentTurns = turns.suffix(from: turns.lastIndex(where: \.isUser) ?? turns.startIndex)
+            let trayRuns = nativeTrayRuns(runs, placements: placements, turnOrder: currentTurns.map(\.id), lastUserMessageAt: lastPromptAt)
+            let tray = trayRuns.map(NativeSubagentTray.init)
+            if tray != self.tray { self.tray = tray }
+        }
+
+        let activeGoal = self.goal?.isActive == true
+        let currentReply = turns.lastIndex(where: { !$0.isUser }).flatMap { index in
+            turns[(index + 1)...].allSatisfy { $0.messages.allSatisfy { $0.status == "queued" || $0.status == NativeThreadMessage.sendingStatus } } ? index : nil
+        }
+        let liveReply = running ? currentReply : nil
+
+        let removed = Set(self.rows[..<preserveFrom].map(\.id)).subtracting(turns[..<rebuiltCount].map(\.id))
+        for id in removed {
+            presentationCache[id] = nil
+            promptCache[id] = nil
+            markupCache[id] = nil
+            for key in proseKeysByTurn.removeValue(forKey: id) ?? [] { dropParse(key) }
+            for entryID in callKeysByTurn.removeValue(forKey: id) ?? [] { dropCall(entryID) }
+        }
+
+        var prefixRows: [NativeThreadRow] = []
+        prefixRows.reserveCapacity(rebuiltCount)
+        var prefixCosts: [Int] = []
+        prefixCosts.reserveCapacity(rebuiltCount)
+        var prefixHeights: [Int] = []
+        prefixHeights.reserveCapacity(rebuiltCount)
+        var orphanedCalls: Set<String> = []
+        var prefixCalls: Set<String> = []
+        let recorded = recordedTurns
+        let replyImagesSupported = snapshot?.supportedActions.contains("replyImages") == true
+
+        for index in 0..<rebuiltCount {
+            let turn = turns[index]
+            projectedRows += 1
+            if turn.isUser {
+                var row = NativeThreadRow(turn: turn, presentation: nil, live: false, promptText: nil, startedAt: nil)
+                row.designComment = Self.designComment(turn)
+                row.commentAnswered = row.designComment != nil && turns.indices.contains(index + 1) && !turns[index + 1].isUser
+                    && !Self.opensWithCompaction(turns[index + 1])
+                row.designMarkup = Self.designMarkup(turn)
+                prefixRows.append(row)
+                prefixCosts.append(NativeMountedCost.row(row))
+                prefixHeights.append(NativeRowHeight.row(row))
+                continue
+            }
+            let isLive = index == liveReply
+            let opener = index > 0 && turns[index - 1].isUser ? turns[index - 1] : nil
+            let errors = NativeTurnErrorContext(host: hostName, retry: isLive ? snapshot?.retry : nil)
+            let key = PresentationKey(messages: turn.messages, live: isLive, continuesGoal: activeGoal && index == currentReply,
+                                      cards: NativeCardLayout(placements[turn.id]), errors: errors,
+                                      replyImages: replyImagesSupported)
+            var presentation: NativeTurnPresentation
+            let presentationCost: Int
+            let presentationHeight: Int
+            if let cached = presentationCache[turn.id], cached.key == key {
+                presentation = cached.value
+                presentationCost = cached.cost
+                presentationHeight = cached.height
+            } else {
+                var thinkingIndex = 0
+                var used: Set<ProseKey> = []
+                var usedCalls: Set<String> = []
+                presentation = nativeTurnPresentation(turn.messages, live: isLive, cards: key.cards, errors: errors, call: { message in
+                    usedCalls.insert(message.entryID)
+                    return self.call(message)
+                }, thinking: { text in
+                    defer { thinkingIndex += 1 }
+                    used.insert(ProseKey(turn: turn.id, item: "thinking:\(thinkingIndex)"))
+                    return self.thinkingBlocks(turn: turn.id, index: thinkingIndex, text: text)
+                }, prose: { id, text, streaming in
+                    used.insert(ProseKey(turn: turn.id, item: id))
+                    return self.prose(turn: turn.id, item: id, text: text, streaming: streaming)
+                })
+                if !key.replyImages { presentation.replyImages = [] }
+                for key in (proseKeysByTurn[turn.id] ?? []).subtracting(used) { dropParse(key) }
+                proseKeysByTurn[turn.id] = used
+                for entryID in (callKeysByTurn[turn.id] ?? []).subtracting(usedCalls) { orphanedCalls.insert(entryID) }
+                callKeysByTurn[turn.id] = usedCalls
+                prefixCalls.formUnion(usedCalls)
+                presentation.continuesGoal = key.continuesGoal
+                presentationCost = NativeMountedCost.presentation(presentation)
+                presentationHeight = NativeRowHeight.presentation(presentation, live: isLive)
+                rowCostComputations += 1
+                presentationCache[turn.id] = (key, presentation, presentationCost, presentationHeight)
+            }
+            let prompt = opener.map { opener -> String in
+                if opener.messages.count == 1, opener.messages[0].blocks.count == 1, opener.messages[0].blocks[0].kind == .text {
+                    return opener.messages[0].blocks[0].text
+                }
+                if let cached = promptCache[opener.id], cached.messages == opener.messages { return cached.text }
+                promptJoins += 1
+                let text = opener.messages.flatMap(\.blocks).filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+                promptCache[opener.id] = (opener.messages, text)
+                return text
+            }
+            let startedAt = opener?.messages.first?.timestamp
+            let recordedTurn = startedAt.flatMap { recorded[$0] }
+            let card = isLive ? nil : nativeChangesCard(turn: recordedTurn, changes: presentation.changes)
+            var row = NativeThreadRow(turn: turn, presentation: presentation, live: isLive, promptText: prompt,
+                                      startedAt: startedAt, recordedTurn: recordedTurn, changes: card)
+            row.designComment = Self.opensWithCompaction(turn) ? nil : opener.flatMap(Self.designComment)
+            if turn.messages.contains(where: { $0.toolName == "markup_propose" }) {
+                let proposalMessages = turn.messages.filter { $0.toolName == "markup_propose" }
+                if let cached = markupCache[turn.id], cached.messages == proposalMessages {
+                    row.markupProposals = cached.value
+                } else {
+                    markupParses += 1
+                    row.markupProposals = NativeMarkupProposals(NativeTurn(id: turn.id, isUser: false, messages: proposalMessages))
+                    markupCache[turn.id] = (proposalMessages, row.markupProposals)
+                }
+            } else {
+                markupCache[turn.id] = nil
+            }
+            if index == turns.count - 1, !isLive, let opener { row.retryEntryID = Self.retryEntryID(opener) }
+            prefixRows.append(row)
+            prefixCosts.append(NativeMountedCost.row(presentation: presentationCost))
+            prefixHeights.append(NativeRowHeight.row(presentation: presentationHeight))
+        }
+        for entryID in orphanedCalls.subtracting(prefixCalls) { dropCall(entryID) }
+
+        // Fold repeated errors across the boundary using the first preserved reply's final error signature.
+        var nextErrorSignature: String?
+        if let nextReply = self.rows[preserveFrom...].first(where: { !$0.isUser }),
+           case .error(_, let error, true, _)? = nextReply.presentation?.items.last {
+            nextErrorSignature = error.signature
+        }
+        Self.foldRepeatedErrors(&prefixRows, nextErrorSignature: nextErrorSignature)
+
+        if !self.rows[..<preserveFrom].lazy.map(\.id).elementsEqual(prefixRows.lazy.map(\.id)) { rowStructureRevision &+= 1 }
+        if drawnEagerRows != nil, self.rows.first?.id != prefixRows.first?.id { drawnEagerRows = nil }
+        liveRowID = liveReply.map { turns[$0].id }
+        self.rows.replaceSubrange(..<preserveFrom, with: prefixRows)
+        rowCostRevision &+= 1
+        rowCosts.replaceSubrange(..<preserveFrom, with: prefixCosts)
+        rowHeights.replaceSubrange(..<preserveFrom, with: prefixHeights)
+        assert(rowCosts.count == self.rows.count, "rowCosts runs parallel to rows")
+        assert(rowHeights.count == self.rows.count, "rowHeights runs parallel to rows")
+
+        let live = liveReply.flatMap { self.rows.indices.contains($0) ? self.rows[$0] : nil }
+        if liveRow != live { liveRow = live }
+        let editing = Self.editingPath(live)
+        if editingPath != editing { editingPath = editing }
+        let prefixList = (liveReply.map { $0 < rebuiltCount } ?? false)
+            ? prefixRows.map { $0.live ? Self.shell($0) : $0 }
+            : prefixRows
+        listRows.replaceSubrange(..<preserveFrom, with: prefixList)
         deriveChrome()
     }
 
@@ -1393,8 +1630,8 @@ public final class NativeThreadStore {
 
     /// A reply that ended in an error the next reply failed with again folds to a line
     /// (ThreadError: "the earlier one folds to a line").
-    static func foldRepeatedErrors(_ rows: inout [NativeThreadRow]) {
-        var next: String?
+    static func foldRepeatedErrors(_ rows: inout [NativeThreadRow], nextErrorSignature: String? = nil) {
+        var next = nextErrorSignature
         for index in rows.indices.reversed() where !rows[index].isUser {
             guard var presentation = rows[index].presentation,
                   case .error(let id, let error, true, let folded)? = presentation.items.last else {
@@ -2746,11 +2983,14 @@ public final class NativeThreadStore {
                   snapshot?.piSessionID == current.piSessionID, snapshot?.generation == current.generation else { return }
             switch result {
             case .snapshot(let page) where page.piSessionID == current.piSessionID && page.generation == current.generation:
-                let ids = Set(messages.map(\.entryID))
-                replaceHistory(page.messages.filter { !ids.contains($0.entryID) } + messages)
+                let older = page.messages.filter { messageIndex[$0.entryID] == nil }
                 keepsOnlyTail = false
                 olderCursor = page.olderCursor
-                derive()
+                if !older.isEmpty {
+                    prependOlderHistory(older)
+                } else {
+                    derive()
+                }
             case .failure(let code, let message):
                 loadErrorKind = .host(code: code)
                 loadError = message

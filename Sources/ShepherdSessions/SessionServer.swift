@@ -2198,7 +2198,7 @@ public final class SessionServer: @unchecked Sendable {
         self.pendingAdoption = adopting
         self.tookOver = adopting != nil
         self.retiresLogicalProjects = retiresLogicalProjects
-        self.store = StateStore(url: stateURL, readOnly: true, retiresLogicalProjects: retiresLogicalProjects)
+        self.store = StateStore(url: stateURL, readOnly: true, retiresLogicalProjects: retiresLogicalProjects, loadImmediately: false)
         self.pi = pi
         self.hooks = HookCatalog(home: HookCatalog.home(fallback: pi.userHome), support: pi.home.deletingLastPathComponent())
         self.projects = ProjectSettingsStore(historyURL: stateURL.deletingLastPathComponent().appendingPathComponent("projects.json"),

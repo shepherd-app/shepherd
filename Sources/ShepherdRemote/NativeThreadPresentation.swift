@@ -333,6 +333,10 @@ public func nativeUserBubbles(_ message: NativeThreadMessage) -> [NativeUserBubb
 /// and remembers that across relaunches). The reply keeps one footer and one changes card. A
 /// user message after a tool result is not taken for one: a tool can end pi's run itself.
 public func nativeTurns(_ messages: [NativeThreadMessage], aliases: [String: String] = [:]) -> [NativeTurn] {
+    nativeTurns(messages, aliases: aliases, tailEntryID: messages.last?.entryID)
+}
+
+func nativeTurns(_ messages: [NativeThreadMessage], aliases: [String: String], tailEntryID: String?) -> [NativeTurn] {
     var turns: [NativeTurn] = []
     // pi's system entries (prompt-section updates) and blank messages have nothing to read; kept,
     // they render as stray notes and stretch the turn's duration to the next system update.
@@ -343,7 +347,7 @@ public func nativeTurns(_ messages: [NativeThreadMessage], aliases: [String: Str
     for message in messages where message.role == "user" || message.compaction != nil || message.question != nil || (message.role != "system" && (message.toolName != nil
         || message.role == "toolResult" || message.truncated || message.status == "error" || message.status == "aborted"
         || message.blocks.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.kind == .unsupportedImage }
-        || (message.status == "streaming" && message.blocks.last?.kind == .thinking && message.entryID == messages.last?.entryID)
+        || (message.status == "streaming" && message.blocks.last?.kind == .thinking && tailEntryID != nil && message.entryID == tailEntryID)
         || (message.status != "streaming" && nativeThoughtIsTimed(message.thinkingSeconds) && message.blocks.contains { $0.kind == .thinking }))) {
         let isUser = message.role == "user"
         if isUser, message.origin == .steered, let last = turns.last, !last.isUser {

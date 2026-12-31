@@ -272,4 +272,110 @@ struct LegacyProjectFreezeTests {
         try store.update { $0.spaces.append(space) }
         #expect(try JSONDecoder().decode(ShepherdState.self, from: Data(contentsOf: url)).spaces == [space])
     }
+
+    @Test func unicodeEscapedRetentionKeyStillTriggersLegacyFreeze() throws {
+        let (dir, url) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let kept = Space(name: "active", path: "/tmp/active")
+        let retired = Space(name: "retired", path: "/tmp/retired")
+        let json = """
+        {"spaces":[
+          {"id":"\(kept.id.rawValue)","name":"active","path":"/tmp/active"},
+          {"id":"\(retired.id.rawValue)","name":"retired","path":"/tmp/retired","retired\\u0050rojectRetention":true}
+        ],"tabs":[],"agents":[],"automations":[],"designs":[],"projects":[],"projectExecutions":[]}
+        """
+        try Data(json.utf8).write(to: url)
+
+        let store = StateStore(url: url, retiresLogicalProjects: true)
+        #expect(store.recoveryError == nil && !store.didRecover)
+        #expect(store.state.spaces == [kept])
+        #expect(store.legacyFreeze?.frozenSpaceIDs == [retired.id.rawValue])
+    }
+
+    @Test func projectsOnlyWorkspaceWithoutOtherMarkersStillTriggersLegacyFreeze() throws {
+        let (dir, url) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let space = Space(name: "active", path: "/tmp/active")
+        let projectID = ProjectID()
+        let json = """
+        {"spaces":[{"id":"\(space.id.rawValue)","name":"active","path":"/tmp/active"}],
+         "tabs":[],"agents":[],"automations":[],"designs":[],
+         "projects":[{"id":"\(projectID.rawValue)","name":"Old","revision":1,"tasks":[],"futureField":true}],
+         "projectExecutions":[]}
+        """
+        try Data(json.utf8).write(to: url)
+
+        let store = StateStore(url: url, retiresLogicalProjects: true)
+        #expect(store.recoveryError == nil && !store.didRecover)
+        #expect(store.state.spaces == [space])
+        #expect(store.state.projects.isEmpty)
+        #expect(store.legacyFreeze?.projectRecordCount == 1)
+
+        try store.update { $0.spaces[0].name = "renamed" }
+        let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let projects = try #require(saved["projects"] as? [[String: Any]])
+        #expect(projects.count == 1)
+        #expect(projects[0]["id"] as? String == projectID.rawValue)
+        #expect(projects[0]["futureField"] as? Bool == true)
+    }
+
+    @Test(arguments: [
+        ("utf16-bom", String.Encoding.utf16),
+        ("utf16-le", String.Encoding.utf16LittleEndian),
+        ("utf16-be", String.Encoding.utf16BigEndian),
+        ("utf32-le", String.Encoding.utf32LittleEndian),
+        ("utf32-be", String.Encoding.utf32BigEndian),
+    ])
+    func nonUTF8EncodedStateWithOnlyRetentionKeyStillFreezesAcrossSaveAndReload(label: String, encoding: String.Encoding) throws {
+        let (dir, url) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let kept = Space(name: "active", path: "/tmp/active")
+        let retired = Space(name: "retired", path: "/tmp/retired")
+        let json = """
+        {"spaces":[
+          {"id":"\(kept.id.rawValue)","name":"active","path":"/tmp/active"},
+          {"id":"\(retired.id.rawValue)","name":"retired","path":"/tmp/retired","\(LegacyProjectFreeze.retentionKey)":true}
+        ],"tabs":[],"agents":[],"automations":[],"designs":[],"projects":[],"projectExecutions":[]}
+        """
+        let data = try #require(json.data(using: encoding), "encode \(label)")
+        try data.write(to: url)
+
+        // Confirm PersistedFile itself supports this encoding before checking freeze behavior.
+        guard case .loaded = PersistedFile<ShepherdState>.decode(data, validate: { try $0.validate() }) else {
+            Issue.record("PersistedFile did not decode \(label)")
+            return
+        }
+
+        let store = StateStore(url: url, retiresLogicalProjects: true)
+        #expect(store.recoveryError == nil && !store.didRecover, "\(label)")
+        #expect(store.state.spaces == [kept], "\(label) must freeze retired space")
+        #expect(store.legacyFreeze?.frozenSpaceIDs == [retired.id.rawValue], "\(label) must record frozen space ID")
+
+        try store.update { $0.spaces[0].name = "renamed" }
+        let reopened = StateStore(url: url, retiresLogicalProjects: true)
+        #expect(reopened.recoveryError == nil && !reopened.didRecover, "\(label) reload")
+        #expect(reopened.state.spaces.map(\.id) == [kept.id], "\(label) reload active space")
+        #expect(reopened.state.spaces.first?.name == "renamed", "\(label) reload renamed space")
+        #expect(reopened.legacyFreeze?.frozenSpaceIDs == [retired.id.rawValue], "\(label) reload frozen space ID")
+
+        let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let spaces = try #require(saved["spaces"] as? [[String: Any]])
+        #expect(Set(spaces.compactMap { $0["id"] as? String }) == [kept.id.rawValue, retired.id.rawValue], "\(label) saved spaces")
+        let savedRetired = try #require(spaces.first { $0["id"] as? String == retired.id.rawValue })
+        #expect(savedRetired[LegacyProjectFreeze.retentionKey] as? Bool == true, "\(label) saved retention flag")
+    }
+
+    @Test func malformedDataWithNULBytesIsStillRejected() throws {
+        let (dir, url) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let malformed = Data(#"{"spaces":[],"tabs":[],"agents":[]}"#.utf8) + Data([0x00, 0x7D])
+        try malformed.write(to: url)
+
+        let store = StateStore(url: url, retiresLogicalProjects: true)
+        #expect(store.recoveryError != nil)
+        #expect(throws: StateStoreError.self) {
+            try store.update { $0.spaces.append(Space(name: "x", path: "/tmp/x")) }
+        }
+        #expect(try Data(contentsOf: url) == malformed)
+    }
 }
