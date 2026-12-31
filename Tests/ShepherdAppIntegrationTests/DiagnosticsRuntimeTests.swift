@@ -28,6 +28,16 @@ struct DiagnosticsRuntimeTests {
         expectScenarioCompleted(result)
     }
 
+    @Test func guiEvidenceStopsAtOptOutAndStaysInItsOwnConsent() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
+            await completingScenario { try await Self.guiEvidenceLifecycle() }
+        }
+        if let result, !result.standardErrorContent.isEmpty {
+            print(String(decoding: result.standardErrorContent, as: UTF8.self))
+        }
+        expectScenarioCompleted(result)
+    }
+
     @MainActor private static func profileOnce() async throws {
         let defaults = ScratchDefaults()
         let settings = AppSettings(store: defaults)
@@ -92,6 +102,70 @@ struct DiagnosticsRuntimeTests {
         diagnostics.start(settings: settings)
         #expect(!diagnostics.isActive && !SentrySDK.isEnabled, "consent waits for a new app launch")
         #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    /// GUI evidence on scratch: the enabled startup schedules one immediate sample,
+    /// nothing local ever reaches the fake transport, opt-out synchronously stops the
+    /// queued sampler and deletes the cache, an in-process restart recreates nothing,
+    /// and a relaunch samples only into a fresh consent directory.
+    @MainActor private static func guiEvidenceLifecycle() async throws {
+        let defaults = ScratchDefaults()
+        let settings = AppSettings(store: defaults)
+        settings.shareDiagnostics = true
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DiagnosticsTransport.self]
+        let root = try makeScratchDirectory().appendingPathComponent("diagnostics")
+        let first = ShepherdDiagnostics(dsn: "https://key@o1.ingest.sentry.io/1", store: defaults,
+                                        cacheRoot: root, sessionConfiguration: configuration,
+                                        releaseName: "shepherd-gui-evidence-tests@1.0+1")
+        first.start(settings: settings)
+        defer { settings.shareDiagnostics = false }
+        #expect(first.isActive)
+        first.startGuiSampling { ["gui.transcript_rows": 7] }
+        let activeID = try #require(defaults.string(forKey: "shepherd.diagnostics.cacheID"))
+        let activeDir = root.appendingPathComponent(activeID, isDirectory: true)
+        let guiFile = activeDir.appendingPathComponent(GuiResourceEvidence.fileName)
+        try await eventuallyOnMain("the enabled startup's first GUI sample") {
+            (try? Data(contentsOf: guiFile)) != nil
+        }
+        let landed = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: guiFile)) as? [[String: Double]])
+        #expect(landed.count == 1)
+        #expect(landed.first?["gui.transcript_rows"] == 7)
+        #expect((landed.first?["gui.footprint_bytes"] ?? 0) > 0)
+        await Task.detached { SentrySDK.flush(timeout: 5) }.value
+        #expect(try DiagnosticsTransport.state.bodies.map(uncompressed).allSatisfy { !$0.contains("gui.") },
+                "local evidence never reaches the network")
+        // Opt-out stops the sampler queued in its 60-second sleep and deletes the cache.
+        settings.shareDiagnostics = false
+        #expect(!first.isActive)
+        #expect(defaults.string(forKey: "shepherd.diagnostics.cacheID") == nil)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+        // An in-process restart must not recreate anything.
+        first.start(settings: settings)
+        first.startGuiSampling { ["gui.transcript_rows": 9] }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+        // A relaunch samples only into a fresh consent directory; the old one stays gone.
+        settings.shareDiagnostics = true
+        let second = ShepherdDiagnostics(dsn: "https://key@o1.ingest.sentry.io/1", store: defaults,
+                                         cacheRoot: root, sessionConfiguration: configuration,
+                                         releaseName: "shepherd-gui-evidence-tests@1.0+1")
+        second.start(settings: settings)
+        #expect(second.isActive)
+        let nextID = try #require(defaults.string(forKey: "shepherd.diagnostics.cacheID"))
+        #expect(nextID != activeID)
+        #expect(!FileManager.default.fileExists(atPath: activeDir.path))
+        let nextFile = root.appendingPathComponent(nextID, isDirectory: true).appendingPathComponent(GuiResourceEvidence.fileName)
+        #expect(!FileManager.default.fileExists(atPath: nextFile.path))
+        second.startGuiSampling { ["gui.transcript_rows": 3] }
+        try await eventuallyOnMain("the new consent's first GUI sample") {
+            (try? Data(contentsOf: nextFile)) != nil
+        }
+        let relanded = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: nextFile)) as? [[String: Double]])
+        #expect(relanded.count == 1 && relanded.first?["gui.transcript_rows"] == 3)
+        #expect(!FileManager.default.fileExists(atPath: activeDir.path))
+        await Task.detached { SentrySDK.flush(timeout: 5) }.value
+        #expect(try DiagnosticsTransport.state.bodies.map(uncompressed).allSatisfy { !$0.contains("gui.") })
     }
 
     @MainActor private static func uploadAndRevoke() async throws {

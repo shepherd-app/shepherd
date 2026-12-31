@@ -693,6 +693,8 @@ public final class NativeThreadStore {
     /// Calls parse their JSON and output once; a finished call never changes.
     @ObservationIgnored private var callCache: [String: (key: NativeThreadMessage, value: NativeActivityCall)] = [:]
     var cachedCallCount: Int { callCache.count }
+    /// Aggregate cached parses (calls + thinking + prose) for local diagnostics correlation.
+    public var cachedParseCount: Int { callCache.count + thinkingCache.count + proseCache.count }
     /// Finished thinking is parsed once: a reply streaming under it rebuilds its turn, not it. Thinking still
     /// arriving grows from the state it left (`NativeMarkdownState`).
     @ObservationIgnored private var thinkingCache: [ProseKey: NativeMarkdownState] = [:]
