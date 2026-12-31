@@ -54,4 +54,49 @@ struct NativeTurnProjection {
         sourceCount = messages.count
         return (row, suffix.count, changed)
     }
+
+    /// Prepends `addedCount` older messages at the front of `messages`, rebuilding only the new
+    /// prefix up to the first preserved user turn after index 0 so all newer turns stay intact.
+    @MainActor
+    mutating func prepend(_ messages: [NativeThreadMessage], addedCount: Int, aliases: [String: String])
+        -> (preserveFrom: Int, rebuiltCount: Int, visited: Int) {
+        let preserveFrom: Int
+        if turns.isEmpty {
+            preserveFrom = 0
+        } else {
+            preserveFrom = turns.dropFirst().firstIndex(where: \.isUser) ?? turns.count
+        }
+        let boundarySource = preserveFrom < turns.count ? starts[preserveFrom] + addedCount : messages.count
+        let prefix = Array(messages[..<boundarySource])
+        var prefixAliases = aliases
+        var indices: [String: Int] = [:]
+        indices.reserveCapacity(prefix.count)
+        for (offset, message) in prefix.enumerated() {
+            indices[message.entryID] = offset
+            if message.role == "user", let operation = message.operationID, prefixAliases[message.entryID] == nil {
+                prefixAliases[message.entryID] = "pending:\(operation.uuidString)"
+            }
+        }
+        let rebuilt = NativeThreadStore.endingCommentAnswers(
+            nativeTurns(prefix, aliases: prefixAliases, tailEntryID: messages.last?.entryID)
+        )
+        for turn in turns[..<preserveFrom] {
+            byID[turn.id] = nil
+            if turn.isUser { userCount -= 1 }
+        }
+        if preserveFrom < turns.count {
+            for idx in preserveFrom..<turns.count {
+                starts[idx] += addedCount
+                byID[turns[idx].id] = starts[idx]
+            }
+        }
+        turns.replaceSubrange(..<preserveFrom, with: rebuilt)
+        starts.replaceSubrange(..<preserveFrom, with: rebuilt.map { indices[$0.messages[0].entryID]! })
+        for index in 0..<rebuilt.count {
+            byID[turns[index].id] = starts[index]
+            if turns[index].isUser { userCount += 1 }
+        }
+        sourceCount = messages.count
+        return (preserveFrom, rebuilt.count, prefix.count)
+    }
 }

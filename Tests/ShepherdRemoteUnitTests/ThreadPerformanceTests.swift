@@ -777,4 +777,177 @@ struct ThreadPerformanceTests {
         #expect(host.requests.last == .snapshot())
         stopped.cancel(); store.stop()
     }
+
+    @Test func incrementalOlderPagePrependMatchesFullProjectionAcrossBoundaries() async {
+        // Case 1: Split reply merging across page boundary + repeated error folding across boundary.
+        let initial = [
+            F.assistant("same failure", status: "error", id: "e-new"),
+            F.user("u-mid", id: "u-mid"),
+            F.assistant("ok", id: "a-mid"),
+        ]
+        let host = FakeHost(F.snapshot(messages: initial, olderCursor: "e-new"))
+        let store = manualStore()
+        let loop = await start(store, host)
+        defer { loop.cancel(); store.stop() }
+        #expect(store.rows == fullRows(store))
+
+        // Older page ends with a reply message that merges with e-new, preceded by an earlier identical error.
+        let older1 = [
+            F.user("u-old1", id: "u-old1"),
+            F.assistant("same failure", status: "error", id: "e-old1"),
+            F.user("u-old2", id: "u-old2"),
+            F.assistant("part before failure", id: "a-old2"),
+        ]
+        host.next = [.success(.snapshot(value: F.snapshot(messages: older1, olderCursor: "u-old1")))]
+        await store.loadOlder()
+        #expect(store.rows == fullRows(store))
+        #expect(store.turns == fullRows(store).map(\.turn))
+        #expect(store.listRows.count == store.rows.count)
+
+        // Case 2: Older page ends with a designComment user message opening an existing reply that has a compaction.
+        let host2 = FakeHost(F.snapshot(messages: [
+            F.assistant("answer", id: "c-ans"),
+            NativeThreadStoreTests.compaction("c-comp"),
+            F.assistant("after", id: "c-after"),
+            F.user("later", id: "c-later"),
+            F.assistant("later-reply", id: "c-later-reply"),
+        ], olderCursor: "c-ans"))
+        let store2 = manualStore()
+        let loop2 = await start(store2, host2)
+        defer { loop2.cancel(); store2.stop() }
+        var comment = F.user("comment", id: "c-user")
+        comment.origin = .designComment(id: UUID())
+        comment.timestamp = 99
+        host2.next = [.success(.snapshot(value: F.snapshot(messages: [comment], olderCursor: nil)))]
+        await store2.loadOlder()
+        #expect(store2.rows == fullRows(store2))
+        #expect(store2.turns == fullRows(store2).map(\.turn))
+
+        // Case 3: Tool call ID collision across pages falls back cleanly to exact full projection.
+        let host3 = FakeHost(F.snapshot(messages: [
+            F.user("u2", id: "u2"),
+            F.tool("read", output: "new", id: "t-new", callID: "dup-call"),
+        ], olderCursor: "u2", subagents: [F.run("child", toolCallID: "dup-call")]))
+        let store3 = manualStore()
+        let loop3 = await start(store3, host3)
+        defer { loop3.cancel(); store3.stop() }
+        host3.next = [.success(.snapshot(value: F.snapshot(messages: [
+            F.user("u1", id: "u1"),
+            F.tool("read", output: "old", id: "t-old", callID: "dup-call"),
+        ], olderCursor: nil)))]
+        await store3.loadOlder()
+        #expect(store3.rows == fullRows(store3))
+        #expect(store3.placements == nativeSubagentPlacements(store3.subagents, turns: store3.turns))
+    }
+
+    @Test func olderPagePrependWorkStaysBoundedToTheNewPage() async {
+        func page(_ offset: Int, count: Int) -> [NativeThreadMessage] {
+            (0..<(count / 2)).flatMap { i in
+                let idx = offset + i
+                return [F.user("prompt \(idx)", id: "u\(idx)"), F.assistant("reply \(idx)", id: "a\(idx)")]
+            }
+        }
+        let latest = page(300, count: 200)
+        let host = FakeHost(F.snapshot(messages: latest, olderCursor: latest.first?.entryID))
+        let store = manualStore()
+        let loop = await start(store, host)
+        defer { loop.cancel(); store.stop() }
+        #expect(store.rows == fullRows(store))
+
+        for step in [250, 200, 150] {
+            let older = page(step, count: 50)
+            let beforeMessages = store.projectedMessages
+            let beforeRows = store.projectedRows
+            host.next = [.success(.snapshot(value: F.snapshot(messages: older, olderCursor: older.first?.entryID)))]
+            await store.loadOlder()
+            let visitedMessages = store.projectedMessages - beforeMessages
+            let builtRows = store.projectedRows - beforeRows
+            #expect(store.rows == fullRows(store))
+            #expect(store.listRows.count == store.rows.count)
+            #expect(visitedMessages <= 54, "expected O(page) message projection, visited \(visitedMessages)")
+            #expect(builtRows <= 54, "expected O(page) row derivation, built \(builtRows)")
+        }
+    }
+
+    @Test func incrementalOlderPagePrependPreservesTailThinkingAndPendingOffMainParse() async {
+        // 1. Running with [u0, a0, empty provisional streaming thinking, u-queued]:
+        // empty streaming thinking is NOT the full-list tail, so loadOlder must not add it to u0/reply.
+        let emptyThinking = F.assistant("", thinking: "", status: "streaming", id: "live-empty-thinking")
+        var queuedUser = F.user("queued", id: "u-queued")
+        queuedUser.status = "queued"
+        let host1 = FakeHost(F.snapshot(
+            running: true,
+            messages: [F.user("u0", id: "u0"), F.assistant("a0", id: "a0")],
+            provisional: [emptyThinking, queuedUser],
+            olderCursor: "u0"
+        ))
+        let store1 = manualStore()
+        let loop1 = await start(store1, host1)
+        defer { loop1.cancel(); store1.stop() }
+        #expect(store1.rows == fullRows(store1))
+        host1.next = [.success(.snapshot(value: F.snapshot(
+            running: true,
+            messages: [F.user("u-old", id: "u-old"), F.assistant("a-old", id: "a-old")],
+            olderCursor: nil
+        )))]
+        await store1.loadOlder()
+        #expect(store1.rows == fullRows(store1))
+        #expect(store1.turns == fullRows(store1).map(\.turn))
+        #expect(!store1.turns.contains { $0.messages.contains { $0.entryID == "live-empty-thinking" } })
+
+        // 2. True final streaming thinking (nothing after it): loadOlder keeps it in u0/reply.
+        let host2 = FakeHost(F.snapshot(
+            running: true,
+            messages: [F.user("u0", id: "u0"), F.assistant("a0", id: "a0")],
+            provisional: [emptyThinking],
+            olderCursor: "u0"
+        ))
+        let store2 = manualStore()
+        let loop2 = await start(store2, host2)
+        defer { loop2.cancel(); store2.stop() }
+        #expect(store2.rows == fullRows(store2))
+        host2.next = [.success(.snapshot(value: F.snapshot(
+            running: true,
+            messages: [F.user("u-old", id: "u-old"), F.assistant("a-old", id: "a-old")],
+            olderCursor: nil
+        )))]
+        await store2.loadOlder()
+        #expect(store2.rows == fullRows(store2))
+        #expect(store2.turns == fullRows(store2).map(\.turn))
+        #expect(store2.turns.contains { $0.id == "u0/reply" && $0.messages.contains { $0.entryID == "live-empty-thinking" } })
+
+        // 3. Pending off-main parse lands cleanly after loadOlder shifts turn indices.
+        let largeProse = String(repeating: "Paragraph about incremental paging.\n\n", count: 400)
+        #expect(largeProse.utf8.count >= NativeThreadStore.offMainProseBytes)
+        let host3 = FakeHost(F.snapshot(
+            messages: [
+                F.user("u0", id: "u0"), F.assistant("short", id: "a0"),
+                F.user("u1", id: "u1"), F.assistant(largeProse, id: "a1"),
+            ],
+            olderCursor: "u0"
+        ))
+        let store3 = manualStore()
+        let (gate, releaseGate) = AsyncStream<Void>.makeStream()
+        store3.beforeProseParse = {
+            var it = gate.makeAsyncIterator()
+            _ = await it.next()
+        }
+        let loop3 = await start(store3, host3)
+        defer { releaseGate.finish(); loop3.cancel(); store3.stop() }
+        #expect(store3.activeProseTasks == 1)
+        host3.next = [.success(.snapshot(value: F.snapshot(
+            messages: [F.user("u-old", id: "u-old"), F.assistant("a-old", id: "a-old")],
+            olderCursor: nil
+        )))]
+        await store3.loadOlder()
+        releaseGate.finish()
+        await store3.waitForProse()
+        #expect(store3.rows == fullRows(store3))
+        #expect(store3.turns == fullRows(store3).map(\.turn))
+        if let reply = store3.rows.last, case .prose(_, _, let prose)? = reply.presentation?.items.first {
+            #expect(!prose.isEmpty)
+        } else {
+            Issue.record("expected parsed prose on shifted large reply")
+        }
+    }
 }

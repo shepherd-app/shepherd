@@ -173,4 +173,29 @@ struct MarkdownEdgeCaseTests {
     func streamingHoldsATaskBoxAndANoteLabelUntilTheyAreWhole(text: String, blocks: [NativeMarkdownBlock]) {
         #expect(nativeMarkdownParse(text, streaming: true).blocks == blocks)
     }
+
+    @Test(arguments: [false, true])
+    func tablesStartingWithGreaterThanTakePrecedenceOverQuotes(streaming: Bool) {
+        let first = "> 0 | count\n--- | ---\nyes | 5"
+        let firstBlocks = nativeMarkdownParse(first, streaming: streaming).blocks
+        guard case .table(let t1)? = firstBlocks.first, firstBlocks.count == 1 else {
+            Issue.record("expected single table for \(first), got \(firstBlocks)")
+            return
+        }
+        #expect(t1.header == ["> 0", "count"] && t1.rows == [["yes", "5"]])
+
+        let second = ">= 10 | status\n---|---\nok | 1"
+        let secondBlocks = nativeMarkdownParse(second, streaming: streaming).blocks
+        guard case .table(let t2)? = secondBlocks.first, secondBlocks.count == 1 else {
+            Issue.record("expected single table for \(second), got \(secondBlocks)")
+            return
+        }
+        #expect(t2.header == [">= 10", "status"] && t2.rows == [["ok", "1"]])
+    }
+
+    @Test func combiningMarkOnLeadingSpaceStaysAParagraph() {
+        let text = " \u{0301}- item"
+        let blocks = nativeMarkdownBlocks(text)
+        #expect(blocks == [.paragraph(text.trimmingCharacters(in: .whitespaces))])
+    }
 }
