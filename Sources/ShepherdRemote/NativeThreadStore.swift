@@ -724,8 +724,8 @@ public final class NativeThreadStore {
     @ObservationIgnored private var proseRequests: [ProseKey: ParseRequest] = [:]
     @ObservationIgnored private var proseKeysByTurn: [String: Set<ProseKey>] = [:]
     /// The call parses each reply's presentation used, by turn: what `call` parsed for its tool messages.
-    /// Dropped with the turn; a resident turn's entries stay (its messages keep their entry IDs, and an
-    /// edited one re-parses in place).
+    /// Dropped with the turn, and shed when a rebuilt turn stops using them; an edited message
+    /// re-parses in place under its entry ID.
     @ObservationIgnored private var callKeysByTurn: [String: Set<String>] = [:]
     /// Moves on when release or a session change cancels all parses: what an older one makes is no base.
     @ObservationIgnored private var proseEpoch = 0
@@ -1081,6 +1081,12 @@ public final class NativeThreadStore {
             for key in proseKeysByTurn.removeValue(forKey: id) ?? [] { dropParse(key) }
             for entryID in callKeysByTurn.removeValue(forKey: id) ?? [] { dropCall(entryID) }
         }
+        // A rebuilt turn sheds call entries its messages no longer carry (a replaced tool result, a
+        // spawn call the cards now stand for): those no other rebuilt turn took go once the suffix
+        // recorded what it uses. Entry IDs are unique per derive and only the suffix gains messages,
+        // so its union is the complete residence check: no history scan, and moved calls are kept.
+        var orphanedCalls: Set<String> = []
+        var suffixCalls: Set<String> = []
         let recorded = recordedTurns
         for index in rowStart..<turns.count {
             let turn = turns[index]
@@ -1128,7 +1134,9 @@ public final class NativeThreadStore {
                 // Ordinal item IDs orphan when a rebuilt turn's items shift: drop the states, not just the parses in flight.
                 for key in (proseKeysByTurn[turn.id] ?? []).subtracting(used) { dropParse(key) }
                 proseKeysByTurn[turn.id] = used
+                for entryID in (callKeysByTurn[turn.id] ?? []).subtracting(usedCalls) { orphanedCalls.insert(entryID) }
                 callKeysByTurn[turn.id] = usedCalls
+                suffixCalls.formUnion(usedCalls)
                 presentation.continuesGoal = key.continuesGoal
                 presentationCost = NativeMountedCost.presentation(presentation)
                 presentationHeight = NativeRowHeight.presentation(presentation, live: isLive)
@@ -1161,6 +1169,7 @@ public final class NativeThreadStore {
             costs.append(NativeMountedCost.row(presentation: presentationCost))
             heights.append(NativeRowHeight.row(presentation: presentationHeight))
         }
+        for entryID in orphanedCalls.subtracting(suffixCalls) { dropCall(entryID) }
         // Start from cached *unfolded* presentations, including the predecessor above, so a
         // changed or removed successor can both fold and unfold an earlier error.
         Self.foldRepeatedErrors(&rows)

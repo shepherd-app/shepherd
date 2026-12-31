@@ -54,6 +54,34 @@ struct ThreadParseCacheEvictionTests {
         #expect(texts.last?.hasPrefix("Answer \(turns + turnovers - 1).") == true, "the newest reply reads")
     }
 
+    /// A turn rebuilt under the same ID with a replaced tool result sheds the old call entry at once:
+    /// overwriting the turn's tracking without dropping would orphan it past the turn's own removal.
+    @Test func aRebuiltTurnShedsItsReplacedToolEntries() async {
+        let host = FakeHost(F.snapshot(messages: turn(0) + turn(1)))
+        let store = manualStore()
+        let task = await start(store, host)
+        defer { task.cancel(); store.stop() }
+        #expect(store.cachedCallCount == 2)
+
+        // The host supersedes turn 0's tool result under the same turn: same opener and reply IDs.
+        var rotated = turn(0)
+        rotated[2] = F.tool("bash", args: #"{"cmd":"t0b"}"#, output: "out 0b", id: "t0b", callID: "c0b")
+        host.snapshot.messages = rotated + turn(1)
+        host.snapshot.revision += 1
+        await store.refresh()
+        #expect(store.rows.map(\.id) == ["u0", "u0/reply", "u1", "u1/reply"], "same turns, same IDs")
+        #expect(store.cachedCallCount == 2, "\(store.cachedCallCount) calls after the rotation")
+        #expect(store.cachedProseCount == 2 && store.cachedThinkingCount == 2, "the resident parses stay")
+
+        // The turn leaves: nothing orphaned may survive it.
+        host.snapshot.messages = turn(2) + turn(3)
+        host.snapshot.revision += 1
+        await store.refresh()
+        #expect(store.cachedCallCount == 2, "\(store.cachedCallCount) calls after the removal")
+        let texts = proseTexts(store)
+        #expect(texts.count == 2 && texts.last?.hasPrefix("Answer 3.") == true, "the resident replies still read")
+    }
+
     /// A large parse is still in flight when its turn leaves: its cached base goes with the turn,
     /// and the completion that lands after drops instead of reinserting a stale entry.
     @Test(arguments: [false, true])
