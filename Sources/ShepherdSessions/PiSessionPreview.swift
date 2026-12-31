@@ -61,9 +61,7 @@ public enum PiSessionPreview {
               header.version ?? 1 >= formatVersion else { return nil }
 
         var fileStat = stat()
-        let hasStat = fstat(handle.fileDescriptor, &fileStat) == 0
-        let statStamp = hasStat ? StatStamp(dev: fileStat.st_dev, ino: fileStat.st_ino, size: UInt64(fileStat.st_size),
-                                            mtimeSec: fileStat.st_mtimespec.tv_sec, mtimeNsec: fileStat.st_mtimespec.tv_nsec) : nil
+        let statStamp = fstat(handle.fileDescriptor, &fileStat) == 0 ? StatStamp(fileStat) : nil
         var window = min(Int(size), initialWindow)
         while true {
             let start = Int(size) - window
@@ -139,10 +137,16 @@ public enum PiSessionPreview {
         if let cached = previewCache.fileURL(directory: directory.path, sessionID: sessionID) {
             return cached
         }
+        var dirStat = stat()
+        let dirStamp = stat(directory.path, &dirStat) == 0 ? StatStamp(dirStat) : nil
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
               let name = names.first(where: { $0.hasSuffix("_\(sessionID).jsonl") }) else { return nil }
         let url = directory.appendingPathComponent(name)
-        previewCache.storeFileURL(url, directory: directory.path, sessionID: sessionID)
+        var fileStat = stat()
+        if let dirStamp, stat(url.path, &fileStat) == 0, (fileStat.st_mode & S_IFMT) == S_IFREG {
+            previewCache.storeFileURL(url, directory: directory.path, sessionID: sessionID,
+                                      dirStamp: dirStamp, fileStamp: StatStamp(fileStat))
+        }
         return url
     }
 
@@ -152,32 +156,60 @@ public enum PiSessionPreview {
         let size: UInt64
         let mtimeSec: Int
         let mtimeNsec: Int
+        let ctimeSec: Int
+        let ctimeNsec: Int
+        let mode: mode_t
+        let uid: uid_t
+        let gid: gid_t
+
+        init(_ st: stat) {
+            dev = st.st_dev
+            ino = st.st_ino
+            size = UInt64(st.st_size)
+            mtimeSec = st.st_mtimespec.tv_sec
+            mtimeNsec = st.st_mtimespec.tv_nsec
+            ctimeSec = st.st_ctimespec.tv_sec
+            ctimeNsec = st.st_ctimespec.tv_nsec
+            mode = st.st_mode
+            uid = st.st_uid
+            gid = st.st_gid
+        }
     }
 
     /// Bounded, stat-validated cache for session preview file URLs and resolved thinking levels.
-    /// Every hit verifies exact file identity (`dev`, `ino`, `size`, `mtime`) or path existence,
-    /// so external writes, truncation, replacement, or deletion invalidate immediately.
+    /// Every hit verifies exact file identity (`dev`, `ino`, `size`, `mtime`, `ctime`, `mode`,
+    /// `uid`, `gid`) and directory/file access permissions (`R_OK | X_OK` on parent, `R_OK` on
+    /// file), so permission revocation, chmod 111/000 parents, same-size edits with restored mtime,
+    /// replacement, or deletion match cold reads immediately.
     private final class PreviewCache: @unchecked Sendable {
         private struct FileKey: Hashable { let directory: String; let sessionID: String }
+        private struct FileEntry { let url: URL; let dirStamp: StatStamp; let fileStamp: StatStamp }
         private let lock = NSLock()
         private let limit = 256
-        private var files: [FileKey: URL] = [:]
+        private var files: [FileKey: FileEntry] = [:]
         private var levels: [String: (stamp: StatStamp, level: String?)] = [:]
 
         func fileURL(directory: String, sessionID: String) -> URL? {
             let key = FileKey(directory: directory, sessionID: sessionID)
-            guard let url = lock.withLock({ files[key] }) else { return nil }
-            var st = stat()
-            if stat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG { return url }
+            guard let entry = lock.withLock({ files[key] }) else { return nil }
+            var dirSt = stat()
+            var fileSt = stat()
+            if access(directory, R_OK | X_OK) == 0,
+               stat(directory, &dirSt) == 0, StatStamp(dirSt) == entry.dirStamp,
+               access(entry.url.path, R_OK) == 0,
+               stat(entry.url.path, &fileSt) == 0, (fileSt.st_mode & S_IFMT) == S_IFREG,
+               StatStamp(fileSt) == entry.fileStamp {
+                return entry.url
+            }
             lock.withLock { files[key] = nil }
             return nil
         }
 
-        func storeFileURL(_ url: URL, directory: String, sessionID: String) {
+        func storeFileURL(_ url: URL, directory: String, sessionID: String, dirStamp: StatStamp, fileStamp: StatStamp) {
             let key = FileKey(directory: directory, sessionID: sessionID)
             lock.withLock {
                 if files.count >= limit { files.removeAll(keepingCapacity: true) }
-                files[key] = url
+                files[key] = FileEntry(url: url, dirStamp: dirStamp, fileStamp: fileStamp)
             }
         }
 

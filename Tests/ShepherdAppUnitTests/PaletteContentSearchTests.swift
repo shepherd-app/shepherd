@@ -229,6 +229,19 @@ struct PaletteContentSearchTests {
         #expect(KestrelSessionFile.snippet(for: "armadillo", transcript: file) == "an armadillo from long ago")
     }
 
+    @Test func asciiQueriesMatchUnicodeCaseAndLigatureFoldingsAcrossMixedLines() throws {
+        let lines = [
+            #"{"type":"message","message":{"role":"user","content":"Old ascii strasse line"}}"#,
+            #"{"type":"message","message":{"role":"assistant","content":"Meet at Friedrichstraße tomorrow"}}"#,
+            #"{"type":"message","message":{"role":"user","content":"Temperature is 300 Kelvin today"}}"#,
+            #"{"type":"message","message":{"role":"assistant","content":"Check the ﬁle header carefully"}}"#,
+        ].joined(separator: "\n") + "\n"
+
+        #expect(snippet("STRASSE", in: lines) == "Meet at Friedrichstraße tomorrow", "newest Unicode match wins over older ASCII line")
+        #expect(snippet("kelvin", in: lines) == "Temperature is 300 Kelvin today")
+        #expect(snippet("file", in: lines) == "Check the ﬁle header carefully")
+    }
+
     @Test func parallelSearchPreservesAgentOrderAndMixedQueries() async throws {
         let root = try makeScratchDirectory("palette-parallel")
         defer { try? FileManager.default.removeItem(at: root) }

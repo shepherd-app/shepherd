@@ -322,6 +322,70 @@ struct PiSessionPreviewTests {
         #expect(preview.messages.contains { $0.entryID == "user:1" })
     }
 
+    @Test func previewCacheMatchesColdReadAfterPermissionRevocationAndSameSizeMtimeRestore() throws {
+        let dir = try makeTempDirectory()
+        defer {
+            _ = chmod(dir.path, 0o755)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let cwd = "/cache-perm-test"
+        let folder = dir.appendingPathComponent(PiSessionFolder.name(forCwd: cwd), isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { _ = chmod(folder.path, 0o755) }
+
+        let sid = "perm-s-\(UUID().uuidString)"
+        let url = folder.appendingPathComponent("2026-12-01_\(sid).jsonl")
+        defer { _ = chmod(url.path, 0o644) }
+
+        // Build two exact-same-size files with different thinking levels ("abcd" vs "wxyz")
+        func sessionBytes(level: String) throws -> Data {
+            let entries = sessionChangingThinking([level], turnsBetween: 2, filler: 2048)
+            var text = #"{"type":"session","version":3,"id":"\#(sid)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"\#(cwd)"}"# + "\n"
+            for entry in entries {
+                text += String(decoding: try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]), as: UTF8.self) + "\n"
+            }
+            return Data(text.utf8)
+        }
+
+        // 1. In-place same-size edit with restored mtime (same inode, size, and mtime; only ctime advances)
+        try sessionBytes(level: "abcd").write(to: url)
+        var beforeStat = stat()
+        #expect(stat(url.path, &beforeStat) == 0)
+        let first = try #require(PiSessionPreview.snapshot(file: url, sessionID: sid, initialWindow: 4096, maxWindow: 64 << 20))
+        #expect(first.thinking == "abcd")
+
+        let replacement = try sessionBytes(level: "wxyz")
+        #expect(replacement.count == Int(beforeStat.st_size))
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: replacement)
+        try handle.close()
+        // Restore original mtime/atime so inode, size, and mtime all match; only ctime changed.
+        var times = [
+            timeval(tv_sec: beforeStat.st_atimespec.tv_sec, tv_usec: Int32(beforeStat.st_atimespec.tv_nsec / 1000)),
+            timeval(tv_sec: beforeStat.st_mtimespec.tv_sec, tv_usec: Int32(beforeStat.st_mtimespec.tv_nsec / 1000)),
+        ]
+        #expect(utimes(url.path, &times) == 0)
+        var afterStat = stat()
+        #expect(stat(url.path, &afterStat) == 0 && afterStat.st_ino == beforeStat.st_ino && afterStat.st_size == beforeStat.st_size)
+        let afterSameSize = try #require(PiSessionPreview.snapshot(file: url, sessionID: sid, initialWindow: 4096, maxWindow: 64 << 20))
+        #expect(afterSameSize.thinking == "wxyz", "in-place same-size edit with restored mtime must invalidate cache via ctime")
+
+        // 2. Warm file() cache, then chmod 111 and 000 on parent directory
+        #expect(PiSessionPreview.file(sessionID: sid, cwd: cwd, sessionsRoot: dir) == url)
+        #expect(chmod(folder.path, 0o111) == 0)
+        #expect(PiSessionPreview.file(sessionID: sid, cwd: cwd, sessionsRoot: dir) == nil, "chmod 111 parent must match cold contentsOfDirectory nil")
+        #expect(chmod(folder.path, 0o000) == 0)
+        #expect(PiSessionPreview.file(sessionID: sid, cwd: cwd, sessionsRoot: dir) == nil, "chmod 000 parent must return nil")
+        #expect(chmod(folder.path, 0o755) == 0)
+
+        // 3. Warm file() cache, then revoke file read permission (chmod 000)
+        #expect(PiSessionPreview.file(sessionID: sid, cwd: cwd, sessionsRoot: dir) == url)
+        #expect(chmod(url.path, 0o000) == 0)
+        #expect(PiSessionPreview.snapshot(file: url, sessionID: sid, initialWindow: 4096, maxWindow: 64 << 20) == nil)
+        #expect(chmod(url.path, 0o644) == 0)
+    }
+
     @Test func previewCacheInvalidatesWhenSessionFileChanges() throws {
         let entries = sessionChangingThinking(["low"], turnsBetween: 2, filler: 2048)
         let (url, remove) = try sessionFile(entries)

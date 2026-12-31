@@ -73,10 +73,18 @@ public enum PaletteContentSearch {
                 }
             }
             var directories: [URL] = []
+            directories.reserveCapacity(agents.count)
+            var directoryByCwd: [String: URL] = [:]
             var wanted: [URL: Set<String>] = [:]
             for agent in agents {
                 guard !Task.isCancelled else { return [] }
-                let directory = PiSessionFile.projectDirectory(forCwd: agent.cwd, sessionsRoot: sessionsRoot)
+                let directory: URL
+                if let cached = directoryByCwd[agent.cwd] {
+                    directory = cached
+                } else {
+                    directory = PiSessionFile.projectDirectory(forCwd: agent.cwd, sessionsRoot: sessionsRoot)
+                    directoryByCwd[agent.cwd] = directory
+                }
                 directories.append(directory)
                 wanted[directory, default: []].insert(agent.piSessionID + ".jsonl")
             }
@@ -197,10 +205,11 @@ public enum PaletteContentSearch {
 
     static func snippet(for query: String, inSessionLines lines: Data, reading read: LineReader) -> String? {
         guard !query.isEmpty, !Task.isCancelled else { return nil }
-        // Fast path for ASCII queries without JSON-escaped characters (`"`, `\`, control chars, or
-        // `/` when `\/` appears in the buffer): scan raw UTF-8 bytes backwards without converting up
-        // to 512 KiB per session to UTF-16 `NSString`. Non-ASCII or escaped queries use the full
-        // `NSString` path so Unicode case folding and JSON escapes stay exact.
+        // Fast path for ASCII verbatim queries (no `"`, `\`, control chars, or `/` when `\/`
+        // appears in the buffer): scan backwards line-by-line in raw UTF-8. Pure-ASCII lines use
+        // zero-allocation ASCII case-insensitive matching; any line containing a non-ASCII byte
+        // (>= 0x80) uses `NSString` case-insensitive matching so Unicode foldings such as
+        // `STRASSE`→`Straße`, `kelvin`→`Kelvin`, and `file`→`ﬁle` stay exact in newest-first order.
         let isASCIIVerbatim = query.utf8.allSatisfy { $0 < 128 && $0 >= 0x20 && $0 != UInt8(ascii: "\"") && $0 != UInt8(ascii: "\\") }
         let escapedSlash = isASCIIVerbatim && query.utf8.contains(UInt8(ascii: "/")) && containsEscapedSlash(lines)
         if isASCIIVerbatim && !escapedSlash {
@@ -210,15 +219,25 @@ public enum PaletteContentSearch {
                 var upper = buf.count
                 while upper > 0 {
                     guard !Task.isCancelled else { return nil }
-                    guard let hit = asciiCaseInsensitiveLastIndex(needle: needle, in: buf, before: upper) else { return nil }
-                    var lineStart = hit
+                    while upper > 0 && buf[upper - 1] == 10 { upper -= 1 }
+                    if upper == 0 { return nil }
+                    var lineStart = upper
                     while lineStart > 0 && buf[lineStart - 1] != 10 { lineStart -= 1 }
-                    var lineEnd = hit + needle.count
-                    while lineEnd < buf.count && buf[lineEnd] != 10 { lineEnd += 1 }
-                    let lineData = Data(bytes: buf.baseAddress!.advanced(by: lineStart), count: lineEnd - lineStart)
-                    let line = String(decoding: lineData, as: UTF8.self)
-                    if let snippet = snippet(for: query, in: read(line)) { return snippet }
+                    let lineEnd = upper
                     upper = lineStart
+                    let length = lineEnd - lineStart
+                    guard length > 0 else { continue }
+                    if containsNonASCII(buf, start: lineStart, end: lineEnd) {
+                        let lineData = Data(bytes: buf.baseAddress!.advanced(by: lineStart), count: length)
+                        let nsLine = NSString(data: lineData, encoding: NSUTF8StringEncoding) ?? String(decoding: lineData, as: UTF8.self) as NSString
+                        if nsLine.range(of: query, options: .caseInsensitive).location != NSNotFound {
+                            if let snippet = snippet(for: query, in: read(nsLine as String)) { return snippet }
+                        }
+                    } else if asciiCaseInsensitiveLastIndex(needle: needle, in: buf, start: lineStart, end: lineEnd) != nil {
+                        let lineData = Data(bytes: buf.baseAddress!.advanced(by: lineStart), count: length)
+                        let line = String(decoding: lineData, as: UTF8.self)
+                        if let snippet = snippet(for: query, in: read(line)) { return snippet }
+                    }
                 }
                 return nil
             }
@@ -261,13 +280,30 @@ public enum PaletteContentSearch {
         }
     }
 
-    private static func asciiCaseInsensitiveLastIndex(needle: [UInt8], in haystack: UnsafeBufferPointer<UInt8>, before end: Int) -> Int? {
+    private static func containsNonASCII(_ buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Bool {
+        var i = start
+        while i + 8 <= end {
+            var word: UInt64 = 0
+            withUnsafeMutableBytes(of: &word) { dst in
+                dst.copyBytes(from: UnsafeRawBufferPointer(start: buf.baseAddress!.advanced(by: i), count: 8))
+            }
+            if (word & 0x8080_8080_8080_8080) != 0 { return true }
+            i += 8
+        }
+        while i < end {
+            if buf[i] >= 0x80 { return true }
+            i += 1
+        }
+        return false
+    }
+
+    private static func asciiCaseInsensitiveLastIndex(needle: [UInt8], in haystack: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Int? {
         let m = needle.count
-        guard m > 0, end >= m else { return nil }
+        guard m > 0, end - start >= m else { return nil }
         let first = needle[0]
         let last = needle[m - 1]
         var i = end - m
-        while i >= 0 {
+        while i >= start {
             let c0 = haystack[i]
             let l0 = (c0 >= 65 && c0 <= 90) ? (c0 &+ 32) : c0
             if l0 == first {
