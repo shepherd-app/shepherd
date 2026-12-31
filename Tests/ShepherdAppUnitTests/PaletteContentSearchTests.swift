@@ -229,6 +229,27 @@ struct PaletteContentSearchTests {
         #expect(KestrelSessionFile.snippet(for: "armadillo", transcript: file) == "an armadillo from long ago")
     }
 
+    @Test func parallelSearchPreservesAgentOrderAndMixedQueries() async throws {
+        let root = try makeScratchDirectory("palette-parallel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = PiSessionFile.projectDirectory(forCwd: "/work", sessionsRoot: root)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var targets: [(id: AgentID, piSessionID: String, cwd: String)] = []
+        for i in 0..<12 {
+            let id = AgentID()
+            let sid = "sess-\(i)"
+            targets.append((id, sid, "/work"))
+            let body = i % 2 == 0 ? "Order check needle-\(i) café" : "Unrelated text \(i)"
+            let line = #"{"type":"message","message":{"role":"user","content":\#(try jsonString(body))}}"# + "\n"
+            try Data(line.utf8).write(to: directory.appendingPathComponent("2026-12-01_\(sid).jsonl"))
+        }
+        let expectedIDs = stride(from: 0, to: 12, by: 2).map { targets[$0].id }
+        let asciiMatches = await PaletteContentSearch.search(query: "NEEDLE-", agents: targets, sessionsRoot: root)
+        #expect(asciiMatches.map(\.agentID) == expectedIDs)
+        let unicodeMatches = await PaletteContentSearch.search(query: "CAFÉ", agents: targets, sessionsRoot: root)
+        #expect(unicodeMatches.map(\.agentID) == expectedIDs)
+    }
+
     private func jsonString(_ text: String) throws -> String {
         String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
     }

@@ -40,7 +40,7 @@ public enum PaletteContentSearch {
         adapters: [(home: URL, agents: Set<AgentID>)] = [],
         claude: (harness: ClaudeHarness, agents: Set<AgentID>)? = nil,
         enumerate: @escaping @Sendable (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) },
-        readSnippet: @escaping @Sendable (String, URL) -> String? = { snippet(for: $0, inSessionAt: $1) }
+        readSnippet: (@Sendable (String, URL) -> String?)? = nil
     ) async -> [Match] {
         guard query.count >= minQueryLength, !Task.isCancelled else { return [] }
         let everyone = agents
@@ -84,24 +84,70 @@ public enum PaletteContentSearch {
             for directory in directories where files[directory] == nil {
                 guard !Task.isCancelled else { return [] }
                 let names = (try? enumerate(directory)) ?? []
+                let wantedSet = wanted[directory] ?? []
                 var found: [String: URL] = [:]
-                // ponytail: IDs × names comparisons; index suffixes only if matching, not IO, becomes costly.
-                for suffix in wanted[directory] ?? [] {
+                if !wantedSet.isEmpty {
+                    // Index every underscore-delimited suffix in enumeration order, keeping the first
+                    // match per suffix so overlapping IDs and duplicate files preserve exact order.
                     for name in names {
                         guard !Task.isCancelled else { return [] }
-                        if name.hasSuffix("_" + suffix) {
-                            found[suffix] = directory.appendingPathComponent(name)
-                            break
+                        var searchStart = name.startIndex
+                        while let underscore = name[searchStart...].firstIndex(of: "_") {
+                            let next = name.index(after: underscore)
+                            let suffix = String(name[next...])
+                            if wantedSet.contains(suffix), found[suffix] == nil {
+                                found[suffix] = directory.appendingPathComponent(name)
+                            }
+                            searchStart = next
                         }
                     }
                 }
                 files[directory] = found // Missing IDs are remembered only for this search.
             }
-            for (agent, directory) in zip(agents, directories) {
-                guard !Task.isCancelled else { return [] }
-                guard let url = files[directory]?[agent.piSessionID + ".jsonl"],
-                      let snippet = readSnippet(query, url) else { continue }
-                matches.append(Match(agentID: agent.id, snippet: snippet))
+            if let readSnippet {
+                for (agent, directory) in zip(agents, directories) {
+                    guard !Task.isCancelled else { return [] }
+                    guard let url = files[directory]?[agent.piSessionID + ".jsonl"],
+                          let snippet = readSnippet(query, url) else { continue }
+                    matches.append(Match(agentID: agent.id, snippet: snippet))
+                }
+            } else {
+                let resolved: [(Int, AgentID, URL)] = zip(agents, directories).enumerated().compactMap { index, pair in
+                    guard let url = files[pair.1]?[pair.0.piSessionID + ".jsonl"] else { return nil }
+                    return (index, pair.0.id, url)
+                }
+                if resolved.count <= 4 {
+                    for (_, id, url) in resolved {
+                        guard !Task.isCancelled else { return [] }
+                        if let snippet = snippet(for: query, inSessionAt: url) {
+                            matches.append(Match(agentID: id, snippet: snippet))
+                        }
+                    }
+                } else {
+                    let workers = min(8, resolved.count)
+                    let chunkSize = (resolved.count + workers - 1) / workers
+                    let orderedMatches = await withTaskGroup(of: [(Int, Match)].self) { group in
+                        for start in stride(from: 0, to: resolved.count, by: chunkSize) {
+                            let slice = Array(resolved[start..<min(start + chunkSize, resolved.count)])
+                            group.addTask {
+                                var local: [(Int, Match)] = []
+                                for (index, id, url) in slice {
+                                    guard !Task.isCancelled else { return [] }
+                                    if let snippet = snippet(for: query, inSessionAt: url) {
+                                        local.append((index, Match(agentID: id, snippet: snippet)))
+                                    }
+                                }
+                                return local
+                            }
+                        }
+                        var combined: [(Int, Match)] = []
+                        for await part in group { combined.append(contentsOf: part) }
+                        combined.sort { $0.0 < $1.0 }
+                        return combined.map(\.1)
+                    }
+                    guard !Task.isCancelled else { return [] }
+                    matches.append(contentsOf: orderedMatches)
+                }
             }
             return matches
         }
@@ -151,6 +197,32 @@ public enum PaletteContentSearch {
 
     static func snippet(for query: String, inSessionLines lines: Data, reading read: LineReader) -> String? {
         guard !query.isEmpty, !Task.isCancelled else { return nil }
+        // Fast path for ASCII queries without JSON-escaped characters (`"`, `\`, control chars, or
+        // `/` when `\/` appears in the buffer): scan raw UTF-8 bytes backwards without converting up
+        // to 512 KiB per session to UTF-16 `NSString`. Non-ASCII or escaped queries use the full
+        // `NSString` path so Unicode case folding and JSON escapes stay exact.
+        let isASCIIVerbatim = query.utf8.allSatisfy { $0 < 128 && $0 >= 0x20 && $0 != UInt8(ascii: "\"") && $0 != UInt8(ascii: "\\") }
+        let escapedSlash = isASCIIVerbatim && query.utf8.contains(UInt8(ascii: "/")) && containsEscapedSlash(lines)
+        if isASCIIVerbatim && !escapedSlash {
+            let needle: [UInt8] = query.utf8.map { ($0 >= 65 && $0 <= 90) ? ($0 &+ 32) : $0 }
+            return lines.withUnsafeBytes { rawBuf -> String? in
+                let buf = rawBuf.bindMemory(to: UInt8.self)
+                var upper = buf.count
+                while upper > 0 {
+                    guard !Task.isCancelled else { return nil }
+                    guard let hit = asciiCaseInsensitiveLastIndex(needle: needle, in: buf, before: upper) else { return nil }
+                    var lineStart = hit
+                    while lineStart > 0 && buf[lineStart - 1] != 10 { lineStart -= 1 }
+                    var lineEnd = hit + needle.count
+                    while lineEnd < buf.count && buf[lineEnd] != 10 { lineEnd += 1 }
+                    let lineData = Data(bytes: buf.baseAddress!.advanced(by: lineStart), count: lineEnd - lineStart)
+                    let line = String(decoding: lineData, as: UTF8.self)
+                    if let snippet = snippet(for: query, in: read(line)) { return snippet }
+                    upper = lineStart
+                }
+                return nil
+            }
+        }
         // One scan over the whole tail finds the lines holding the query, newest first; only
         // those are decoded. Every line escapes quotes, backslashes and control characters, and one imported into a
         // harness transcript may also escape `/` as `\/`. A query without any of these appears verbatim in any line
@@ -174,6 +246,46 @@ public enum PaletteContentSearch {
             let line = text.substring(with: NSRange(location: lineStart, length: lineEnd - lineStart))
             if let snippet = snippet(for: query, in: read(line)) { return snippet }
             upper = lineStart
+        }
+        return nil
+    }
+
+    private static func containsEscapedSlash(_ data: Data) -> Bool {
+        data.withUnsafeBytes { rawBuf in
+            let buf = rawBuf.bindMemory(to: UInt8.self)
+            guard buf.count >= 2 else { return false }
+            for i in 0..<(buf.count - 1) where buf[i] == UInt8(ascii: "\\") && buf[i + 1] == UInt8(ascii: "/") {
+                return true
+            }
+            return false
+        }
+    }
+
+    private static func asciiCaseInsensitiveLastIndex(needle: [UInt8], in haystack: UnsafeBufferPointer<UInt8>, before end: Int) -> Int? {
+        let m = needle.count
+        guard m > 0, end >= m else { return nil }
+        let first = needle[0]
+        let last = needle[m - 1]
+        var i = end - m
+        while i >= 0 {
+            let c0 = haystack[i]
+            let l0 = (c0 >= 65 && c0 <= 90) ? (c0 &+ 32) : c0
+            if l0 == first {
+                let cm = haystack[i + m - 1]
+                let lm = (cm >= 65 && cm <= 90) ? (cm &+ 32) : cm
+                if lm == last {
+                    var matched = true
+                    if m > 2 {
+                        for k in 1..<(m - 1) {
+                            let ck = haystack[i + k]
+                            let lk = (ck >= 65 && ck <= 90) ? (ck &+ 32) : ck
+                            if lk != needle[k] { matched = false; break }
+                        }
+                    }
+                    if matched { return i }
+                }
+            }
+            i -= 1
         }
         return nil
     }

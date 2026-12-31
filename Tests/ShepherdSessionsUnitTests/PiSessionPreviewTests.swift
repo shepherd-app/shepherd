@@ -321,6 +321,28 @@ struct PiSessionPreviewTests {
         #expect(preview.messages.map(\.entryID) == (try served(messages, like: preview)).map(\.entryID))
         #expect(preview.messages.contains { $0.entryID == "user:1" })
     }
+
+    @Test func previewCacheInvalidatesWhenSessionFileChanges() throws {
+        let entries = sessionChangingThinking(["low"], turnsBetween: 2, filler: 2048)
+        let (url, remove) = try sessionFile(entries)
+        defer { remove() }
+
+        let first = try #require(PiSessionPreview.snapshot(file: url, sessionID: "s", initialWindow: 4096, maxWindow: 64 << 20))
+        #expect(first.thinking == "low")
+        // Second read hits the stat-validated cache and returns the same result.
+        let cached = try #require(PiSessionPreview.snapshot(file: url, sessionID: "s", initialWindow: 4096, maxWindow: 64 << 20))
+        #expect(cached == first)
+
+        // Append a thinking level change and a new message: stat changes so cache must invalidate.
+        let updated = sessionChangingThinking(["low", "high"], turnsBetween: 2, filler: 2048)
+        var text = #"{"type":"session","version":3,"id":"s","timestamp":"2026-09-24T00:00:00.000Z","cwd":"/w"}"# + "\n"
+        for entry in updated {
+            text += String(decoding: try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]), as: UTF8.self) + "\n"
+        }
+        try Data(text.utf8).write(to: url)
+        let after = try #require(PiSessionPreview.snapshot(file: url, sessionID: "s", initialWindow: 4096, maxWindow: 64 << 20))
+        #expect(after.thinking == "high")
+    }
 }
 
 /// Regression tests for `PiSessionFile.installMove` and `PiSessionFile.hasMoveHistory` across

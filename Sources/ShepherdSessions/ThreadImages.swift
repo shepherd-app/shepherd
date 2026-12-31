@@ -113,16 +113,56 @@ enum ThreadImages {
 
     static let unreadableNotice = "A held image cannot be reviewed. Send the message again with a readable, smaller image."
 
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    private static func sha256Hex(_ data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        var chars = [UInt8](repeating: 0, count: 64)
+        var i = 0
+        for byte in digest {
+            chars[i] = hexDigits[Int(byte >> 4)]
+            chars[i + 1] = hexDigits[Int(byte & 0x0F)]
+            i += 2
+        }
+        return String(decoding: chars, as: UTF8.self)
+    }
+
+    /// Strict PNG header fast-path: validates the 8-byte signature, 13-byte IHDR chunk, legal bit
+    /// depth/color type, positive dimensions, and non-empty body so valid PNGs avoid ImageIO setup.
+    /// Any ambiguity or non-PNG format falls back to `CGImageSource`.
+    private static func pngDimensions(_ data: Data) -> (width: Int, height: Int)? {
+        guard data.count >= 33 else { return nil }
+        return data.withUnsafeBytes { raw in
+            let b = raw.bindMemory(to: UInt8.self)
+            guard b[0] == 0x89, b[1] == 0x50, b[2] == 0x4E, b[3] == 0x47,
+                  b[4] == 0x0D, b[5] == 0x0A, b[6] == 0x1A, b[7] == 0x0A,
+                  b[8] == 0x00, b[9] == 0x00, b[10] == 0x00, b[11] == 0x0D,
+                  b[12] == 0x49, b[13] == 0x48, b[14] == 0x44, b[15] == 0x52 else { return nil }
+            let width = (Int(b[16]) << 24) | (Int(b[17]) << 16) | (Int(b[18]) << 8) | Int(b[19])
+            let height = (Int(b[20]) << 24) | (Int(b[21]) << 16) | (Int(b[22]) << 8) | Int(b[23])
+            let bitDepth = b[24]
+            let colorType = b[25]
+            guard width > 0, height > 0,
+                  [1, 2, 4, 8, 16].contains(bitDepth),
+                  [0, 2, 3, 4, 6].contains(colorType),
+                  b[26] == 0, b[27] == 0, b[28] <= 1 else { return nil }
+            return (width, height)
+        }
+    }
+
     /// The same for bytes nothing labels (a file): their type is what their own header says, and must be one the thread offers.
     static func inspect(_ data: Data) -> Meta? {
-        guard data.count <= NativeImage.maxBytes,
-              let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+        guard data.count <= NativeImage.maxBytes else { return nil }
+        if let dims = pngDimensions(data) {
+            guard NativeImage.fitsPixelBound(width: dims.width, height: dims.height) else { return nil }
+            return Meta(mimeType: "image/png", width: dims.width, height: dims.height, byteCount: data.count, hash: sha256Hex(data))
+        }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
               let detected = CGImageSourceGetType(source) as String?, let mimeType = UTType(detected)?.preferredMIMEType,
               NativeImage.threadMimeTypes.contains(mimeType),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
               NativeImage.fitsPixelBound(width: width, height: height) else { return nil }
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return Meta(mimeType: mimeType, width: width, height: height, byteCount: data.count, hash: hash)
+        return Meta(mimeType: mimeType, width: width, height: height, byteCount: data.count, hash: sha256Hex(data))
     }
 }
