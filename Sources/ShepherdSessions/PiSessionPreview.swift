@@ -182,15 +182,16 @@ public enum PiSessionPreview {
     /// file), so permission revocation, chmod 111/000 parents, same-size edits with restored mtime,
     /// replacement, or deletion match cold reads immediately.
     private final class PreviewCache: @unchecked Sendable {
-        private struct FileKey: Hashable { let directory: String; let sessionID: String }
+        /// Keyed by exact UTF-8 bytes so canonically equivalent NFC/NFD paths never collide.
+        private struct FileKey: Hashable { let directory: Data; let sessionID: Data }
         private struct FileEntry { let url: URL; let dirStamp: StatStamp; let fileStamp: StatStamp }
         private let lock = NSLock()
         private let limit = 256
         private var files: [FileKey: FileEntry] = [:]
-        private var levels: [String: (stamp: StatStamp, level: String?)] = [:]
+        private var levels: [Data: (stamp: StatStamp, level: String?)] = [:]
 
         func fileURL(directory: String, sessionID: String) -> URL? {
-            let key = FileKey(directory: directory, sessionID: sessionID)
+            let key = FileKey(directory: Data(directory.utf8), sessionID: Data(sessionID.utf8))
             guard let entry = lock.withLock({ files[key] }) else { return nil }
             var dirSt = stat()
             var fileSt = stat()
@@ -206,7 +207,7 @@ public enum PiSessionPreview {
         }
 
         func storeFileURL(_ url: URL, directory: String, sessionID: String, dirStamp: StatStamp, fileStamp: StatStamp) {
-            let key = FileKey(directory: directory, sessionID: sessionID)
+            let key = FileKey(directory: Data(directory.utf8), sessionID: Data(sessionID.utf8))
             lock.withLock {
                 if files.count >= limit { files.removeAll(keepingCapacity: true) }
                 files[key] = FileEntry(url: url, dirStamp: dirStamp, fileStamp: fileStamp)
@@ -214,16 +215,18 @@ public enum PiSessionPreview {
         }
 
         func thinkingLevel(for path: String, stamp: StatStamp) -> String?? {
-            lock.withLock {
-                guard let entry = levels[path], entry.stamp == stamp else { return nil }
+            let key = Data(path.utf8)
+            return lock.withLock {
+                guard let entry = levels[key], entry.stamp == stamp else { return nil }
                 return .some(entry.level)
             }
         }
 
         func storeThinkingLevel(_ level: String?, for path: String, stamp: StatStamp) {
+            let key = Data(path.utf8)
             lock.withLock {
                 if levels.count >= limit { levels.removeAll(keepingCapacity: true) }
-                levels[path] = (stamp, level)
+                levels[key] = (stamp, level)
             }
         }
     }

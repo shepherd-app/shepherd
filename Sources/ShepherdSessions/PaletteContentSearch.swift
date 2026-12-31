@@ -42,6 +42,25 @@ public enum PaletteContentSearch {
         enumerate: @escaping @Sendable (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) },
         readSnippet: (@Sendable (String, URL) -> String?)? = nil
     ) async -> [Match] {
+        await search(
+            query: query, agents: agents, sessionsRoot: sessionsRoot,
+            kestrel: kestrel, adapters: adapters, claude: claude,
+            enumerate: enumerate, readSnippet: readSnippet,
+            resolveDirectory: { PiSessionFile.projectDirectory(forCwd: $0, sessionsRoot: $1) }
+        )
+    }
+
+    static func search(
+        query: String,
+        agents: [(id: AgentID, piSessionID: String, cwd: String)],
+        sessionsRoot: URL,
+        kestrel: (home: URL, agents: Set<AgentID>)? = nil,
+        adapters: [(home: URL, agents: Set<AgentID>)] = [],
+        claude: (harness: ClaudeHarness, agents: Set<AgentID>)? = nil,
+        enumerate: @escaping @Sendable (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) },
+        readSnippet: (@Sendable (String, URL) -> String?)? = nil,
+        resolveDirectory: @escaping @Sendable (String, URL) -> URL
+    ) async -> [Match] {
         guard query.count >= minQueryLength, !Task.isCancelled else { return [] }
         let everyone = agents
         let work = Task.detached(executorPreference: BlockingTaskExecutor.shared, priority: .userInitiated) { () -> [Match] in
@@ -74,16 +93,17 @@ public enum PaletteContentSearch {
             }
             var directories: [URL] = []
             directories.reserveCapacity(agents.count)
-            var directoryByCwd: [String: URL] = [:]
+            var directoryByCwdBytes: [Data: URL] = [:]
             var wanted: [URL: Set<String>] = [:]
             for agent in agents {
                 guard !Task.isCancelled else { return [] }
+                let cwdBytes = Data(agent.cwd.utf8)
                 let directory: URL
-                if let cached = directoryByCwd[agent.cwd] {
+                if let cached = directoryByCwdBytes[cwdBytes] {
                     directory = cached
                 } else {
-                    directory = PiSessionFile.projectDirectory(forCwd: agent.cwd, sessionsRoot: sessionsRoot)
-                    directoryByCwd[agent.cwd] = directory
+                    directory = resolveDirectory(agent.cwd, sessionsRoot)
+                    directoryByCwdBytes[cwdBytes] = directory
                 }
                 directories.append(directory)
                 wanted[directory, default: []].insert(agent.piSessionID + ".jsonl")

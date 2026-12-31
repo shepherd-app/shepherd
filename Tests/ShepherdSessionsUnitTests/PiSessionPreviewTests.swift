@@ -386,6 +386,31 @@ struct PiSessionPreviewTests {
         #expect(chmod(url.path, 0o644) == 0)
     }
 
+    @Test func previewCacheKeysDistinguishCanonicallyEquivalentNFCAndNFDBytes() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let nfcCwd = "/work/caf\u{00E9}"
+        let nfdCwd = "/work/cafe\u{0301}"
+        #expect(nfcCwd == nfdCwd && Data(nfcCwd.utf8) != Data(nfdCwd.utf8))
+        let nfcFolder = dir.appendingPathComponent(PiSessionFolder.name(forCwd: nfcCwd), isDirectory: true)
+        let nfdFolder = dir.appendingPathComponent(PiSessionFolder.name(forCwd: nfdCwd), isDirectory: true)
+        try FileManager.default.createDirectory(at: nfcFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: nfdFolder, withIntermediateDirectories: true)
+        let sid = "nfc-nfd-\(UUID().uuidString)"
+        let url = nfcFolder.appendingPathComponent("2026-12-01_\(sid).jsonl")
+        let entries = sessionChangingThinking(["low"], turnsBetween: 1, filler: 128)
+        var text = #"{"type":"session","version":3,"id":"\#(sid)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"\#(nfcCwd)"}"# + "\n"
+        for entry in entries {
+            text += String(decoding: try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]), as: UTF8.self) + "\n"
+        }
+        try Data(text.utf8).write(to: url)
+        #expect(PiSessionPreview.file(sessionID: sid, cwd: nfcCwd, sessionsRoot: dir) == url)
+        let expectedNFD = (try? FileManager.default.contentsOfDirectory(atPath: nfdFolder.path))?
+            .first(where: { $0.hasSuffix("_\(sid).jsonl") })
+            .map { nfdFolder.appendingPathComponent($0) }
+        #expect(PiSessionPreview.file(sessionID: sid, cwd: nfdCwd, sessionsRoot: dir) == expectedNFD)
+    }
+
     @Test func previewCacheInvalidatesWhenSessionFileChanges() throws {
         let entries = sessionChangingThinking(["low"], turnsBetween: 2, filler: 2048)
         let (url, remove) = try sessionFile(entries)
