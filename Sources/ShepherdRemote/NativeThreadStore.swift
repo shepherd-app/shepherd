@@ -702,6 +702,7 @@ public final class NativeThreadStore {
     /// Only the latest text and mode per prose item: streaming prefixes never accumulate. The state holds the
     /// text, the mode and the parse, and a longer text grows it.
     @ObservationIgnored private var proseCache: [ProseKey: NativeProseState] = [:]
+    var cachedProseCount: Int { proseCache.count }
     @ObservationIgnored private(set) var proseParses = 0
     /// Growing text advanced from the state it left, on the main actor (tests), and the bytes of
     /// tail those advances parsed.
@@ -722,6 +723,10 @@ public final class NativeThreadStore {
     @ObservationIgnored private var proseParsing: [ProseKey: UUID] = [:]
     @ObservationIgnored private var proseRequests: [ProseKey: ParseRequest] = [:]
     @ObservationIgnored private var proseKeysByTurn: [String: Set<ProseKey>] = [:]
+    /// The call parses each reply's presentation used, by turn: what `call` parsed for its tool messages.
+    /// Dropped with the turn, and shed when a rebuilt turn stops using them; an edited message
+    /// re-parses in place under its entry ID.
+    @ObservationIgnored private var callKeysByTurn: [String: Set<String>] = [:]
     /// Moves on when release or a session change cancels all parses: what an older one makes is no base.
     @ObservationIgnored private var proseEpoch = 0
     @ObservationIgnored private var proseJobs: [ProseKey: (UUID, @Sendable () async -> Void)] = [:]
@@ -1066,12 +1071,22 @@ public final class NativeThreadStore {
         var heights: [Int] = []
         heights.reserveCapacity(turns.count - rowStart)
         let removed = Set(self.rows.dropFirst(rowStart).map(\.id)).subtracting(turns.dropFirst(rowStart).map(\.id))
+        // The turns that went take their parses with them: `invalidateParse` drops only the parses in
+        // flight, never the cached states, and calls were kept outright. Fresh message IDs each turnover
+        // would grow all three without bound until `cutHistory` or a wholesale tripwire.
         for id in removed {
             presentationCache[id] = nil
             promptCache[id] = nil
             markupCache[id] = nil
-            for key in proseKeysByTurn.removeValue(forKey: id) ?? [] { invalidateParse(key) }
+            for key in proseKeysByTurn.removeValue(forKey: id) ?? [] { dropParse(key) }
+            for entryID in callKeysByTurn.removeValue(forKey: id) ?? [] { dropCall(entryID) }
         }
+        // A rebuilt turn sheds call entries its messages no longer carry (a replaced tool result, a
+        // spawn call the cards now stand for): those no other rebuilt turn took go once the suffix
+        // recorded what it uses. Entry IDs are unique per derive and only the suffix gains messages,
+        // so its union is the complete residence check: no history scan, and moved calls are kept.
+        var orphanedCalls: Set<String> = []
+        var suffixCalls: Set<String> = []
         let recorded = recordedTurns
         for index in rowStart..<turns.count {
             let turn = turns[index]
@@ -1103,8 +1118,11 @@ public final class NativeThreadStore {
             } else {
                 var thinkingIndex = 0
                 var used: Set<ProseKey> = []
-                presentation = nativeTurnPresentation(turn.messages, live: isLive, cards: key.cards, errors: errors, call: call,
-                                                      thinking: { text in
+                var usedCalls: Set<String> = []
+                presentation = nativeTurnPresentation(turn.messages, live: isLive, cards: key.cards, errors: errors, call: { message in
+                    usedCalls.insert(message.entryID)
+                    return self.call(message)
+                }, thinking: { text in
                     defer { thinkingIndex += 1 }
                     used.insert(ProseKey(turn: turn.id, item: "thinking:\(thinkingIndex)"))
                     return self.thinkingBlocks(turn: turn.id, index: thinkingIndex, text: text)
@@ -1113,8 +1131,12 @@ public final class NativeThreadStore {
                     return self.prose(turn: turn.id, item: id, text: text, streaming: streaming)
                 })
                 if !key.replyImages { presentation.replyImages = [] }
-                for key in (proseKeysByTurn[turn.id] ?? []).subtracting(used) { invalidateParse(key) }
+                // Ordinal item IDs orphan when a rebuilt turn's items shift: drop the states, not just the parses in flight.
+                for key in (proseKeysByTurn[turn.id] ?? []).subtracting(used) { dropParse(key) }
                 proseKeysByTurn[turn.id] = used
+                for entryID in (callKeysByTurn[turn.id] ?? []).subtracting(usedCalls) { orphanedCalls.insert(entryID) }
+                callKeysByTurn[turn.id] = usedCalls
+                suffixCalls.formUnion(usedCalls)
                 presentation.continuesGoal = key.continuesGoal
                 presentationCost = NativeMountedCost.presentation(presentation)
                 presentationHeight = NativeRowHeight.presentation(presentation, live: isLive)
@@ -1147,6 +1169,7 @@ public final class NativeThreadStore {
             costs.append(NativeMountedCost.row(presentation: presentationCost))
             heights.append(NativeRowHeight.row(presentation: presentationHeight))
         }
+        for entryID in orphanedCalls.subtracting(suffixCalls) { dropCall(entryID) }
         // Start from cached *unfolded* presentations, including the predecessor above, so a
         // changed or removed successor can both fold and unfold an earlier error.
         Self.foldRepeatedErrors(&rows)
@@ -1694,6 +1717,24 @@ public final class NativeThreadStore {
         proseJobs[key] = nil
     }
 
+    /// Drops a prose/thinking item wholly: its in-flight bookkeeping and its cached state, and what
+    /// `retainedHistoryBytes` counted for it. For items whose source left the thread (a removed turn, an
+    /// item a rebuilt turn no longer uses). A parse still in flight lands nowhere: its bookkeeping is
+    /// gone (`parseOffMain`'s fence).
+    private func dropParse(_ key: ProseKey) {
+        invalidateParse(key)
+        thinkingCache[key] = nil
+        cacheBytes -= thinkingCosts.removeValue(forKey: key) ?? 0
+        proseCache[key] = nil
+        cacheBytes -= proseCosts.removeValue(forKey: key) ?? 0
+    }
+
+    /// Drops a call parse whose message left the thread, and what `retainedHistoryBytes` counted for it.
+    private func dropCall(_ entryID: String) {
+        callCache[entryID] = nil
+        cacheBytes -= callCosts.removeValue(forKey: entryID) ?? 0
+    }
+
     private func resetPresentationSession(_ value: NativeThreadSnapshot) {
         guard snapshot?.piSessionID != value.piSessionID || snapshot?.generation != value.generation else { return }
         picks.removeAll()
@@ -1702,9 +1743,11 @@ public final class NativeThreadStore {
         presentationCache = [:]
         thinkingCache = [:]
         proseCache = [:]
-        cacheBytes -= thinkingCosts.values.reduce(0, +) + proseCosts.values.reduce(0, +)
+        callCache = [:]
+        cacheBytes -= thinkingCosts.values.reduce(0, +) + proseCosts.values.reduce(0, +) + callCosts.values.reduce(0, +)
         thinkingCosts = [:]
         proseCosts = [:]
+        callCosts = [:]
         presentationDirty = 0
     }
 
@@ -1717,6 +1760,7 @@ public final class NativeThreadStore {
         proseRequests = [:]
         proseParsing = [:]
         proseKeysByTurn = [:]
+        callKeysByTurn = [:]
     }
 
     // MARK: Polling
