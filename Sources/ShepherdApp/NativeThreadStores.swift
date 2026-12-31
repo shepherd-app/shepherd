@@ -491,6 +491,20 @@ final class NativeThreadStores<Key: Hashable> {
     /// for a thread never shown has nothing to wake.
     func existing(for key: Key) -> NativeThreadStore? { stores[key] }
 
+    /// Aggregate transcript counts across mounted stores for local diagnostics correlation.
+    /// Numeric-only, O(stores) with O(1) per store (no history traversal); safe to call on
+    /// main once per sampling interval.
+    func aggregateTranscriptCounts() -> (threads: Int, rows: Int, messages: Int, retainedBytes: Int, cachedParses: Int) {
+        var rows = 0, messages = 0, retained = 0, parses = 0
+        for store in stores.values {
+            rows += store.rows.count
+            messages += store.messages.count
+            retained += store.retainedHistoryBytes
+            parses += store.cachedParseCount
+        }
+        return (stores.count, rows, messages, retained, parses)
+    }
+
     func prune(live: Set<Key>) {
         for key in Set(stores.keys).subtracting(live) { stores.removeValue(forKey: key)?.stop() }
         recent.removeAll { stores[$0] == nil }

@@ -78,6 +78,8 @@ final class ShepherdDiagnostics {
     @ObservationIgnored private var samples: [[String: Double]] = []
     @ObservationIgnored private var sampleCount = 0
     @ObservationIgnored private var lastAnomaly: [Failure: TimeInterval] = [:]
+    @ObservationIgnored private var guiSamplingTask: Task<Void, Never>?
+    @ObservationIgnored private var guiRecorder: GuiResourceEvidence.Recorder?
     private let traces = DiagnosticsTraces()
     private let telemetry: DiagnosticsTelemetry
 
@@ -163,8 +165,37 @@ final class ShepherdDiagnostics {
         options = sdk
         SentrySDK.start(options: sdk)
         isActive = SentrySDK.isEnabled
+        if isActive { guiRecorder = GuiResourceEvidence.Recorder(directory: directory) }
         record(.appStarted)
         if let resourceSampler, isActive { startSampling(resourceSampler) }
+    }
+
+    /// Local-only GUI process samples for the next sudden exit. Reuses the 60-second
+    /// sampling cadence and the opt-in gate; writes bounded numeric-only samples to the
+    /// active diagnostics cache directory, never to Sentry. The transcript provider runs
+    /// on main and must return aggregate counts only; process stats and file I/O run off
+    /// main and off the server queues. Safe to call once when the UI is ready; a second
+    /// call replaces the provider.
+    func startGuiSampling(transcriptCounts: @escaping @MainActor () -> [String: Double]) {
+        guard isActive, guiRecorder != nil else { return }
+        guiSamplingTask?.cancel()
+        guiSamplingTask = Task { [weak self] in
+            var budget = DiagnosticsSamplingBudget(startedAt: ProcessInfo.processInfo.systemUptime)
+            while !Task.isCancelled, self?.isActive == true, budget.take(at: ProcessInfo.processInfo.systemUptime) {
+                let transcript = await MainActor.run { transcriptCounts() }
+                guard !Task.isCancelled, self?.isActive == true else { return }
+                let sample = GuiResourceEvidence.sample(transcript: transcript)
+                await self?.recordGuiSample(sample)
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            }
+        }
+    }
+
+    /// Appends one GUI sample to the local cache file. Never touches Sentry, the gate,
+    /// or the scope: local evidence only, for reading after a sudden exit.
+    private func recordGuiSample(_ values: [String: Double]) async {
+        guard isActive, let recorder = guiRecorder else { return }
+        await recorder.append(values)
     }
 
     private func startSampling(_ sampler: @escaping @Sendable () async -> [String: Double]) {
@@ -247,6 +278,9 @@ final class ShepherdDiagnostics {
         envelopeContext?.revoke()
         samplingTask?.cancel()
         samplingTask = nil
+        guiSamplingTask?.cancel()
+        guiSamplingTask = nil
+        guiRecorder = nil
         pressureSource?.cancel()
         pressureSource = nil
         samples.removeAll()

@@ -132,6 +132,20 @@ public struct ShepherdMacApp: App {
                 }
                 // A paired device's Update this Mac: the host relays it here, where Sparkle runs.
                 AppUpdater.shared.connectRemoteUpdates(gate: .host { [weak vm] in (try? vm?.remoteHosts.thisMacHost()) ?? nil })
+                // Local-only GUI evidence for the next sudden exit: numeric samples in the
+                // diagnostics cache, never uploaded. Transcript counts are aggregates only.
+                ShepherdDiagnostics.shared.startGuiSampling { [weak vm] in
+                    guard let vm else { return [:] }
+                    let local = vm.threadStores.aggregateTranscriptCounts()
+                    let remote = vm.remoteThreadStores.aggregateTranscriptCounts()
+                    return [
+                        "gui.transcript_threads": Double(local.threads + remote.threads),
+                        "gui.transcript_rows": Double(local.rows + remote.rows),
+                        "gui.transcript_messages": Double(local.messages + remote.messages),
+                        "gui.transcript_retained_bytes": Double(local.retainedBytes + remote.retainedBytes),
+                        "gui.transcript_cached_parses": Double(local.cachedParses + remote.cachedParses)
+                    ]
+                }
                 return vm
             },
             failed: { error in
