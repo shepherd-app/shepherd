@@ -241,4 +241,465 @@ struct WorkReportPresentationTests {
         #expect(delivered().map(\.id) == [batch.id.uuidString])
         #expect(delivered().first?.workReports.map(\.id) == sent.workReports.map(\.id) && store.workReports.open == [report.id])
     }
+
+    // MARK: Resolved escalations (W574)
+
+    static let w574Title = "Bound SQLite log growth and compare indexed versus direct search"
+    static let w574Missing = "Thread kept: The final reply could not be verified. Inspect the worker thread."
+
+    static func w574Lead(at now: Date) throws -> (OrchestratorLead, AgentID) {
+        var lead = OrchestratorLead()
+        let space = SpaceID()
+        let draft = OrchestratorWork.Draft(title: w574Title, brief: "Compare indexed versus direct search.", kind: .research, spaceID: space)
+        let id = try lead.add(draft, at: now)
+        let thread = AgentID()
+        let claimed = lead.claim(id, thread: thread, branch: nil, at: now)
+        #expect(claimed)
+        let started = lead.started(id, thread: thread, model: nil)
+        #expect(started)
+        return (lead, thread)
+    }
+
+    static func w574Report(thread: AgentID) -> NativeWorkReport {
+        NativeWorkReport(work: 1, title: w574Title, status: .needsYou, body: w574Missing,
+                         threadID: thread, pullRequestNumber: nil, clippedSummary: nil)
+    }
+
+    /// W574 actual: research done with a retention problem, delivered, read from the file,
+    /// then explicitly deleted on the person's cleanup request. No finish/settle ran, so the
+    /// detail still names the retention problem and the card stays loud. Done alone never
+    /// resolves, and an explicit deletion alone never proves the results came back.
+    @Test func w574StaysLoudUntilTheLeadHandlesIt() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        var (lead, thread) = try Self.w574Lead(at: t0)
+        let ended = lead.turnEnded(thread, text: nil, pullRequest: nil, at: t1)
+        #expect(ended)
+        #expect(lead[1]?.state == .done)
+        #expect(lead[1]?.detail == Self.w574Missing)
+        #expect(lead[1]?.retirementIssue == Self.w574Missing)
+        #expect(lead.resolvedThrough[1] == nil)
+        let report = Self.w574Report(thread: thread)
+        #expect(report.previewLine.contains("Inspect the worker thread"))
+        let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+        lead.threadGone(thread, at: t1.addingTimeInterval(10))
+        #expect(lead[1]?.threadID == nil)
+        #expect(lead[1]?.state == .done)
+        #expect(lead[1]?.detail == Self.w574Missing)
+        #expect(lead[1]?.retirementIssue == Self.w574Missing)
+        #expect(lead.resolvedThrough[1] == nil)
+        #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+    }
+
+    /// W574 acknowledgement: already done with its retention detail, thread already deleted.
+    /// An explicit finish (settle done with the recovery note) records handling; the saved
+    /// card goes quiet and stays quiet, while the retention issue and the report's words
+    /// are unchanged. This is the precise path to acknowledge the real W574.
+    @Test func w574QuietsOnceHandledAndStaysQuiet() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        var (lead, thread) = try Self.w574Lead(at: t0)
+        let ended = lead.turnEnded(thread, text: nil, pullRequest: nil, at: t1)
+        #expect(ended)
+        let report = Self.w574Report(thread: thread)
+        let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        lead.threadGone(thread, at: t1.addingTimeInterval(10))
+        #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+        try lead.settle(1, .done, note: "Recovered benchmarks from worker file; final reply stays unverified.", at: t2)
+        #expect(lead[1]?.threadID == nil)
+        #expect(lead[1]?.retirementIssue == Self.w574Missing)
+        #expect(nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+        #expect(report.body == Self.w574Missing)
+    }
+
+    /// Ordinary returns, waiting work and live escalations never read as resolved.
+    @Test func unresolvedControlsStayLoud() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        var (lead, thread) = try Self.w574Lead(at: t0)
+        let ended = lead.turnEnded(thread, text: nil, pullRequest: nil, at: t1)
+        #expect(ended)
+        let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        let finished = NativeWorkReport(work: 1, title: Self.w574Title, status: .finished, body: "All benchmarks ran.",
+                                        threadID: thread, pullRequestNumber: nil, clippedSummary: nil)
+        #expect(!nativeWorkReportIsResolved(finished, sentAt: deliveredAt, in: lead))
+        #expect(!nativeWorkReportIsResolved(Self.w574Report(thread: thread), sentAt: nil, in: lead))
+        #expect(!nativeWorkReportIsResolved(Self.w574Report(thread: thread), sentAt: deliveredAt, in: nil))
+        var failedLead = OrchestratorLead()
+        let space = SpaceID()
+        let draft = OrchestratorWork.Draft(title: "Ship it", brief: "Do it", kind: .change, spaceID: space)
+        let id = try failedLead.add(draft, at: t0)
+        let worker = AgentID()
+        let failedClaimed = failedLead.claim(id, thread: worker, branch: "work", at: t0)
+        #expect(failedClaimed)
+        let failedStarted = failedLead.started(id, thread: worker, model: nil)
+        #expect(failedStarted)
+        failedLead.turnFailed(worker, "The provider was overloaded.", at: t1)
+        let failed = NativeWorkReport(work: id, title: "Ship it", status: .failed, body: "The provider was overloaded.",
+                                      threadID: worker, pullRequestNumber: nil, clippedSummary: nil)
+        #expect(!nativeWorkReportIsResolved(failed, sentAt: deliveredAt, in: failedLead))
+        var quietLead = OrchestratorLead()
+        let qid = try quietLead.add(draft, at: t0)
+        let qworker = AgentID()
+        let quietClaimed = quietLead.claim(qid, thread: qworker, branch: "work", at: t0)
+        #expect(quietClaimed)
+        let quietStarted = quietLead.started(qid, thread: qworker, model: nil)
+        #expect(quietStarted)
+        quietLead.quiet(qworker, minutes: 21, at: t1)
+        let quiet = NativeWorkReport(work: qid, title: "Ship it", status: .quiet, body: "No activity for 21 minutes.",
+                                     threadID: qworker, pullRequestNumber: nil, clippedSummary: nil)
+        #expect(!nativeWorkReportIsResolved(quiet, sentAt: deliveredAt, in: quietLead))
+    }
+
+    /// A newer escalation stays loud while the handled one stays quiet; handling never
+    /// quiets a delivery that came after it.
+    @Test func repeatedEscalationKeepsOnlyTheNewestLoud() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        let t3 = t0.addingTimeInterval(180)
+        var (lead, thread) = try Self.w574Lead(at: t0)
+        let firstEnded = lead.turnEnded(thread, text: nil, pullRequest: nil, at: t1)
+        #expect(firstEnded)
+        let first = Self.w574Report(thread: thread)
+        let firstAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        try lead.settle(1, .done, note: "Recovered: indexed 8ms, direct 41ms.", at: t2)
+        #expect(nativeWorkReportIsResolved(first, sentAt: firstAt, in: lead))
+        try lead.resumed(1, at: t2.addingTimeInterval(5))
+        lead.needsPerson(thread, "Which retention window should I keep?", tellLead: true, at: t3)
+        let second = NativeWorkReport(work: 1, title: Self.w574Title, status: .needsYou, body: "Which retention window should I keep?",
+                                      threadID: thread, pullRequestNumber: nil, clippedSummary: nil)
+        let secondAt = t3.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        #expect(nativeWorkReportIsResolved(first, sentAt: firstAt, in: lead))
+        #expect(!nativeWorkReportIsResolved(second, sentAt: secondAt, in: lead))
+    }
+
+    /// The quiet state survives a restart: the persisted lead decodes with its handling
+    /// index, and the saved card resolves the same from the restored delivery time.
+    @Test func resolutionReplaysAfterRestart() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        var (lead, thread) = try Self.w574Lead(at: t0)
+        let replayEnded = lead.turnEnded(thread, text: nil, pullRequest: nil, at: t1)
+        #expect(replayEnded)
+        let report = Self.w574Report(thread: thread)
+        let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        try lead.settle(1, .done, note: "Recovered: indexed 8ms, direct 41ms.", at: t2)
+        lead.threadGone(thread, at: t2.addingTimeInterval(5))
+        let restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: restored))
+        #expect(restored.resolvedThrough[1] == lead.resolvedThrough[1])
+        let legacy = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(OrchestratorLead()))
+        #expect(legacy.resolvedThrough.isEmpty)
+    }
+
+    /// Explicitly clearing settled history quiets its cards; a merely missing record never does.
+    @Test func clearedHistoryQuietsWhileAMissingRecordDoesNot() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        let t3 = t0.addingTimeInterval(180)
+        var (lead, thread) = try Self.w574Lead(at: t0)
+        let clearedEnded = lead.turnEnded(thread, text: nil, pullRequest: nil, at: t1)
+        #expect(clearedEnded)
+        try lead.settle(1, .done, note: "Landed.", at: t2)
+        let cleared = lead.clearPastWork(at: t3)
+        #expect(cleared == 1)
+        #expect(lead[1] == nil)
+        let report = Self.w574Report(thread: thread)
+        let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        #expect(nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+        let trimmed = OrchestratorLead()
+        #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: trimmed))
+    }
+
+    /// Clearing after the thread was already deleted still quiets: the explicit clear
+    /// records handling even though no thread remains to name.
+    @Test func clearingAfterDeletionQuietsWithoutAThread() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t3 = t0.addingTimeInterval(180)
+        var (lead, thread) = try Self.w574Lead(at: t0)
+        let ended = lead.turnEnded(thread, text: nil, pullRequest: nil, at: t1)
+        #expect(ended)
+        lead.updates.removeAll()
+        lead.threadGone(thread, at: t1.addingTimeInterval(10))
+        let report = Self.w574Report(thread: thread)
+        let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+        let cleared = lead.clearPastWork(at: t3)
+        #expect(cleared == 1)
+        #expect(lead[1] == nil)
+        #expect(lead.clearedThreads.isEmpty)
+        #expect(nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+    }
+
+    /// Unrelated movement never hides an outstanding unverified report: a branch rename
+    /// for the same work, or settling another piece of work, leaves the card loud.
+    /// The fenced body also pins the fallback to the stored detail, not the preview line.
+    @Test func unrelatedUpdatesCannotHideAnOutstandingReport() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        var lead = OrchestratorLead()
+        let space = SpaceID()
+        let draft = OrchestratorWork.Draft(title: "Ship it", brief: "Do it", kind: .change, spaceID: space)
+        let id = try lead.add(draft, at: t0)
+        let worker = AgentID()
+        let claimed = lead.claim(id, thread: worker, branch: "work", at: t0)
+        #expect(claimed)
+        let started = lead.started(id, thread: worker, model: nil)
+        #expect(started)
+        let body = "```\nWhich retention window should I keep?\n```"
+        lead.needsPerson(worker, body, tellLead: true, at: t1)
+        let report = NativeWorkReport(work: id, title: "Ship it", status: .needsYou, body: body,
+                                      threadID: worker, pullRequestNumber: nil, clippedSummary: nil)
+        #expect(report.previewLine != OrchestratorWork.firstLine(body))
+        let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+        lead.reconcileBranch(worker, to: "work-renamed", at: t2)
+        #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+        let other = OrchestratorWork.Draft(title: "Other", brief: "Other", kind: .research, spaceID: space)
+        let otherID = try lead.add(other, at: t2)
+        let otherThread = AgentID()
+        let otherClaimed = lead.claim(otherID, thread: otherThread, branch: nil, at: t2)
+        #expect(otherClaimed)
+        let otherStarted = lead.started(otherID, thread: otherThread, model: nil)
+        #expect(otherStarted)
+        let otherEnded = lead.turnEnded(otherThread, text: "Other results.", pullRequest: nil, at: t2.addingTimeInterval(5))
+        #expect(otherEnded)
+        try lead.settle(otherID, .done, note: "Other landed.", at: t2.addingTimeInterval(10))
+        #expect(lead.resolvedThrough[otherID] != nil)
+        #expect(lead.resolvedThrough[id] == nil)
+        #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+    }
+
+    /// Pre-upgrade handling without the index still quiets through the work's own
+    /// movement: resumed past the delivery with its detail changed.
+    @Test func preUpgradeHandlingFallsBackToWorkMovement() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        var (lead, thread) = try Self.w574Lead(at: t0)
+        let ended = lead.turnEnded(thread, text: nil, pullRequest: nil, at: t1)
+        #expect(ended)
+        let report = Self.w574Report(thread: thread)
+        let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        try lead.resumed(1, at: t2)
+        lead.resolvedThrough.removeValue(forKey: 1)
+        #expect(nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+    }
+
+    /// An acknowledgement survives the automatic trim: the row goes but handling stays,
+    /// so the saved card never goes loud again.
+    @Test func acknowledgementSurvivesTrim() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var lead = OrchestratorLead()
+        let space = SpaceID()
+        var firstThread = AgentID()
+        for n in 1...61 {
+            let draft = OrchestratorWork.Draft(title: "Research \(n)", brief: "Go", kind: .research, spaceID: space)
+            let id = try lead.add(draft, at: t0.addingTimeInterval(Double(n)))
+            let thread = AgentID()
+            if n == 1 { firstThread = thread }
+            let claimed = lead.claim(id, thread: thread, branch: nil, at: t0.addingTimeInterval(Double(n)))
+            #expect(claimed)
+            let started = lead.started(id, thread: thread, model: nil)
+            #expect(started)
+            if n == 1 {
+                let ended = lead.turnEnded(thread, text: nil, pullRequest: nil, at: t0.addingTimeInterval(120))
+                #expect(ended)
+            } else {
+                let ended = lead.turnEnded(thread, text: "Results \(n).", pullRequest: nil, at: t0.addingTimeInterval(Double(n)))
+                #expect(ended)
+            }
+            lead.threadGone(thread, at: t0.addingTimeInterval(Double(n) + 5))
+        }
+        let report = NativeWorkReport(work: 1, title: "Research 1", status: .needsYou, body: Self.w574Missing,
+                                      threadID: firstThread, pullRequestNumber: nil, clippedSummary: nil)
+        let deliveredAt = t0.addingTimeInterval(125).timeIntervalSince1970 * 1000
+        #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+        try lead.settle(1, .done, note: "Acknowledged after trim pressure.", at: t0.addingTimeInterval(300))
+        #expect(lead[1] == nil)
+        #expect(lead.resolvedThrough[1] != nil)
+        #expect(nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+    }
+
+    /// F1: deleting open work stops it with a changed detail, but that absence never
+    /// handles a prior needs-you, failed or stuck card. All three stay loud.
+    @Test func openDeletionNeverResolvesItsEscalations() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        let space = SpaceID()
+        for status in [OrchestratorUpdate.Kind.needsYou, .failed, .quiet] {
+            var lead = OrchestratorLead()
+            let draft = OrchestratorWork.Draft(title: "Ship \(status)", brief: "Go", kind: .change, spaceID: space)
+            let id = try lead.add(draft, at: t0)
+            let worker = AgentID()
+            let claimed = lead.claim(id, thread: worker, branch: "work", at: t0)
+            #expect(claimed)
+            let started = lead.started(id, thread: worker, model: nil)
+            #expect(started)
+            let body: String
+            switch status {
+            case .needsYou:
+                body = "Which retention window should I keep?"
+                lead.needsPerson(worker, body, tellLead: true, at: t1)
+            case .failed:
+                body = "The provider was overloaded."
+                lead.turnFailed(worker, body, at: t1)
+            case .quiet:
+                body = "No activity for 21 minutes."
+                lead.quiet(worker, minutes: 21, at: t1)
+            case .finished: body = "unreachable"
+            }
+            let report = NativeWorkReport(work: id, title: "Ship \(status)", status: status, body: body,
+                                          threadID: worker, pullRequestNumber: nil, clippedSummary: nil)
+            let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+            #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+            lead.threadGone(worker, at: t2)
+            #expect(lead[id]?.state == .stopped)
+            #expect(lead[id]?.detail == OrchestratorWork.deletedDetail)
+            #expect(lead.resolvedThrough[id] == nil)
+            #expect(!nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+        }
+    }
+
+    /// F2: an invalidation rewrites the row and tells a new failure, but it never handles
+    /// the prior escalation. The previous card and the new failed card both stay loud.
+    @Test func invalidationKeepsPreviousAndNewerAlertsLoud() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        var lead = OrchestratorLead()
+        let space = SpaceID()
+        let draft = OrchestratorWork.Draft(title: "Ship it", brief: "Go", kind: .change, spaceID: space)
+        let id = try lead.add(draft, at: t0)
+        let worker = AgentID()
+        let claimed = lead.claim(id, thread: worker, branch: "work", at: t0)
+        #expect(claimed)
+        let started = lead.started(id, thread: worker, model: nil)
+        #expect(started)
+        let priorBody = "Which retention window should I keep?"
+        lead.needsPerson(worker, priorBody, tellLead: true, at: t1)
+        let prior = NativeWorkReport(work: id, title: "Ship it", status: .needsYou, body: priorBody,
+                                     threadID: worker, pullRequestNumber: nil, clippedSummary: nil)
+        let priorAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        #expect(!nativeWorkReportIsResolved(prior, sentAt: priorAt, in: lead))
+        lead.commitVerified(worker, commit: String(repeating: "a", count: 40))
+        lead.invalidateCommit(worker, at: t2)
+        #expect(lead[id]?.detail == OrchestratorWork.invalidatedDetail)
+        #expect(lead.resolvedThrough[id] == nil)
+        #expect(!nativeWorkReportIsResolved(prior, sentAt: priorAt, in: lead))
+        let newer = NativeWorkReport(work: id, title: "Ship it", status: .failed,
+                                     body: "W\(id) no longer has its verified commit on its branch.",
+                                     threadID: worker, pullRequestNumber: nil, clippedSummary: nil)
+        let newerAt = t2.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        #expect(!nativeWorkReportIsResolved(newer, sentAt: newerAt, in: lead))
+    }
+
+    /// Actual W574 shape, without new fields and without pinning the ID or note: done
+    /// with an old-host finish note, the original retention issue still present, thread
+    /// already deleted. The legacy fallback still reads the deliberate acknowledgement.
+    @Test func w574DoneShapeResolvesWithoutNewFields() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        var lead = OrchestratorLead()
+        let space = SpaceID()
+        let draft = OrchestratorWork.Draft(title: Self.w574Title, brief: "Compare indexed versus direct search.",
+                                           kind: .research, spaceID: space)
+        let id = try lead.add(draft, at: t0)
+        let worker = AgentID()
+        let claimed = lead.claim(id, thread: worker, branch: nil, at: t0)
+        #expect(claimed)
+        let started = lead.started(id, thread: worker, model: nil)
+        #expect(started)
+        let ended = lead.turnEnded(worker, text: nil, pullRequest: nil, at: t1)
+        #expect(ended)
+        lead.threadGone(worker, at: t1.addingTimeInterval(10))
+        let note = "Recovered results from output file. All checks preserved. Final reply remains unverified."
+        try lead.settle(id, .done, note: note, at: t2)
+        #expect(lead[id]?.state == .done)
+        #expect(lead[id]?.threadID == nil)
+        #expect(lead[id]?.retirementIssue == Self.w574Missing)
+        lead.resolvedThrough.removeValue(forKey: id)
+        let report = NativeWorkReport(work: id, title: Self.w574Title, status: .needsYou, body: Self.w574Missing,
+                                      threadID: worker, pullRequestNumber: nil, clippedSummary: nil)
+        let deliveredAt = t1.addingTimeInterval(5).timeIntervalSince1970 * 1000
+        #expect(nativeWorkReportIsResolved(report, sentAt: deliveredAt, in: lead))
+    }
+
+    /// F3: handling is bounded to the newest entries. Eviction never hides a pending
+    /// issue; at worst a very old handled card goes loud again.
+    @Test func handlingIndexIsBoundedAndEvictionNeverHidesPending() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var lead = OrchestratorLead()
+        let space = SpaceID()
+        let limit = OrchestratorLead.resolvedThroughLimit
+        #expect(limit == 200)
+        let firstDraft = OrchestratorWork.Draft(title: "Work 1", brief: "Go", kind: .research, spaceID: space)
+        let firstID = try lead.add(firstDraft, at: t0)
+        let firstThread = AgentID()
+        let firstClaimed = lead.claim(firstID, thread: firstThread, branch: nil, at: t0)
+        #expect(firstClaimed)
+        let firstStarted = lead.started(firstID, thread: firstThread, model: nil)
+        #expect(firstStarted)
+        let firstEnded = lead.turnEnded(firstThread, text: nil, pullRequest: nil, at: t0.addingTimeInterval(60))
+        #expect(firstEnded)
+        try lead.settle(firstID, .done, note: "First handled.", at: t0.addingTimeInterval(120))
+        for n in 2...(limit + 20) {
+            let draft = OrchestratorWork.Draft(title: "Work \(n)", brief: "Go", kind: .research, spaceID: space)
+            let at = t0.addingTimeInterval(1_000 + Double(n))
+            let id = try lead.add(draft, at: at)
+            let thread = AgentID()
+            let claimed = lead.claim(id, thread: thread, branch: nil, at: at)
+            #expect(claimed)
+            let started = lead.started(id, thread: thread, model: nil)
+            #expect(started)
+            let ended = lead.turnEnded(thread, text: "Results \(n).", pullRequest: nil, at: at)
+            #expect(ended)
+        }
+        #expect(lead.resolvedThrough.count <= limit)
+        #expect(lead.resolvedThrough[firstID] == nil)
+        let newestID = limit + 20
+        #expect(lead.resolvedThrough[newestID] != nil)
+        let pendingBody = "Which window should stay?"
+        let pendingReport = NativeWorkReport(work: newestID, title: "Work \(newestID)", status: .needsYou, body: pendingBody,
+                                             threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let handledAt = lead.resolvedThrough[newestID]?.timeIntervalSince1970 ?? 0
+        let pendingAt = (handledAt * 1000) + 5_000
+        #expect(!nativeWorkReportIsResolved(pendingReport, sentAt: pendingAt, in: lead))
+    }
+
+    /// F3 replay: the bound survives a restart, keeping the newest handling.
+    @Test func boundedHandlingReplaysAfterRestart() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var lead = OrchestratorLead()
+        let space = SpaceID()
+        let limit = OrchestratorLead.resolvedThroughLimit
+        for n in 1...(limit + 10) {
+            let draft = OrchestratorWork.Draft(title: "Work \(n)", brief: "Go", kind: .research, spaceID: space)
+            let at = t0.addingTimeInterval(Double(n))
+            let id = try lead.add(draft, at: at)
+            let thread = AgentID()
+            let claimed = lead.claim(id, thread: thread, branch: nil, at: at)
+            #expect(claimed)
+            let started = lead.started(id, thread: thread, model: nil)
+            #expect(started)
+            let ended = lead.turnEnded(thread, text: "Results \(n).", pullRequest: nil, at: at)
+            #expect(ended)
+        }
+        #expect(lead.resolvedThrough.count <= limit)
+        let restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(restored.resolvedThrough.count <= limit)
+        #expect(restored.resolvedThrough == lead.resolvedThrough)
+        let newestID = limit + 10
+        #expect(restored.resolvedThrough[newestID] != nil)
+        #expect(restored.resolvedThrough[1] == nil)
+    }
 }

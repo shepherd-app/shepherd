@@ -28,8 +28,10 @@ public enum SHWorkReportMetrics {
 }
 
 /// How a thread's turn ended, in the word and the glyph its row wears.
+/// Resolved is a handled escalation (needs you, failed, may be stuck) the lead has since
+/// moved past: quiet, with no action text, while the open report keeps its original words.
 public enum SHWorkReportStatus: Sendable, CaseIterable {
-    case finished, failed, needsYou, quiet
+    case finished, failed, needsYou, quiet, resolved
 
     public var word: String {
         switch self {
@@ -37,6 +39,7 @@ public enum SHWorkReportStatus: Sendable, CaseIterable {
         case .failed: "Failed"
         case .needsYou: "Needs you"
         case .quiet: "May be stuck"
+        case .resolved: "Resolved"
         }
     }
 
@@ -46,12 +49,13 @@ public enum SHWorkReportStatus: Sendable, CaseIterable {
         case .failed: "xmark"
         case .needsYou: "exclamationmark"
         case .quiet: "clock"
+        case .resolved: SHGlyph.resolved.symbolName
         }
     }
 
     @MainActor var color: Color {
         switch self {
-        case .finished, .quiet: Color.sh.textSecondary
+        case .finished, .quiet, .resolved: Color.sh.textSecondary
         case .failed: AgentState.failed.textColor
         case .needsYou: AgentState.attention.textColor
         }

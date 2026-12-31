@@ -66,7 +66,7 @@ let package = Package(
         // SwiftUI views the Mac app and the iPhone and iPad client both draw from the app's models (ShepherdUI knows none of them).
         .target(
             name: "ShepherdViews",
-            dependencies: ["ShepherdProtocol", "ShepherdRemote", .product(name: "ShepherdUI", package: "ShepherdUI")],
+            dependencies: ["ShepherdCore", "ShepherdProtocol", "ShepherdRemote", .product(name: "ShepherdUI", package: "ShepherdUI")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         // The pty child side (fork → exec) in C: nothing in Swift may run between fork and exec.
