@@ -79,4 +79,33 @@ struct GuiResourceEvidenceTests {
         await missing.append(["gui.uptime_seconds": 2])
         #expect(!FileManager.default.fileExists(atPath: gone.path))
     }
+
+    @Test func recordSamplesTheProcessOnTheRecorder() async throws {
+        let dir = try makeScratchDirectory("gui-evidence")
+        let recorder = GuiResourceEvidence.Recorder(directory: dir)
+        await recorder.record(transcript: ["gui.transcript_rows": 4])
+        let samples = await recorder.read()
+        #expect(samples.count == 1)
+        #expect(samples.first?["gui.transcript_rows"] == 4)
+        #expect((samples.first?["gui.footprint_bytes"] ?? 0) > 0)
+        #expect((samples.first?["gui.vm_region_count"] ?? 0) > 0)
+    }
+
+    @Test func oversizedFilesAreRefusedWithoutLoading() async throws {
+        let dir = try makeScratchDirectory("gui-evidence")
+        let file = dir.appendingPathComponent(GuiResourceEvidence.fileName)
+        try Data(repeating: 0x5b, count: GuiResourceEvidence.maxBytes + 1).write(to: file)
+        let recorder = GuiResourceEvidence.Recorder(directory: dir)
+        #expect(await recorder.read().isEmpty)
+    }
+
+    @Test func samplingOverheadStaysBounded() {
+        let clock = ContinuousClock()
+        let iterations = 100
+        let elapsed = clock.measure {
+            for _ in 0..<iterations { _ = GuiResourceEvidence.sample() }
+        }
+        let average = elapsed / iterations
+        #expect(average < .milliseconds(50), "one sample took \(average), expected microseconds")
+    }
 }

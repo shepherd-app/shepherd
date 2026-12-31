@@ -172,30 +172,30 @@ final class ShepherdDiagnostics {
 
     /// Local-only GUI process samples for the next sudden exit. Reuses the 60-second
     /// sampling cadence and the opt-in gate; writes bounded numeric-only samples to the
-    /// active diagnostics cache directory, never to Sentry. The transcript provider runs
-    /// on main and must return aggregate counts only; process stats and file I/O run off
-    /// main and off the server queues. Safe to call once when the UI is ready; a second
-    /// call replaces the provider.
+    /// active diagnostics cache directory, never to Sentry. The loop is detached: only
+    /// the cheap transcript counts run on main, while the process syscalls and file I/O
+    /// run on the recorder's executor, off main and off the server queues. Safe to call
+    /// once when the UI is ready; a second call replaces the provider.
     func startGuiSampling(transcriptCounts: @escaping @MainActor () -> [String: Double]) {
         guard isActive, guiRecorder != nil else { return }
         guiSamplingTask?.cancel()
-        guiSamplingTask = Task { [weak self] in
+        guiSamplingTask = Task.detached { [weak self] in
             var budget = DiagnosticsSamplingBudget(startedAt: ProcessInfo.processInfo.systemUptime)
-            while !Task.isCancelled, self?.isActive == true, budget.take(at: ProcessInfo.processInfo.systemUptime) {
+            while !Task.isCancelled, await self?.isActive == true, budget.take(at: ProcessInfo.processInfo.systemUptime) {
                 let transcript = await MainActor.run { transcriptCounts() }
-                guard !Task.isCancelled, self?.isActive == true else { return }
-                let sample = GuiResourceEvidence.sample(transcript: transcript)
-                await self?.recordGuiSample(sample)
+                guard !Task.isCancelled, await self?.isActive == true else { return }
+                await self?.recordGuiSample(transcript: transcript)
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
             }
         }
     }
 
-    /// Appends one GUI sample to the local cache file. Never touches Sentry, the gate,
-    /// or the scope: local evidence only, for reading after a sudden exit.
-    private func recordGuiSample(_ values: [String: Double]) async {
+    /// Samples the GUI process and appends one record to the local cache file. The
+    /// syscalls run on the recorder's executor, never on main. Never touches Sentry,
+    /// the gate, or the scope: local evidence only, for reading after a sudden exit.
+    private func recordGuiSample(transcript: [String: Double]) async {
         guard isActive, let recorder = guiRecorder else { return }
-        await recorder.append(values)
+        await recorder.record(transcript: transcript)
     }
 
     private func startSampling(_ sampler: @escaping @Sendable () async -> [String: Double]) {

@@ -57,9 +57,10 @@ enum GuiResourceEvidence {
         return sanitized(values)
     }
 
-    /// Bounded local persistence. Reads the existing file, appends one sample, keeps the
-    /// last `maxSamples`, and writes atomically so a sudden exit leaves the previous file
-    /// or the new one, never a partial write. Runs off main; never touches Sentry.
+    /// Bounded local persistence. Samples the process and appends one record, keeping
+    /// the last `maxSamples`, and writes atomically so a sudden exit leaves the previous
+    /// file or the new one, never a partial write. Every method runs on the actor's
+    /// executor, off main and off the server queues; never touches Sentry.
     actor Recorder {
         private let directory: URL
         private let fileName: String
@@ -76,10 +77,20 @@ enum GuiResourceEvidence {
 
         var fileURL: URL { directory.appendingPathComponent(fileName) }
 
+        /// Samples the process on this executor and appends the record. The caller
+        /// supplies aggregate transcript counts (cheap, taken on main); the syscalls
+        /// and file I/O here never run on main.
+        func record(transcript: [String: Double] = [:]) {
+            store(GuiResourceEvidence.sample(transcript: transcript))
+        }
+
         /// Appends one sanitized sample. Drops the write when the directory is gone
         /// (opt-out removed the cache) rather than recreating storage.
         func append(_ sample: [String: Double]) {
-            let sample = GuiResourceEvidence.sanitized(sample)
+            store(GuiResourceEvidence.sanitized(sample))
+        }
+
+        private func store(_ sample: [String: Double]) {
             guard !sample.isEmpty else { return }
             var samples = read()
             samples.append(sample)
@@ -92,9 +103,13 @@ enum GuiResourceEvidence {
             try? data.write(to: fileURL, options: .atomic)
         }
 
-        /// The samples on disk, sanitized and bounded. Empty when the file is missing
-        /// or unreadable; never throws.
+        /// The samples on disk, sanitized and bounded. The file size is checked before
+        /// loading so a swollen file never allocates past the bound (the post-load check
+        /// below stays as a backstop for a file that grows mid-read). Empty when the
+        /// file is missing or unreadable; never throws.
         func read() -> [[String: Double]] {
+            if let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.intValue,
+               size > maxBytes { return [] }
             guard let data = try? Data(contentsOf: fileURL),
                   data.count <= maxBytes,
                   let json = try? JSONSerialization.jsonObject(with: data),
