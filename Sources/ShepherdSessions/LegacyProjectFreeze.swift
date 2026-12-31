@@ -45,8 +45,9 @@ struct LegacyProjectFreeze: @unchecked Sendable {
     }
 
     /// Whether a successfully decoded `ShepherdState` still needs `split(_:)`: either it carries
-    /// legacy records, or `\u` escapes in `rawData` could disguise an unmodelled marker key such
-    /// as `retiredProjectRetention`.
+    /// legacy records, or raw bytes cannot be trusted by the UTF-8 marker fast path (`\u` escapes
+    /// could disguise an unmodelled marker key such as `retiredProjectRetention`, and any NUL byte
+    /// indicates a non-UTF-8 encoding such as UTF-16/UTF-32).
     static func needsSplit(_ state: ShepherdState, rawData: Data) -> Bool {
         !state.projects.isEmpty
             || !state.projectExecutions.isEmpty
@@ -54,6 +55,14 @@ struct LegacyProjectFreeze: @unchecked Sendable {
             || state.automations.contains(where: { $0.projectID != nil })
             || state.agents.contains(where: { $0.coordinatorFor != nil || $0.projectWorkerFor != nil || $0.executionFor != nil })
             || rawData.range(of: unicodeEscapeBytes) != nil
+            || containsNUL(rawData)
+    }
+
+    private static func containsNUL(_ data: Data) -> Bool {
+        data.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress, !buffer.isEmpty else { return false }
+            return memchr(base, 0, buffer.count) != nil
+        }
     }
 
     /// Top-level fields the active model does not know (and the ones it ignores), kept as they were.
