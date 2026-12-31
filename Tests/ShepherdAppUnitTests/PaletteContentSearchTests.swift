@@ -229,6 +229,77 @@ struct PaletteContentSearchTests {
         #expect(KestrelSessionFile.snippet(for: "armadillo", transcript: file) == "an armadillo from long ago")
     }
 
+    @Test func directoryDeduplicationUsesExactUTF8BytesDistinguishingNFCAndNFD() async throws {
+        let root = try makeScratchDirectory("palette-utf8-bytes")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let nfcDir = root.appendingPathComponent("dir-nfc", isDirectory: true)
+        let nfdDir = root.appendingPathComponent("dir-nfd", isDirectory: true)
+        try FileManager.default.createDirectory(at: nfcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: nfdDir, withIntermediateDirectories: true)
+
+        let nfcCwd = "/work/caf\u{00E9}"
+        let nfdCwd = "/work/cafe\u{0301}"
+        #expect(nfcCwd == nfdCwd, "Swift String equates NFC and NFD")
+        #expect(Data(nfcCwd.utf8) != Data(nfdCwd.utf8), "raw UTF-8 bytes differ")
+
+        let a1 = AgentID(), a2 = AgentID(), a3 = AgentID()
+        let lineNFC = #"{"type":"message","message":{"role":"user","content":"match from nfc directory"}}"# + "\n"
+        let lineNFD = #"{"type":"message","message":{"role":"user","content":"match from nfd directory"}}"# + "\n"
+        try Data(lineNFC.utf8).write(to: nfcDir.appendingPathComponent("2026-12-01_s1.jsonl"))
+        try Data(lineNFD.utf8).write(to: nfdDir.appendingPathComponent("2026-12-01_s2.jsonl"))
+        try Data(lineNFC.utf8).write(to: nfcDir.appendingPathComponent("2026-12-01_s3.jsonl"))
+
+        let resolvedBytes = Locked<[Data]>([])
+        let matches = await PaletteContentSearch.search(
+            query: "match from",
+            agents: [(a1, "s1", nfcCwd), (a2, "s2", nfdCwd), (a3, "s3", nfcCwd)],
+            sessionsRoot: root,
+            resolveDirectory: { cwd, _ in
+                let bytes = Data(cwd.utf8)
+                resolvedBytes.withValue { $0.append(bytes) }
+                return bytes == Data(nfcCwd.utf8) ? nfcDir : nfdDir
+            }
+        )
+        #expect(resolvedBytes.current == [Data(nfcCwd.utf8), Data(nfdCwd.utf8)],
+                "distinct UTF-8 bytes resolve separately; identical bytes reuse cached resolution")
+        #expect(matches.map(\.agentID) == [a1, a2, a3])
+        #expect(matches.map(\.snippet) == ["match from nfc directory", "match from nfd directory", "match from nfc directory"])
+    }
+
+    @Test func asciiQueriesMatchUnicodeCaseAndLigatureFoldingsAcrossMixedLines() throws {
+        let lines = [
+            #"{"type":"message","message":{"role":"user","content":"Old ascii strasse line"}}"#,
+            #"{"type":"message","message":{"role":"assistant","content":"Meet at Friedrichstraße tomorrow"}}"#,
+            #"{"type":"message","message":{"role":"user","content":"Temperature is 300 Kelvin today"}}"#,
+            #"{"type":"message","message":{"role":"assistant","content":"Check the ﬁle header carefully"}}"#,
+        ].joined(separator: "\n") + "\n"
+
+        #expect(snippet("STRASSE", in: lines) == "Meet at Friedrichstraße tomorrow", "newest Unicode match wins over older ASCII line")
+        #expect(snippet("kelvin", in: lines) == "Temperature is 300 Kelvin today")
+        #expect(snippet("file", in: lines) == "Check the ﬁle header carefully")
+    }
+
+    @Test func parallelSearchPreservesAgentOrderAndMixedQueries() async throws {
+        let root = try makeScratchDirectory("palette-parallel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = PiSessionFile.projectDirectory(forCwd: "/work", sessionsRoot: root)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var targets: [(id: AgentID, piSessionID: String, cwd: String)] = []
+        for i in 0..<12 {
+            let id = AgentID()
+            let sid = "sess-\(i)"
+            targets.append((id, sid, "/work"))
+            let body = i % 2 == 0 ? "Order check needle-\(i) café" : "Unrelated text \(i)"
+            let line = #"{"type":"message","message":{"role":"user","content":\#(try jsonString(body))}}"# + "\n"
+            try Data(line.utf8).write(to: directory.appendingPathComponent("2026-12-01_\(sid).jsonl"))
+        }
+        let expectedIDs = stride(from: 0, to: 12, by: 2).map { targets[$0].id }
+        let asciiMatches = await PaletteContentSearch.search(query: "NEEDLE-", agents: targets, sessionsRoot: root)
+        #expect(asciiMatches.map(\.agentID) == expectedIDs)
+        let unicodeMatches = await PaletteContentSearch.search(query: "CAFÉ", agents: targets, sessionsRoot: root)
+        #expect(unicodeMatches.map(\.agentID) == expectedIDs)
+    }
+
     private func jsonString(_ text: String) throws -> String {
         String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
     }

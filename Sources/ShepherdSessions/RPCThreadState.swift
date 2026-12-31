@@ -5002,11 +5002,27 @@ final class RPCThreadState {
         return queueBytesValue
     }
 
+    private var historyIndexVersion = -1
+    private var historyIndexByEntryID: [String: Int] = [:]
+
+    private func historyIndex(of entryID: String) -> Int? {
+        if historyIndexVersion != historyVersion {
+            var map: [String: Int] = [:]
+            map.reserveCapacity(history.count)
+            for (index, row) in history.enumerated() where map[row.entryID] == nil {
+                map[row.entryID] = index
+            }
+            historyIndexByEntryID = map
+            historyIndexVersion = historyVersion
+        }
+        return historyIndexByEntryID[entryID]
+    }
+
     private func snapshot(beforeEntryID: String?) -> NativeThreadResult {
         var end = history.count
         if let beforeEntryID {
-            // Entry ids name messages (`historyEntryID`), so resolve the cursor by id.
-            guard let index = history.firstIndex(where: { $0.entryID == beforeEntryID }) else {
+            // Entry ids name messages (`historyEntryID`), so resolve the cursor by id in O(1).
+            guard let index = historyIndex(of: beforeEntryID) else {
                 return .failure(code: "stale_cursor", message: "History changed. Refresh the recent page.")
             }
             end = index

@@ -60,6 +60,8 @@ public enum PiSessionPreview {
               let header = try? decoder.decode(Header.self, from: first), header.type == "session",
               header.version ?? 1 >= formatVersion else { return nil }
 
+        var fileStat = stat()
+        let statStamp = fstat(handle.fileDescriptor, &fileStat) == 0 ? StatStamp(fileStat) : nil
         var window = min(Int(size), initialWindow)
         while true {
             let start = Int(size) - window
@@ -70,7 +72,7 @@ public enum PiSessionPreview {
                 guard let newline = data.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
                 data = data[data.index(after: newline)...]
             }
-            let walk = walk(data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true), at: start)
+            let walk = walkData(data, at: start)
             if !walk.complete, start > 0, window < maxWindow {
                 window = min(Int(size), window * 4, maxWindow)
                 continue
@@ -85,8 +87,13 @@ public enum PiSessionPreview {
                 if !findsLevel {
                     // What the head has may have been changed since.
                     settings.thinking = nil
+                } else if let statStamp, let cachedLevel = previewCache.thinkingLevel(for: file.path, stamp: statStamp) {
+                    settings.thinking = cachedLevel
                 } else if let oldest = walk.oldestOffset, let level = newestThinkingLevel(in: handle, before: oldest) {
                     settings.thinking = level
+                    if let statStamp { previewCache.storeThinkingLevel(level, for: file.path, stamp: statStamp) }
+                } else if let statStamp {
+                    previewCache.storeThinkingLevel(settings.thinking, for: file.path, stamp: statStamp)
                 }
             }
             return page(messages(walk.path), model: settings.model, thinking: settings.thinking, sessionID: sessionID,
@@ -127,10 +134,104 @@ public enum PiSessionPreview {
     /// has not written one.
     public static func file(sessionID: String, cwd: String, sessionsRoot: URL) -> URL? {
         let directory = sessionsRoot.appendingPathComponent(PiSessionFolder.name(forCwd: cwd), isDirectory: true)
+        if let cached = previewCache.fileURL(directory: directory.path, sessionID: sessionID) {
+            return cached
+        }
+        var dirStat = stat()
+        let dirStamp = stat(directory.path, &dirStat) == 0 ? StatStamp(dirStat) : nil
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
               let name = names.first(where: { $0.hasSuffix("_\(sessionID).jsonl") }) else { return nil }
-        return directory.appendingPathComponent(name)
+        let url = directory.appendingPathComponent(name)
+        var fileStat = stat()
+        if let dirStamp, stat(url.path, &fileStat) == 0, (fileStat.st_mode & S_IFMT) == S_IFREG {
+            previewCache.storeFileURL(url, directory: directory.path, sessionID: sessionID,
+                                      dirStamp: dirStamp, fileStamp: StatStamp(fileStat))
+        }
+        return url
     }
+
+    private struct StatStamp: Equatable {
+        let dev: dev_t
+        let ino: ino_t
+        let size: UInt64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let ctimeSec: Int
+        let ctimeNsec: Int
+        let mode: mode_t
+        let uid: uid_t
+        let gid: gid_t
+
+        init(_ st: stat) {
+            dev = st.st_dev
+            ino = st.st_ino
+            size = UInt64(st.st_size)
+            mtimeSec = st.st_mtimespec.tv_sec
+            mtimeNsec = st.st_mtimespec.tv_nsec
+            ctimeSec = st.st_ctimespec.tv_sec
+            ctimeNsec = st.st_ctimespec.tv_nsec
+            mode = st.st_mode
+            uid = st.st_uid
+            gid = st.st_gid
+        }
+    }
+
+    /// Bounded, stat-validated cache for session preview file URLs and resolved thinking levels.
+    /// Every hit verifies exact file identity (`dev`, `ino`, `size`, `mtime`, `ctime`, `mode`,
+    /// `uid`, `gid`) and directory/file access permissions (`R_OK | X_OK` on parent, `R_OK` on
+    /// file), so permission revocation, chmod 111/000 parents, same-size edits with restored mtime,
+    /// replacement, or deletion match cold reads immediately.
+    private final class PreviewCache: @unchecked Sendable {
+        /// Keyed by exact UTF-8 bytes so canonically equivalent NFC/NFD paths never collide.
+        private struct FileKey: Hashable { let directory: Data; let sessionID: Data }
+        private struct FileEntry { let url: URL; let dirStamp: StatStamp; let fileStamp: StatStamp }
+        private let lock = NSLock()
+        private let limit = 256
+        private var files: [FileKey: FileEntry] = [:]
+        private var levels: [Data: (stamp: StatStamp, level: String?)] = [:]
+
+        func fileURL(directory: String, sessionID: String) -> URL? {
+            let key = FileKey(directory: Data(directory.utf8), sessionID: Data(sessionID.utf8))
+            guard let entry = lock.withLock({ files[key] }) else { return nil }
+            var dirSt = stat()
+            var fileSt = stat()
+            if access(directory, R_OK | X_OK) == 0,
+               stat(directory, &dirSt) == 0, StatStamp(dirSt) == entry.dirStamp,
+               access(entry.url.path, R_OK) == 0,
+               stat(entry.url.path, &fileSt) == 0, (fileSt.st_mode & S_IFMT) == S_IFREG,
+               StatStamp(fileSt) == entry.fileStamp {
+                return entry.url
+            }
+            lock.withLock { files[key] = nil }
+            return nil
+        }
+
+        func storeFileURL(_ url: URL, directory: String, sessionID: String, dirStamp: StatStamp, fileStamp: StatStamp) {
+            let key = FileKey(directory: Data(directory.utf8), sessionID: Data(sessionID.utf8))
+            lock.withLock {
+                if files.count >= limit { files.removeAll(keepingCapacity: true) }
+                files[key] = FileEntry(url: url, dirStamp: dirStamp, fileStamp: fileStamp)
+            }
+        }
+
+        func thinkingLevel(for path: String, stamp: StatStamp) -> String?? {
+            let key = Data(path.utf8)
+            return lock.withLock {
+                guard let entry = levels[key], entry.stamp == stamp else { return nil }
+                return .some(entry.level)
+            }
+        }
+
+        func storeThinkingLevel(_ level: String?, for path: String, stamp: StatStamp) {
+            let key = Data(path.utf8)
+            lock.withLock {
+                if levels.count >= limit { levels.removeAll(keepingCapacity: true) }
+                levels[key] = (stamp, level)
+            }
+        }
+    }
+
+    private static let previewCache = PreviewCache()
 
     /// A thread known to have nothing in it yet (a new agent), with the model and thinking level
     /// its pi is launched with, when known.
@@ -250,6 +351,55 @@ public enum PiSessionPreview {
         let message: RPCMessage
         let rawLine: Data.SubSequence?
         let isEdited: Bool
+    }
+
+    /// Scans backwards line-by-line over `data` without splitting the entire window into an array.
+    private static func walkData(_ data: Data, at offset: Int = 0, visibleLimit: Int = RPCThreadState.pageSize + contextMargin) -> Walk {
+        var result = Walk()
+        var wanted: String?
+        var started = false
+        var visible = 0
+        var keptFrom: String?
+        var reversed: [Entry] = []
+        var reversedLines: [Data.SubSequence] = []
+        var end = data.endIndex
+        let newline = UInt8(ascii: "\n")
+        while end > data.startIndex {
+            while end > data.startIndex, data[data.index(before: end)] == newline {
+                end = data.index(before: end)
+            }
+            if end == data.startIndex { break }
+            let lineStart = data[data.startIndex..<end].lastIndex(of: newline).map { data.index(after: $0) } ?? data.startIndex
+            let line = data[lineStart..<end]
+            end = lineStart
+            guard let entry = try? decoder.decode(Entry.self, from: line), let id = entry.id, entry.type != "session" else { continue }
+            if !started {
+                started = true
+            } else if id != wanted {
+                continue
+            }
+            reversed.append(entry)
+            reversedLines.append(line)
+            result.oldestOffset = offset + line.startIndex
+            wanted = entry.parentId
+            if entry.type == "compaction", keptFrom == nil {
+                keptFrom = entry.firstKeptEntryId
+            }
+            if entry.type == "message" || entry.type == "custom_message" { visible += 1 }
+            if let keptFrom, id == keptFrom {
+                result.reachedStart = true
+                break
+            }
+            if wanted == nil {
+                result.reachedStart = true
+                break
+            }
+            if visible >= visibleLimit { break }
+        }
+        result.complete = result.reachedStart || visible >= visibleLimit
+        result.path = reversed.reversed()
+        result.rawLines = reversedLines.reversed()
+        return result
     }
 
     /// Follows the path from the newest entry back through `lines` (oldest first, read from

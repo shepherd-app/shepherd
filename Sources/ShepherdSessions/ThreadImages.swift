@@ -113,6 +113,20 @@ enum ThreadImages {
 
     static let unreadableNotice = "A held image cannot be reviewed. Send the message again with a readable, smaller image."
 
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    private static func sha256Hex(_ data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        var chars = [UInt8](repeating: 0, count: 64)
+        var i = 0
+        for byte in digest {
+            chars[i] = hexDigits[Int(byte >> 4)]
+            chars[i + 1] = hexDigits[Int(byte & 0x0F)]
+            i += 2
+        }
+        return String(decoding: chars, as: UTF8.self)
+    }
+
     /// The same for bytes nothing labels (a file): their type is what their own header says, and must be one the thread offers.
     static func inspect(_ data: Data) -> Meta? {
         guard data.count <= NativeImage.maxBytes,
@@ -122,7 +136,6 @@ enum ThreadImages {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
               NativeImage.fitsPixelBound(width: width, height: height) else { return nil }
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return Meta(mimeType: mimeType, width: width, height: height, byteCount: data.count, hash: hash)
+        return Meta(mimeType: mimeType, width: width, height: height, byteCount: data.count, hash: sha256Hex(data))
     }
 }
