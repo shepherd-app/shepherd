@@ -42,11 +42,14 @@ final class StateStore: @unchecked Sendable {
     private let committedLock = NSLock()
     private var committedState = ShepherdState()
 
-    init(url: URL, readOnly: Bool = false, retiresLogicalProjects: Bool = false) {
+    init(url: URL, readOnly: Bool = false, retiresLogicalProjects: Bool = false, loadImmediately: Bool = true) {
         self.url = url
+        self.readOnly = readOnly
         self.retiresLogicalProjects = retiresLogicalProjects
         self.state = ShepherdState()
-        load(readOnly: readOnly)
+        if loadImmediately {
+            load(readOnly: readOnly)
+        }
     }
 
     /// The last committed state, readable from any thread without waiting for the queue. It is
@@ -186,20 +189,37 @@ final class StateStore: @unchecked Sendable {
         historyPrepared = false
         legacyFreeze = nil
         commit(ShepherdState())
-        if retiresLogicalProjects, loadRetiringLogicalProjects(readOnly: readOnly) { return }
-        switch PersistedFile<ShepherdState>.load(from: url, validate: { try $0.validate() }) {
-        case .loaded(let loaded): commit(loaded)
+        let original: Data
+        switch PersistedFile<ShepherdState>.readBytes(from: url) {
+        case .data(let data): original = data
         case .missing: return
-        case .damaged(let original, let cause): recoverDamaged(original: original, working: original, cause: cause, readOnly: readOnly)
+        case .unreadable(let cause):
+            recoverDamaged(original: nil, working: nil, cause: cause, readOnly: readOnly)
+            return
+        }
+        var triedRetiring = false
+        if retiresLogicalProjects, LegacyProjectFreeze.hasImmediateMarkers(in: original) {
+            triedRetiring = true
+            if loadRetiringLogicalProjects(original: original, readOnly: readOnly) { return }
+        }
+        switch PersistedFile<ShepherdState>.decode(original, validate: { try $0.validate() }) {
+        case .loaded(let loaded):
+            if retiresLogicalProjects, !triedRetiring, LegacyProjectFreeze.needsSplit(loaded, rawData: original),
+               loadRetiringLogicalProjects(original: original, readOnly: readOnly) { return }
+            commit(loaded)
+        case .missing: return
+        case .damaged(_, let cause):
+            if retiresLogicalProjects, !triedRetiring,
+               loadRetiringLogicalProjects(original: original, readOnly: readOnly) { return }
+            recoverDamaged(original: original, working: original, cause: cause, readOnly: readOnly)
         }
     }
 
     /// Splits the legacy Project records off before anything reads, validates or repairs the rest.
-    /// False leaves the ordinary load to run (no file, no legacy records, or a file that is not a JSON
+    /// False leaves the ordinary load to run (no legacy records, or a file that is not a JSON
     /// object, which that load reports as damaged and never writes over).
-    private func loadRetiringLogicalProjects(readOnly: Bool) -> Bool {
-        guard let original = try? Data(contentsOf: url),
-              let document = try? PersistedFile<ShepherdState>.jsonObject(in: original),
+    private func loadRetiringLogicalProjects(original: Data, readOnly: Bool) -> Bool {
+        guard let document = try? PersistedFile<ShepherdState>.jsonObject(in: original),
               let (freeze, active) = LegacyProjectFreeze.split(document),
               let working = try? JSONSerialization.data(withJSONObject: active) else { return false }
         legacyFreeze = freeze

@@ -272,4 +272,50 @@ struct LegacyProjectFreezeTests {
         try store.update { $0.spaces.append(space) }
         #expect(try JSONDecoder().decode(ShepherdState.self, from: Data(contentsOf: url)).spaces == [space])
     }
+
+    @Test func unicodeEscapedRetentionKeyStillTriggersLegacyFreeze() throws {
+        let (dir, url) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let kept = Space(name: "active", path: "/tmp/active")
+        let retired = Space(name: "retired", path: "/tmp/retired")
+        let json = """
+        {"spaces":[
+          {"id":"\(kept.id.rawValue)","name":"active","path":"/tmp/active"},
+          {"id":"\(retired.id.rawValue)","name":"retired","path":"/tmp/retired","retired\\u0050rojectRetention":true}
+        ],"tabs":[],"agents":[],"automations":[],"designs":[],"projects":[],"projectExecutions":[]}
+        """
+        try Data(json.utf8).write(to: url)
+
+        let store = StateStore(url: url, retiresLogicalProjects: true)
+        #expect(store.recoveryError == nil && !store.didRecover)
+        #expect(store.state.spaces == [kept])
+        #expect(store.legacyFreeze?.frozenSpaceIDs == [retired.id.rawValue])
+    }
+
+    @Test func projectsOnlyWorkspaceWithoutOtherMarkersStillTriggersLegacyFreeze() throws {
+        let (dir, url) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let space = Space(name: "active", path: "/tmp/active")
+        let projectID = ProjectID()
+        let json = """
+        {"spaces":[{"id":"\(space.id.rawValue)","name":"active","path":"/tmp/active"}],
+         "tabs":[],"agents":[],"automations":[],"designs":[],
+         "projects":[{"id":"\(projectID.rawValue)","name":"Old","revision":1,"tasks":[],"futureField":true}],
+         "projectExecutions":[]}
+        """
+        try Data(json.utf8).write(to: url)
+
+        let store = StateStore(url: url, retiresLogicalProjects: true)
+        #expect(store.recoveryError == nil && !store.didRecover)
+        #expect(store.state.spaces == [space])
+        #expect(store.state.projects.isEmpty)
+        #expect(store.legacyFreeze?.projectRecordCount == 1)
+
+        try store.update { $0.spaces[0].name = "renamed" }
+        let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let projects = try #require(saved["projects"] as? [[String: Any]])
+        #expect(projects.count == 1)
+        #expect(projects[0]["id"] as? String == projectID.rawValue)
+        #expect(projects[0]["futureField"] as? Bool == true)
+    }
 }

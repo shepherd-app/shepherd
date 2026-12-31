@@ -7,19 +7,33 @@ public enum PersistedFile<Value: Decodable> {
     case missing
     case damaged(original: Data?, error: any Error)
 
-    public static func load(from url: URL, dateDecodingStrategy: JSONDecoder.DateDecodingStrategy = .deferredToDate,
-                            exactEnvelope: Bool = false, validateBytes: (Data) throws -> Void = { _ in },
-                            validate: (Value) throws -> Void = { _ in }) -> Self {
-        let data: Data
+    package enum ReadBytesResult {
+        case data(Data)
+        case missing
+        case unreadable(any Error)
+    }
+
+    package static func readBytes(from url: URL) -> ReadBytesResult {
         do {
-            data = try Data(contentsOf: url)
+            return .data(try Data(contentsOf: url))
         } catch {
             // Foundation can report a directory as "no such file" too. Only absence at the path,
             // without following a dangling symlink, permits a writer to start fresh.
             var entry = stat()
             if (error as? CocoaError)?.code == .fileReadNoSuchFile,
                lstat(url.path, &entry) == -1, errno == ENOENT { return .missing }
-            return .damaged(original: nil, error: error)
+            return .unreadable(error)
+        }
+    }
+
+    public static func load(from url: URL, dateDecodingStrategy: JSONDecoder.DateDecodingStrategy = .deferredToDate,
+                            exactEnvelope: Bool = false, validateBytes: (Data) throws -> Void = { _ in },
+                            validate: (Value) throws -> Void = { _ in }) -> Self {
+        let data: Data
+        switch readBytes(from: url) {
+        case .data(let bytes): data = bytes
+        case .missing: return .missing
+        case .unreadable(let error): return .damaged(original: nil, error: error)
         }
         do {
             try validateBytes(data)
