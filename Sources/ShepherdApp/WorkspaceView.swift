@@ -626,6 +626,7 @@ struct PaneLeafView: View, Equatable {
                 .environment(\.shThreadLinks, vm.threadLinks)
                 .environment(\.threadLinkSelf, agentID.rawValue)
                 .environment(\.workReportPullRequests, vm.workReportPullRequests(.local(agentID)))
+                .environment(\.workReportLead, vm.orchestrator(.local(agentID)))
                 // Its picker offers its harness's models.
                 .environment(\.threadHarness, model.engine ?? .pi)
                 .environment(\.threadStartActions, vm.startActions(agentID))
@@ -1311,6 +1312,7 @@ struct RemoteAgentThreadPane: View {
         .environment(\.shThreadLinks, vm.threadLinks)
         .environment(\.threadLinkSelf, ref.agentID.rawValue)
         .environment(\.workReportPullRequests, vm.workReportPullRequests(.remote(ref)))
+        .environment(\.workReportLead, vm.orchestrator(.remote(ref)))
         // Its hook rows, proposals and glyph open and count the host's hooks.
         .environment(\.hookPresenter, HookPresenter(model: vm))
         // A local thread's are `ThreadBanners`'.

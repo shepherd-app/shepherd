@@ -175,6 +175,7 @@ struct ThreadScreen: View {
         .environment(\.shThreadLinks, threadLinks)
         .environment(\.turnErrorSignIn, signInAgain(agent))
         .environment(\.workReportPullRequests, workReportPullRequests)
+        .environment(\.workReportLead, hosts.agent(ref)?.orchestrator)
         .background { ThreadLinksSync(host: ref.host, links: threadLinks) }
         // The pictures in its turns, fetched from its host as they come on screen, and the viewer a tap on one opens.
         .modifier(ThreadImagesHost(ref: ref, store: store))

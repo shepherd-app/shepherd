@@ -1,4 +1,5 @@
 import SwiftUI
+import ShepherdCore
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
@@ -21,6 +22,8 @@ extension EnvironmentValues {
     /// Which of the thread's reports are open.
     @Entry public var workReportExpansion: NativeWorkReportExpansion? = nil
     @Entry public var workReportPullRequests: WorkReportPullRequests? = nil
+    /// The lead whose work the thread's reports name, for quieting handled escalations.
+    @Entry public var workReportLead: OrchestratorLead? = nil
 }
 
 /// What dispatched threads sent back in one delivery (WorkReturnCard), where a message from the person would stand. `Code` is the
@@ -29,6 +32,7 @@ public struct WorkReportCard<Code: SHProseCode>: View, Equatable {
     let reports: [NativeWorkReport]
     /// When they arrived, ms.
     let at: Double?
+    @Environment(\.workReportLead) private var lead
 
     public init(reports: [NativeWorkReport], at: Double?) {
         self.reports = reports
@@ -43,7 +47,8 @@ public struct WorkReportCard<Code: SHProseCode>: View, Equatable {
         let several = reports.count > 1
         SHWorkReportCard(title: several ? title : nil, time: time, label: title) {
             ForEach(reports) { report in
-                WorkReportRow<Code>(report: report, time: several ? nil : time, ruled: report.id != reports.first?.id)
+                WorkReportRow<Code>(report: report, time: several ? nil : time, ruled: report.id != reports.first?.id,
+                                   resolved: nativeWorkReportIsResolved(report, sentAt: at, in: lead))
             }
         }
     }
@@ -61,6 +66,7 @@ private struct WorkReportRow<Code: SHProseCode>: View {
     let report: NativeWorkReport
     let time: String?
     let ruled: Bool
+    let resolved: Bool
     @Environment(\.workReportExpansion) private var expansion
     @Environment(\.workReportPullRequests) private var pullRequests
     @Environment(\.shThreadLinks) private var threads
@@ -83,7 +89,8 @@ private struct WorkReportRow<Code: SHProseCode>: View {
         let open = state.open.contains(report.id)
         // Only an open report asks whether its thread and pull request are still there, so a closed one never redraws for them.
         let thread = open ? report.threadID.flatMap { threads?.links[$0.rawValue.lowercased()] } : nil
-        SHWorkReportRow(status: SHWorkReportStatus(report), work: report.workLabel, title: report.title, line: report.previewLine,
+        let status: SHWorkReportStatus = resolved ? .resolved : SHWorkReportStatus(report)
+        SHWorkReportRow(status: status, work: report.workLabel, title: report.title, line: resolved ? "" : report.previewLine,
                         time: time, note: open ? report.clippedNote(threadIsOpen: thread != nil) : nil, isOpen: open,
                         isFull: state.full.contains(report.id), narrow: narrow, ruled: ruled, actions: open ? actions(thread) : [],
                         toggle: { state.toggle(report.id) }, showFull: { state.showFull(report.id) }) {

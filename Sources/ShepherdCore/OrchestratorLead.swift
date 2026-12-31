@@ -16,6 +16,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Threads whose settled history the person explicitly cleared: positive evidence for hiding their quiet retained
     /// rows, scoped to this lead. Missing on older states, which hide nothing.
     public var clearedThreads: Set<AgentID> = []
+    /// When each work's escalations were last handled (resumed, finished, settled), by work number.
+    /// A delivered needs-you/failed/stuck card at or before its work's time reads as Resolved;
+    /// strictly newer escalations stay loud. Only handling advances it, never an escalation or
+    /// an unrelated update, so a handled card never goes loud again. Missing on older states,
+    /// which fall back to the work's own movement. Never indexes trimmed or cleared work.
+    public var resolvedThrough: [Int: Date] = [:]
     private(set) var nextNumber = 1
     /// The host archives committed batches before replacing this inline tail. The
     /// witness lets it distinguish a new lead from missing or rolled-back storage.
@@ -32,7 +38,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, clearedThreads, nextNumber, dispatchReceipts, dispatchWitness }
+    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, clearedThreads, resolvedThrough, nextNumber, dispatchReceipts, dispatchWitness }
     private enum LegacyKeys: String, CodingKey { case dispatchCalls }
 
     public init(from decoder: any Decoder) throws {
@@ -58,6 +64,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         fallbackModels = try c.decodeIfPresent([String].self, forKey: .fallbackModels) ?? []
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
         clearedThreads = try c.decodeIfPresent(Set<AgentID>.self, forKey: .clearedThreads) ?? []
+        resolvedThrough = try c.decodeIfPresent([Int: Date].self, forKey: .resolvedThrough) ?? [:]
+        // Never index work that is gone; older trims predate the index.
+        let live = Set(work.map(\.id))
+        resolvedThrough = resolvedThrough.filter { live.contains($0.key) }
         dispatchWitness = try c.decodeIfPresent(String.self, forKey: .dispatchWitness)
         if let dispatchWitness, FleetHash(hex: dispatchWitness) == nil {
             throw DecodingError.dataCorruptedError(forKey: .dispatchWitness, in: c, debugDescription: "Invalid receipt witness")
@@ -366,6 +376,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].model = model ?? work[index].model
         work[index].brief = nil
         work[index].set(.done, OrchestratorUpdate.commandHandled, at: now)
+        resolvedThrough[work[index].id] = now
         tell(work[index].id, .finished, OrchestratorUpdate.commandHandled, at: now)
         rearmVerificationWaiters(of: work[index].id, at: now)
     }
@@ -412,6 +423,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         invalidateReview(of: id)
         work[index].brief = nil
         work[index].set(.working, "", at: now)
+        resolvedThrough[id] = now
         updates.removeAll { $0.work == id }
         rearmVerificationWaiters(of: id, at: now)
     }
@@ -501,6 +513,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             return true
         }
         work[index].awaitingMergedTurn = nil
+        resolvedThrough[work[index].id] = now
         tell(work[index].id, .finished, result, at: now)
         rearmVerificationWaiters(of: work[index].id, at: now)
         return true
@@ -560,6 +573,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         invalidateReview(of: work[index].id)
         work[index].brief = nil
         work[index].set(.working, "", at: now)
+        resolvedThrough[work[index].id] = now
         rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
@@ -614,6 +628,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         if work[index].state == .working { work[index].awaitingMergedTurn = true }
         work[index].settledReview = work[index].reviewMark
         work[index].set(.merged, "", at: now)
+        resolvedThrough[work[index].id] = now
         trim()
         return true
     }
@@ -641,6 +656,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         rearmVerificationWaiters(of: work[i].id, at: now)
         if next?.merged == true {
             work[i].set(.merged, "", at: now)
+            resolvedThrough[work[i].id] = now
             trim()
         } else if next?.availability != nil, item.pullRequest == nil || item.pullRequest?.availability != nil {
             // A recovered lookup isn't another result. Only rearm the existing
@@ -675,6 +691,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             work[index].placement = .fleet(remote)
         }
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
+        if state == .done || state == .stopped { resolvedThrough[id] = now }
         updates.removeAll { $0.work == id && ($0.kind != .finished || work[index].placement?.remote != nil) }
         rearmVerificationWaiters(of: id, at: now)
         trim()
@@ -717,6 +734,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard !gone.isEmpty else { return 0 }
         for id in gone {
             if let thread = self[id]?.threadID { clearedThreads.insert(thread) }
+            resolvedThrough.removeValue(forKey: id)
         }
         work.removeAll { gone.contains($0.id) }
         for index in work.indices { work[index].after.removeAll { gone.contains($0) } }
@@ -853,6 +871,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard settled.count > Self.settledLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }
+        for id in old { resolvedThrough.removeValue(forKey: id) }
     }
 }
 
