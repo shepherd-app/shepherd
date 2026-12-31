@@ -810,6 +810,110 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
         self.initializing = initializing
         self.preview = preview
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case piSessionID, generation, revision, running, model, thinking, thinkingLevels
+        case supportedActions, dialogsSupported, dialogs, widgets, messages, olderCursor, provisional
+        case clipped, clips, runtime, stats, commands, subagents, queue, context, turnChanges
+        case retry, checkpointRecovery, startProblem, serviceTier, serviceTiers, goal, liveRequest
+        case hookStatus, backgroundWork, backgroundSince, backgroundTasks, parkedForUpdate
+        case movesTo, suggestedPrompt, originsProblem, initializing, preview
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        piSessionID = try c.decode(String.self, forKey: .piSessionID)
+        generation = try c.decode(String.self, forKey: .generation)
+        revision = try c.decode(UInt64.self, forKey: .revision)
+        running = try c.decode(Bool.self, forKey: .running)
+        supportedActions = try c.decode([String].self, forKey: .supportedActions)
+        dialogsSupported = try c.decode(Bool.self, forKey: .dialogsSupported)
+        dialogs = try c.decode([NativeThreadDialog].self, forKey: .dialogs)
+        messages = try c.decode([NativeThreadMessage].self, forKey: .messages)
+        provisional = try c.decode([NativeThreadMessage].self, forKey: .provisional)
+        clipped = try c.decode(Bool.self, forKey: .clipped)
+        for key in c.allKeys {
+            switch key {
+            case .piSessionID, .generation, .revision, .running, .supportedActions,
+                 .dialogsSupported, .dialogs, .messages, .provisional, .clipped:
+                break
+            case .model: model = try c.decodeIfPresent(String.self, forKey: .model)
+            case .thinking: thinking = try c.decodeIfPresent(String.self, forKey: .thinking)
+            case .thinkingLevels: thinkingLevels = try c.decodeIfPresent([String].self, forKey: .thinkingLevels)
+            case .widgets: widgets = try c.decodeIfPresent([NativeThreadWidget].self, forKey: .widgets)
+            case .olderCursor: olderCursor = try c.decodeIfPresent(String.self, forKey: .olderCursor)
+            case .clips: clips = try c.decodeIfPresent(NativeThreadClips.self, forKey: .clips)
+            case .runtime: runtime = try c.decodeIfPresent(String.self, forKey: .runtime)
+            case .stats: stats = try c.decodeIfPresent(NativeThreadStats.self, forKey: .stats)
+            case .commands: commands = try c.decodeIfPresent([NativeCommand].self, forKey: .commands)
+            case .subagents: subagents = try c.decodeIfPresent([NativeSubagent].self, forKey: .subagents)
+            case .queue: queue = try c.decodeIfPresent(NativeQueue.self, forKey: .queue)
+            case .context: context = try c.decodeIfPresent(NativeThreadContext.self, forKey: .context)
+            case .turnChanges: turnChanges = try c.decodeIfPresent([ChangesTurn].self, forKey: .turnChanges)
+            case .retry: retry = try c.decodeIfPresent(NativeThreadRetry.self, forKey: .retry)
+            case .checkpointRecovery: checkpointRecovery = try c.decodeIfPresent(NativeCheckpointRecovery.self, forKey: .checkpointRecovery)
+            case .startProblem: startProblem = try c.decodeIfPresent(NativeStartProblem.self, forKey: .startProblem)
+            case .serviceTier: serviceTier = try c.decodeIfPresent(String.self, forKey: .serviceTier)
+            case .serviceTiers: serviceTiers = try c.decodeIfPresent([String].self, forKey: .serviceTiers)
+            case .goal: goal = try c.decodeIfPresent(NativeGoal.self, forKey: .goal)
+            case .liveRequest: liveRequest = try c.decodeIfPresent(NativeResponseTiming.self, forKey: .liveRequest)
+            case .hookStatus: hookStatus = try c.decodeIfPresent(String.self, forKey: .hookStatus)
+            case .backgroundWork: backgroundWork = try c.decodeIfPresent(String.self, forKey: .backgroundWork)
+            case .backgroundSince: backgroundSince = try c.decodeIfPresent(Double.self, forKey: .backgroundSince)
+            case .backgroundTasks: backgroundTasks = try c.decodeIfPresent([NativeBackgroundTask].self, forKey: .backgroundTasks)
+            case .parkedForUpdate: parkedForUpdate = try c.decodeIfPresent(Bool.self, forKey: .parkedForUpdate)
+            case .movesTo: movesTo = try c.decodeIfPresent(String.self, forKey: .movesTo)
+            case .suggestedPrompt: suggestedPrompt = try c.decodeIfPresent(String.self, forKey: .suggestedPrompt)
+            case .originsProblem: originsProblem = try c.decodeIfPresent(String.self, forKey: .originsProblem)
+            case .initializing: initializing = try c.decodeIfPresent(Bool.self, forKey: .initializing)
+            case .preview: preview = try c.decodeIfPresent(Bool.self, forKey: .preview)
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(piSessionID, forKey: .piSessionID)
+        try c.encode(generation, forKey: .generation)
+        try c.encode(revision, forKey: .revision)
+        try c.encode(running, forKey: .running)
+        if let model { try c.encode(model, forKey: .model) }
+        if let thinking { try c.encode(thinking, forKey: .thinking) }
+        if let thinkingLevels { try c.encode(thinkingLevels, forKey: .thinkingLevels) }
+        try c.encode(supportedActions, forKey: .supportedActions)
+        try c.encode(dialogsSupported, forKey: .dialogsSupported)
+        try c.encode(dialogs, forKey: .dialogs)
+        if let widgets { try c.encode(widgets, forKey: .widgets) }
+        try c.encode(messages, forKey: .messages)
+        if let olderCursor { try c.encode(olderCursor, forKey: .olderCursor) }
+        try c.encode(provisional, forKey: .provisional)
+        try c.encode(clipped, forKey: .clipped)
+        if let clips { try c.encode(clips, forKey: .clips) }
+        if let runtime { try c.encode(runtime, forKey: .runtime) }
+        if let stats { try c.encode(stats, forKey: .stats) }
+        if let commands { try c.encode(commands, forKey: .commands) }
+        if let subagents { try c.encode(subagents, forKey: .subagents) }
+        if let queue { try c.encode(queue, forKey: .queue) }
+        if let context { try c.encode(context, forKey: .context) }
+        if let turnChanges { try c.encode(turnChanges, forKey: .turnChanges) }
+        if let retry { try c.encode(retry, forKey: .retry) }
+        if let checkpointRecovery { try c.encode(checkpointRecovery, forKey: .checkpointRecovery) }
+        if let startProblem { try c.encode(startProblem, forKey: .startProblem) }
+        if let serviceTier { try c.encode(serviceTier, forKey: .serviceTier) }
+        if let serviceTiers { try c.encode(serviceTiers, forKey: .serviceTiers) }
+        if let goal { try c.encode(goal, forKey: .goal) }
+        if let liveRequest { try c.encode(liveRequest, forKey: .liveRequest) }
+        if let hookStatus { try c.encode(hookStatus, forKey: .hookStatus) }
+        if let backgroundWork { try c.encode(backgroundWork, forKey: .backgroundWork) }
+        if let backgroundSince { try c.encode(backgroundSince, forKey: .backgroundSince) }
+        if let backgroundTasks { try c.encode(backgroundTasks, forKey: .backgroundTasks) }
+        if let parkedForUpdate { try c.encode(parkedForUpdate, forKey: .parkedForUpdate) }
+        if let movesTo { try c.encode(movesTo, forKey: .movesTo) }
+        if let suggestedPrompt { try c.encode(suggestedPrompt, forKey: .suggestedPrompt) }
+        if let originsProblem { try c.encode(originsProblem, forKey: .originsProblem) }
+        if let initializing { try c.encode(initializing, forKey: .initializing) }
+        if let preview { try c.encode(preview, forKey: .preview) }
+    }
 }
 
 /// What a snapshot shortens or could not read, each a bounded fact the thread says in words
@@ -1001,34 +1105,75 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
         role = try c.decode(String.self, forKey: .role)
         blocks = try c.decode([NativeThreadBlock].self, forKey: .blocks)
         truncated = try c.decode(Bool.self, forKey: .truncated)
-        customType = try c.decodeIfPresent(String.self, forKey: .customType)
-        toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
-        toolCallID = try c.decodeIfPresent(String.self, forKey: .toolCallID)
-        argumentsText = try c.decodeIfPresent(String.self, forKey: .argumentsText)
-        status = try c.decodeIfPresent(String.self, forKey: .status)
-        isError = try c.decodeIfPresent(Bool.self, forKey: .isError)
-        timestamp = try c.decodeIfPresent(Double.self, forKey: .timestamp)
-        startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
-        thinkingSeconds = try c.decodeIfPresent(Double.self, forKey: .thinkingSeconds)
-        origin = try c.decodeIfPresent(NativeMessageOrigin.self, forKey: .origin)
-        operationID = try c.decodeIfPresent(UUID.self, forKey: .operationID)
-        compaction = try c.decodeIfPresent(NativeCompaction.self, forKey: .compaction)
-        question = try c.decodeIfPresent(NativeQuestionRecord.self, forKey: .question)
-        provider = try c.decodeIfPresent(String.self, forKey: .provider)
-        model = try c.decodeIfPresent(String.self, forKey: .model)
-        designReferences = try c.decodeIfPresent([DesignReferenceRecord].self, forKey: .designReferences)
-        browserElements = try c.decodeIfPresent([BrowserElement].self, forKey: .browserElements)
-        // Optional display metadata must never make an otherwise readable older transcript fail.
-        projectAction = try? c.decodeIfPresent(NativeProjectAction.self, forKey: .projectAction)
-        timing = try? c.decodeIfPresent(NativeResponseTiming.self, forKey: .timing)
-        argumentBytes = try? c.decodeIfPresent(Int.self, forKey: .argumentBytes)
-        typedCommand = try? c.decodeIfPresent(String.self, forKey: .typedCommand)
-        fleetResultID = try? c.decodeIfPresent(UUID.self, forKey: .fleetResultID)
-        workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
-        hook = try? c.decodeIfPresent(NativeHookRecord.self, forKey: .hook)
-        designBoard = try? c.decodeIfPresent(UUID.self, forKey: .designBoard)
-        projectInput = try? c.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)
-        agentMessage = try? c.decodeIfPresent(NativeAgentMessage.self, forKey: .agentMessage)
+        for key in c.allKeys {
+            switch key {
+            case .entryID, .role, .blocks, .truncated:
+                break
+            case .customType: customType = try c.decodeIfPresent(String.self, forKey: .customType)
+            case .toolName: toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
+            case .toolCallID: toolCallID = try c.decodeIfPresent(String.self, forKey: .toolCallID)
+            case .argumentsText: argumentsText = try c.decodeIfPresent(String.self, forKey: .argumentsText)
+            case .status: status = try c.decodeIfPresent(String.self, forKey: .status)
+            case .isError: isError = try c.decodeIfPresent(Bool.self, forKey: .isError)
+            case .timestamp: timestamp = try c.decodeIfPresent(Double.self, forKey: .timestamp)
+            case .startedAt: startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
+            case .thinkingSeconds: thinkingSeconds = try c.decodeIfPresent(Double.self, forKey: .thinkingSeconds)
+            case .origin: origin = try c.decodeIfPresent(NativeMessageOrigin.self, forKey: .origin)
+            case .operationID: operationID = try c.decodeIfPresent(UUID.self, forKey: .operationID)
+            case .compaction: compaction = try c.decodeIfPresent(NativeCompaction.self, forKey: .compaction)
+            case .question: question = try c.decodeIfPresent(NativeQuestionRecord.self, forKey: .question)
+            case .provider: provider = try c.decodeIfPresent(String.self, forKey: .provider)
+            case .model: model = try c.decodeIfPresent(String.self, forKey: .model)
+            case .designReferences: designReferences = try c.decodeIfPresent([DesignReferenceRecord].self, forKey: .designReferences)
+            case .browserElements: browserElements = try c.decodeIfPresent([BrowserElement].self, forKey: .browserElements)
+            // Optional display metadata must never make an otherwise readable older transcript fail.
+            case .projectAction: projectAction = try? c.decodeIfPresent(NativeProjectAction.self, forKey: .projectAction)
+            case .timing: timing = try? c.decodeIfPresent(NativeResponseTiming.self, forKey: .timing)
+            case .argumentBytes: argumentBytes = try? c.decodeIfPresent(Int.self, forKey: .argumentBytes)
+            case .typedCommand: typedCommand = try? c.decodeIfPresent(String.self, forKey: .typedCommand)
+            case .fleetResultID: fleetResultID = try? c.decodeIfPresent(UUID.self, forKey: .fleetResultID)
+            case .workReportBatch: workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
+            case .hook: hook = try? c.decodeIfPresent(NativeHookRecord.self, forKey: .hook)
+            case .designBoard: designBoard = try? c.decodeIfPresent(UUID.self, forKey: .designBoard)
+            case .projectInput: projectInput = try? c.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)
+            case .agentMessage: agentMessage = try? c.decodeIfPresent(NativeAgentMessage.self, forKey: .agentMessage)
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(entryID, forKey: .entryID)
+        try c.encode(role, forKey: .role)
+        if let customType { try c.encode(customType, forKey: .customType) }
+        try c.encode(blocks, forKey: .blocks)
+        if let toolName { try c.encode(toolName, forKey: .toolName) }
+        if let toolCallID { try c.encode(toolCallID, forKey: .toolCallID) }
+        if let argumentsText { try c.encode(argumentsText, forKey: .argumentsText) }
+        if let status { try c.encode(status, forKey: .status) }
+        if let isError { try c.encode(isError, forKey: .isError) }
+        try c.encode(truncated, forKey: .truncated)
+        if let timestamp { try c.encode(timestamp, forKey: .timestamp) }
+        if let startedAt { try c.encode(startedAt, forKey: .startedAt) }
+        if let thinkingSeconds { try c.encode(thinkingSeconds, forKey: .thinkingSeconds) }
+        if let origin { try c.encode(origin, forKey: .origin) }
+        if let operationID { try c.encode(operationID, forKey: .operationID) }
+        if let compaction { try c.encode(compaction, forKey: .compaction) }
+        if let question { try c.encode(question, forKey: .question) }
+        if let provider { try c.encode(provider, forKey: .provider) }
+        if let model { try c.encode(model, forKey: .model) }
+        if let designReferences { try c.encode(designReferences, forKey: .designReferences) }
+        if let browserElements { try c.encode(browserElements, forKey: .browserElements) }
+        if let projectAction { try c.encode(projectAction, forKey: .projectAction) }
+        if let timing { try c.encode(timing, forKey: .timing) }
+        if let argumentBytes { try c.encode(argumentBytes, forKey: .argumentBytes) }
+        if let typedCommand { try c.encode(typedCommand, forKey: .typedCommand) }
+        if let fleetResultID { try c.encode(fleetResultID, forKey: .fleetResultID) }
+        if let workReportBatch { try c.encode(workReportBatch, forKey: .workReportBatch) }
+        if let projectInput { try c.encode(projectInput, forKey: .projectInput) }
+        if let hook { try c.encode(hook, forKey: .hook) }
+        if let designBoard { try c.encode(designBoard, forKey: .designBoard) }
+        if let agentMessage { try c.encode(agentMessage, forKey: .agentMessage) }
     }
 }
 
@@ -1122,6 +1267,39 @@ public struct NativeThreadBlock: Codable, Hashable, Sendable {
         self.width = width
         self.height = height
         self.byteCount = byteCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, text, imageID, mimeType, width, height, byteCount, replyImages
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        text = try c.decode(String.self, forKey: .text)
+        for key in c.allKeys {
+            switch key {
+            case .kind, .text: break
+            case .imageID: imageID = try c.decodeIfPresent(String.self, forKey: .imageID)
+            case .mimeType: mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
+            case .width: width = try c.decodeIfPresent(Int.self, forKey: .width)
+            case .height: height = try c.decodeIfPresent(Int.self, forKey: .height)
+            case .byteCount: byteCount = try c.decodeIfPresent(Int.self, forKey: .byteCount)
+            case .replyImages: replyImages = try c.decodeIfPresent([NativeReplyImage].self, forKey: .replyImages)
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(text, forKey: .text)
+        if let imageID { try c.encode(imageID, forKey: .imageID) }
+        if let mimeType { try c.encode(mimeType, forKey: .mimeType) }
+        if let width { try c.encode(width, forKey: .width) }
+        if let height { try c.encode(height, forKey: .height) }
+        if let byteCount { try c.encode(byteCount, forKey: .byteCount) }
+        if let replyImages { try c.encode(replyImages, forKey: .replyImages) }
     }
 
     /// The image this block stands for, when the host offers it.

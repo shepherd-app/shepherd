@@ -120,7 +120,7 @@ func markdownParse(_ text: String, streaming: Bool, freezing: Bool) -> MarkdownP
     if streaming, let last = lines.last, nativeMarkdownPendingLine(last) { lines.removeLast() }
     let context = MarkdownContext(streaming: streaming)
     var blocks = parseBlocks(lines, context, atEnd: true, topLevel: freezing)
-    if !context.footnotes.isEmpty || text.contains("[^") {
+    if !context.footnotes.isEmpty || firstFootnoteMarker(in: text) != nil {
         blocks = numberFootnotes(blocks, context.footnotes, streaming: streaming)
     }
     var parsed = MarkdownParse(blocks: blocks, endsInOpenFence: context.endsInOpenFence, lines: split.lines.count)
@@ -292,9 +292,15 @@ private final class MarkdownContext {
 /// for, where each starts in UTF-8 bytes.
 private func markdownLines(_ text: String, offsets: Bool) -> (lines: [String], starts: [Int]) {
     withUTF8(text) { bytes in
+        guard let base = bytes.baseAddress else { return ([""], offsets ? [0] : []) }
+        // Fast path: single-line text without \r or leading \t needs no line copies.
+        if memchr(base, Int32(UInt8(ascii: "\n")), bytes.count) == nil,
+           bytes.last != UInt8(ascii: "\r"),
+           bytes.first != UInt8(ascii: "\t") {
+            return ([text], offsets ? [0] : [])
+        }
         var lines: [String] = []
         var starts: [Int] = []
-        guard let base = bytes.baseAddress else { return ([""], offsets ? [0] : []) }
         var start = 0
         while true {
             let found = start < bytes.count ? memchr(base + start, Int32(UInt8(ascii: "\n")), bytes.count - start) : nil
@@ -330,11 +336,47 @@ private func withUTF8<Result>(_ text: String, _ body: (UnsafeBufferPointer<UInt8
     return copy.utf8.withContiguousStorageIfAvailable(body)!
 }
 
-private func leadingSpaces(_ line: String) -> Int { line.prefix(while: { $0 == " " }).count }
+private func leadingSpaces(_ line: String) -> Int {
+    var count = 0
+    for byte in line.utf8 {
+        if byte == 0x20 { count += 1 } else { break }
+    }
+    return count
+}
 
 private extension String {
-    var trimmed: String { trimmingCharacters(in: .whitespaces) }
-    var isBlank: Bool { allSatisfy(\.isWhitespace) }
+    var trimmed: String {
+        let u = utf8
+        guard let first = u.first, let last = u.last else { return self }
+        if first != 0x20 && first != 0x09 && first < 0x80 &&
+           last != 0x20 && last != 0x09 && last < 0x80 {
+            return self
+        }
+        var start = u.startIndex
+        var end = u.endIndex
+        while start < end && (u[start] == 0x20 || u[start] == 0x09) {
+            u.formIndex(after: &start)
+        }
+        while end > start {
+            let prev = u.index(before: end)
+            if u[prev] == 0x20 || u[prev] == 0x09 { end = prev } else { break }
+        }
+        if start == end { return "" }
+        if u[start] >= 0x80 || u[u.index(before: end)] >= 0x80 {
+            return String(self[start..<end]).trimmingCharacters(in: .whitespaces)
+        }
+        return start == u.startIndex && end == u.endIndex ? self : String(self[start..<end])
+    }
+
+    var isBlank: Bool {
+        for byte in utf8 {
+            if byte >= 0x80 { return allSatisfy(\.isWhitespace) }
+            if byte != 0x20 && byte != 0x09 && byte != 0x0A && byte != 0x0B && byte != 0x0C && byte != 0x0D {
+                return false
+            }
+        }
+        return true
+    }
 }
 
 private func parseBlocks(_ lines: [String], _ context: MarkdownContext, atEnd: Bool, topLevel: Bool = false) -> [NativeMarkdownBlock] {
@@ -342,8 +384,13 @@ private func parseBlocks(_ lines: [String], _ context: MarkdownContext, atEnd: B
     var paragraph: [String] = []
     func flush() {
         guard !paragraph.isEmpty else { return }
-        blocks += paragraphBlocks(paragraph.joined(separator: "\n"))
-        paragraph = []
+        let joined = paragraph.count == 1 ? paragraph[0] : paragraph.joined(separator: "\n")
+        if joined.utf8.first == UInt8(ascii: "!") {
+            blocks += paragraphBlocks(joined)
+        } else {
+            blocks.append(.paragraph(joined))
+        }
+        paragraph.removeAll(keepingCapacity: true)
     }
     func restIsBlank(after index: Int) -> Bool { lines[(index + 1)...].allSatisfy(\.isBlank) }
 
@@ -352,161 +399,178 @@ private func parseBlocks(_ lines: [String], _ context: MarkdownContext, atEnd: B
         let line = lines[i]
         let indent = leadingSpaces(line)
         let trimmed = line.trimmed
-        if trimmed.isEmpty {
+        guard let firstByte = trimmed.utf8.first else {
             flush()
             i += 1
             continue
         }
         // Blocks before this line are final once its newline arrives. The lookaheads below count a line
         // `isBlank` as blank, so such a line is no place to resume from.
-        if topLevel, paragraph.isEmpty, !line.isBlank { context.checkpoints.append((i, blocks.count)) }
+        if topLevel, paragraph.isEmpty {
+            let nonBlank = (firstByte < 0x80 && firstByte != 0x0A && firstByte != 0x0B && firstByte != 0x0C && firstByte != 0x0D) || !line.isBlank
+            if nonBlank { context.checkpoints.append((i, blocks.count)) }
+        }
         let block = indent < 4
 
-        if block, let fence = MarkdownFence(trimmed) {
-            flush()
-            var body: [String] = []
-            var next = i + 1
-            var closed = false
-            while next < lines.count {
-                let lead = leadingSpaces(lines[next])
-                // Only a line starting with the fence's character can close it.
-                if lead < 4, lines[next].dropFirst(lead).first == fence.character, fence.closes(lines[next].trimmed) {
-                    closed = true
-                    break
-                }
-                body.append(lead == 0 ? lines[next] : String(lines[next].dropFirst(min(indent, lead))))
-                next += 1
-            }
-            blocks.append(.code(body.joined(separator: "\n"), language: fence.language))
-            if !closed, atEnd { context.endsInOpenFence = true }
-            i = closed ? next + 1 : next
-            continue
-        }
-        if block, trimmed.hasPrefix("$$") {
-            let rest = trimmed.dropFirst(2)
-            if rest.count >= 2, rest.hasSuffix("$$") {
-                flush()
-                blocks.append(.code(String(rest.dropLast(2)).trimmed, language: "math"))
-                i += 1
-                continue
-            }
-            if rest.allSatisfy(\.isWhitespace) {
-                flush()
-                var body: [String] = []
-                var next = i + 1
-                var closed = false
-                while next < lines.count {
-                    if lines[next].trimmed.hasSuffix("$$") {
-                        let last = String(lines[next].trimmed.dropLast(2))
-                        if !last.trimmed.isEmpty { body.append(last) }
-                        closed = true
-                        break
+        if block {
+            switch firstByte {
+            case UInt8(ascii: "`"), UInt8(ascii: "~"):
+                if let fence = MarkdownFence(trimmed) {
+                    flush()
+                    var body: [String] = []
+                    var next = i + 1
+                    var closed = false
+                    while next < lines.count {
+                        let lead = leadingSpaces(lines[next])
+                        // Only a line starting with the fence's character can close it.
+                        if lead < 4, lines[next].dropFirst(lead).first == fence.character, fence.closes(lines[next].trimmed) {
+                            closed = true
+                            break
+                        }
+                        body.append(lead == 0 ? lines[next] : String(lines[next].dropFirst(min(indent, lead))))
+                        next += 1
                     }
-                    body.append(lines[next].trimmed)
-                    next += 1
+                    blocks.append(.code(body.joined(separator: "\n"), language: fence.language))
+                    if !closed, atEnd { context.endsInOpenFence = true }
+                    i = closed ? next + 1 : next
+                    continue
                 }
-                blocks.append(.code(body.joined(separator: "\n"), language: "math"))
-                i = closed ? next + 1 : next
-                continue
-            }
-        }
-        if block, trimmed.first == "<", trimmed.lowercased().hasPrefix("<details") {
-            flush()
-            let (details, next) = parseDetails(lines, from: i, context, atEnd: atEnd)
-            blocks.append(details)
-            i = next
-            continue
-        }
-        if block, trimmed.hasPrefix("<!--") {
-            flush()
-            var next = i
-            while next < lines.count, !lines[next].contains("-->") { next += 1 }
-            i = next + 1
-            continue
-        }
-        if block, let definition = footnoteDefinition(trimmed) {
-            flush()
-            var text = [definition.text]
-            var next = i + 1
-            while next < lines.count {
-                let candidate = lines[next]
-                if candidate.isBlank {
-                    // A blank line continues the note only when an indented line follows.
-                    if next + 1 < lines.count, leadingSpaces(lines[next + 1]) >= 2, !lines[next + 1].isBlank {
-                        text.append("")
+            case UInt8(ascii: "$"):
+                if trimmed.hasPrefix("$$") {
+                    let rest = trimmed.dropFirst(2)
+                    if rest.count >= 2, rest.hasSuffix("$$") {
+                        flush()
+                        blocks.append(.code(String(rest.dropLast(2)).trimmed, language: "math"))
+                        i += 1
+                        continue
+                    }
+                    if rest.allSatisfy(\.isWhitespace) {
+                        flush()
+                        var body: [String] = []
+                        var next = i + 1
+                        var closed = false
+                        while next < lines.count {
+                            if lines[next].trimmed.hasSuffix("$$") {
+                                let last = String(lines[next].trimmed.dropLast(2))
+                                if !last.trimmed.isEmpty { body.append(last) }
+                                closed = true
+                                break
+                            }
+                            body.append(lines[next].trimmed)
+                            next += 1
+                        }
+                        blocks.append(.code(body.joined(separator: "\n"), language: "math"))
+                        i = closed ? next + 1 : next
+                        continue
+                    }
+                }
+            case UInt8(ascii: "<"):
+                if trimmed.lowercased().hasPrefix("<details") {
+                    flush()
+                    let (details, next) = parseDetails(lines, from: i, context, atEnd: atEnd)
+                    blocks.append(details)
+                    i = next
+                    continue
+                }
+                if trimmed.hasPrefix("<!--") {
+                    flush()
+                    var next = i
+                    while next < lines.count, !lines[next].contains("-->") { next += 1 }
+                    i = next + 1
+                    continue
+                }
+            case UInt8(ascii: "["):
+                if let definition = footnoteDefinition(trimmed) {
+                    flush()
+                    var text = [definition.text]
+                    var next = i + 1
+                    while next < lines.count {
+                        let candidate = lines[next]
+                        if candidate.isBlank {
+                            // A blank line continues the note only when an indented line follows.
+                            if next + 1 < lines.count, leadingSpaces(lines[next + 1]) >= 2, !lines[next + 1].isBlank {
+                                text.append("")
+                                next += 1
+                                continue
+                            }
+                            break
+                        }
+                        let t = candidate.trimmed
+                        if leadingSpaces(candidate) < 2, startsBlock(t) || text.last == "" { break }
+                        text.append(t)
+                        next += 1
+                    }
+                    context.footnotes.append((definition.label, text.joined(separator: "\n")))
+                    i = next
+                    continue
+                }
+            case UInt8(ascii: "-"), UInt8(ascii: "*"), UInt8(ascii: "_"):
+                if isRule(trimmed) {
+                    flush()
+                    blocks.append(.rule)
+                    i += 1
+                    continue
+                }
+            case UInt8(ascii: "#"):
+                if let heading = atxHeading(trimmed) {
+                    flush()
+                    blocks.append(heading)
+                    i += 1
+                    continue
+                }
+            case UInt8(ascii: ">"):
+                flush()
+                var inner: [String] = []
+                var next = i
+                while next < lines.count {
+                    let t = lines[next].trimmed
+                    if t.hasPrefix(">") {
+                        var rest = t.dropFirst()
+                        if rest.first == " " { rest = rest.dropFirst() }
+                        inner.append(String(rest))
+                        next += 1
+                        continue
+                    }
+                    // A lazy line continues the quote's paragraph.
+                    if !t.isEmpty, let last = inner.last, !last.isBlank, !startsBlock(t) {
+                        inner.append(t)
                         next += 1
                         continue
                     }
                     break
                 }
-                let t = candidate.trimmed
-                if leadingSpaces(candidate) < 2, startsBlock(t) || text.last == "" { break }
-                text.append(t)
-                next += 1
-            }
-            context.footnotes.append((definition.label, text.joined(separator: "\n")))
-            i = next
-            continue
-        }
-        if block, isRule(trimmed) {
-            flush()
-            blocks.append(.rule)
-            i += 1
-            continue
-        }
-        if block, let heading = atxHeading(trimmed) {
-            flush()
-            blocks.append(heading)
-            i += 1
-            continue
-        }
-        if block, trimmed.utf8.contains(UInt8(ascii: "|")) {
-            if i + 1 < lines.count, let table = parseTable(lines, header: i) {
-                flush()
-                blocks.append(.table(table.table))
-                i = table.next
+                blocks.append(.quote(parseBlocks(inner, context, atEnd: atEnd && restIsBlank(after: next - 1))))
+                i = next
                 continue
-            }
-            // A header still waiting for its delimiter row: held, never drawn as a paragraph.
-            if context.streaming, atEnd, trimmed.hasPrefix("|"), restIsBlank(after: i) {
-                flush()
-                i += 1
-                continue
-            }
-        }
-        if block, trimmed.hasPrefix(">") {
-            flush()
-            var inner: [String] = []
-            var next = i
-            while next < lines.count {
-                let t = lines[next].trimmed
-                if t.hasPrefix(">") {
-                    var rest = t.dropFirst()
-                    if rest.first == " " { rest = rest.dropFirst() }
-                    inner.append(String(rest))
-                    next += 1
-                    continue
-                }
-                // A lazy line continues the quote's paragraph.
-                if !t.isEmpty, let last = inner.last, !last.isBlank, !startsBlock(t) {
-                    inner.append(t)
-                    next += 1
-                    continue
-                }
+            default:
                 break
             }
-            blocks.append(.quote(parseBlocks(inner, context, atEnd: atEnd && restIsBlank(after: next - 1))))
-            i = next
-            continue
+            if (i + 1 < lines.count || (context.streaming && atEnd && firstByte == UInt8(ascii: "|"))),
+               trimmed.utf8.contains(UInt8(ascii: "|")) {
+                if i + 1 < lines.count, let table = parseTable(lines, header: i) {
+                    flush()
+                    blocks.append(.table(table.table))
+                    i = table.next
+                    continue
+                }
+                // A header still waiting for its delimiter row: held, never drawn as a paragraph.
+                if context.streaming, atEnd, firstByte == UInt8(ascii: "|"), restIsBlank(after: i) {
+                    flush()
+                    i += 1
+                    continue
+                }
+            }
+            if firstByte == UInt8(ascii: "-") || firstByte == UInt8(ascii: "*") || firstByte == UInt8(ascii: "+")
+                || (firstByte >= UInt8(ascii: "0") && firstByte <= UInt8(ascii: "9")) || firstByte >= 0x80,
+               let marker = ListMarker(line) {
+                flush()
+                let (list, next) = parseList(lines, from: i, marker, context, atEnd: atEnd)
+                blocks.append(list)
+                i = next
+                continue
+            }
         }
-        if block, let marker = ListMarker(line) {
-            flush()
-            let (list, next) = parseList(lines, from: i, marker, context, atEnd: atEnd)
-            blocks.append(list)
-            i = next
-            continue
-        }
-        if trimmed.hasPrefix("<"), let html = htmlBlockLine(trimmed) {
+        if firstByte == UInt8(ascii: "<"), let html = htmlBlockLine(trimmed) {
             switch html {
             case .rule:
                 flush()

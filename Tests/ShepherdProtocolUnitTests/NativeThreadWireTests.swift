@@ -872,4 +872,26 @@ struct NativeImageLimitTests {
         #expect(RemoteProtocol.nativeImagesCapability == "native.images.v1")
         #expect(RemoteProtocol.capabilities.contains(RemoteProtocol.nativeImagesCapability))
     }
+
+    @Test func explicitNullsAndMalformedDisplayMetadataDecodeCleanly() throws {
+        let blockJSON = #"{"kind":"text","text":"hi","imageID":null,"width":null,"replyImages":null}"#
+        let block = try Wire.decode(NativeThreadBlock.self, blockJSON)
+        #expect(block == NativeThreadBlock(kind: .text, text: "hi"))
+
+        let messageJSON = """
+        {"entryID":"e1","role":"assistant","blocks":[{"kind":"text","text":"ok"}],"truncated":false,\
+        "toolName":null,"timestamp":1234,"timing":{"sentAt":"bad"},"argumentBytes":"bad","hook":42}
+        """
+        let message = try Wire.decode(NativeThreadMessage.self, messageJSON)
+        #expect(message.entryID == "e1" && message.toolName == nil && message.timestamp == 1234)
+        #expect(message.timing == nil && message.argumentBytes == nil && message.hook == nil)
+
+        let snapJSON = """
+        {"piSessionID":"s","generation":"g","revision":7,"running":false,"supportedActions":["send"],\
+        "dialogsSupported":true,"dialogs":[],"messages":[],"provisional":[],"clipped":false,\
+        "model":null,"olderCursor":null,"suggestedPrompt":null,"preview":null}
+        """
+        let snap = try Wire.decode(NativeThreadSnapshot.self, snapJSON)
+        #expect(snap.piSessionID == "s" && snap.revision == 7 && snap.model == nil && snap.olderCursor == nil && !snap.isPreview)
+    }
 }
