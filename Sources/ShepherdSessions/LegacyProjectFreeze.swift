@@ -27,6 +27,43 @@ struct LegacyProjectFreeze: @unchecked Sendable {
     private static let splitKeys = ["spaces", "tabs", "agents", "automations"]
     private static let modelledKeys: Set<String> = ["spaces", "tabs", "agents", "automations", "designs",
                                                     "projects", "projectSummaries", "projectExecutions"]
+    private static let immediateMarkerBytes: [Data] = [
+        Data(#""holdsProjects""#.utf8),
+        Data(#""retiredProjectRetention""#.utf8),
+        Data(#""coordinatorFor""#.utf8),
+        Data(#""projectWorkerFor""#.utf8),
+        Data(#""executionFor""#.utf8),
+        Data(#""projectID""#.utf8),
+    ]
+    private static let unicodeEscapeBytes = Data(#"\u"#.utf8)
+
+    /// Fast raw-byte check for legacy markers that never appear in a clean modern workspace.
+    /// `"projects"` and `"projectExecutions"` are omitted because modern files still encode empty
+    /// arrays (`[]`); `needsSplit(_:rawData:)` checks whether those decoded arrays are non-empty.
+    static func hasImmediateMarkers(in data: Data) -> Bool {
+        immediateMarkerBytes.contains { data.range(of: $0) != nil }
+    }
+
+    /// Whether a successfully decoded `ShepherdState` still needs `split(_:)`: either it carries
+    /// legacy records, or raw bytes cannot be trusted by the UTF-8 marker fast path (`\u` escapes
+    /// could disguise an unmodelled marker key such as `retiredProjectRetention`, and any NUL byte
+    /// indicates a non-UTF-8 encoding such as UTF-16/UTF-32).
+    static func needsSplit(_ state: ShepherdState, rawData: Data) -> Bool {
+        !state.projects.isEmpty
+            || !state.projectExecutions.isEmpty
+            || state.spaces.contains(where: \.holdsProjects)
+            || state.automations.contains(where: { $0.projectID != nil })
+            || state.agents.contains(where: { $0.coordinatorFor != nil || $0.projectWorkerFor != nil || $0.executionFor != nil })
+            || rawData.range(of: unicodeEscapeBytes) != nil
+            || containsNUL(rawData)
+    }
+
+    private static func containsNUL(_ data: Data) -> Bool {
+        data.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress, !buffer.isEmpty else { return false }
+            return memchr(base, 0, buffer.count) != nil
+        }
+    }
 
     /// Top-level fields the active model does not know (and the ones it ignores), kept as they were.
     private let other: [String: Any]

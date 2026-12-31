@@ -215,4 +215,32 @@ struct StateStoreTests {
         #expect(object["spend"] == nil)
         #expect(object["worktreeBranch"] as? String == "feat/x")
     }
+
+    @Test func deferredLoadStaysReadOnlyUntilLoadedAndReadsLatestFile() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("state.json")
+        try Data("not json".utf8).write(to: url)
+
+        let store = StateStore(url: url, readOnly: true, retiresLogicalProjects: true, loadImmediately: false)
+        #expect(store.state == ShepherdState())
+        #expect(store.committed == ShepherdState())
+        #expect(throws: StateStoreError.self) { try store.update { $0.spaces.append(Space(name: "x", path: "/tmp/x")) } }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["state.json"])
+
+        let initial = Self.validState()
+        try JSONEncoder().encode(initial).write(to: url)
+        store.load(readOnly: false)
+        #expect(store.state == initial)
+        #expect(store.committed == initial)
+
+        // Overwrite with an equal-length external update and confirm reload does not serve stale state.
+        var updated = initial
+        updated.spaces[0].name = "bravo"
+        #expect(updated.spaces[0].name.utf8.count == initial.spaces[0].name.utf8.count)
+        try JSONEncoder().encode(updated).write(to: url)
+        store.load(readOnly: false)
+        #expect(store.state == updated)
+        #expect(store.committed == updated)
+    }
 }

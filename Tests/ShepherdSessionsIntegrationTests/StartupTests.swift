@@ -310,4 +310,36 @@ struct StartupTests {
         h.server.stop()
         #expect(!FileManager.default.fileExists(atPath: h.socketPath))
     }
+
+    @Test func startupLoadsExternalChangesAfterInitAndAcrossRestart() throws {
+        let dir = try makeScratchDirectory("external-reload")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let stateURL = dir.appendingPathComponent("state.json")
+        let socketPath = dir.appendingPathComponent("s.sock").path
+
+        let spaceA = Fixture.space("alpha")
+        try JSONEncoder().encode(ShepherdState(spaces: [spaceA])).write(to: stateURL)
+
+        let server = SessionServer(socketPath: socketPath, stateURL: stateURL)
+        defer { server.stop() }
+
+        // External write after init (same byte length as spaceA) must be seen on start().
+        var spaceB = spaceA
+        spaceB.name = "bravo"
+        try JSONEncoder().encode(ShepherdState(spaces: [spaceB])).write(to: stateURL)
+
+        try server.start()
+        #expect(server.state.spaces == [spaceB])
+
+        // Stop, write a new workspace externally with stale working status, and restart.
+        server.stop()
+        let spaceC = Fixture.space("charlie")
+        let worker = Fixture.agent(in: spaceC, status: .working)
+        try JSONEncoder().encode(Fixture.workspace([worker], space: spaceC)).write(to: stateURL)
+
+        try server.start()
+        #expect(server.state.spaces == [spaceC])
+        #expect(server.state.agents.map(\.id) == [worker.agent.id])
+        #expect(server.state.agents.first?.status == .idle)
+    }
 }
