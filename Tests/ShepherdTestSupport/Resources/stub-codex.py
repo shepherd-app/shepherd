@@ -185,7 +185,8 @@ def call_external(server_name, tool_name, arguments):
 
 
 def open_thread(thread, params, answer, refuse):
-    global names, external_servers
+    global names, external_servers, tool_params
+    tool_params = params
     external_servers = {name: server for name, server in params.get("config", {}).get("mcp_servers", {}).items()
                         if name != "shepherd"}
     names = start_tools(params)
@@ -369,6 +370,14 @@ for line in sys.stdin:
             goal_ends = None
             reply(thread, turn, "Finished the goal")
             continue
+        if text == "reconnect and check agent_list":
+            tools.stdin.close()
+            tools.wait(timeout=5)
+            names = start_tools(tool_params)
+            if not names or "agent_list" not in names:
+                reply(thread, turn, "reconnect failed")
+                continue
+            text = "checked agent_list"
         if text == "checked agent_list":
             blocked, _, _ = hook("PreToolUse", "m-" + turn, "", "mcp__shepherd__agent_list", {})
             if blocked:

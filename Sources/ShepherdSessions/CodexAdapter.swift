@@ -3,6 +3,50 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
+/// An update can retire the app while Codex is still running, even before host handoff. A fresh
+/// --tool-hook (or reconnecting tool server) checks the adapter by audit token, but Security also
+/// needs a path to its running executable and the signed Info.plist. Keep the inode reachable until
+/// the adapter exits. Nothing launches from this directory. Both peers still use LocalPeer as usual.
+private struct AdapterIdentity {
+    private let root: URL
+    private let binary: URL
+    private let contents: URL?
+
+    init?(_ executable: URL) {
+        // A read-only or different volume may not permit a hard link. Leave ordinary verification
+        // and the host's safe idle refresh in place there. A failed check still blocks the call.
+        var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent(".shepherd-XXXXXX").utf8CString)
+        guard mkdtemp(&template) != nil else { return nil }
+        root = URL(fileURLWithPath: String(cString: template), isDirectory: true)
+        let parent = executable.deletingLastPathComponent()
+        let bundled = parent.lastPathComponent == "MacOS" && parent.deletingLastPathComponent().lastPathComponent == "Contents"
+        contents = bundled ? root.appendingPathComponent("Adapter.app/Contents") : nil
+        binary = (contents?.appendingPathComponent("MacOS") ?? root).appendingPathComponent(executable.lastPathComponent)
+        do {
+            if let contents {
+                try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let info = parent.deletingLastPathComponent().appendingPathComponent("Info.plist")
+                try Data(contentsOf: info).write(to: contents.appendingPathComponent("Info.plist"), options: .withoutOverwriting)
+            }
+            guard link(executable.path, binary.path) == 0 else { remove(); return nil }
+        } catch {
+            remove()
+            return nil
+        }
+    }
+
+    func remove() {
+        unlink(binary.path)
+        if let contents {
+            unlink(contents.appendingPathComponent("Info.plist").path)
+            rmdir(binary.deletingLastPathComponent().path)
+            rmdir(contents.path)
+            rmdir(contents.deletingLastPathComponent().path)
+        }
+        rmdir(root.path)
+    }
+}
+
 /// Stdio boundary for `Shepherd --codex-rpc`. Only this process speaks both protocols: the host's RPC on its own
 /// pipes, and `codex app-server`'s (one JSON object a line) on a child's.
 public enum CodexAdapter {
@@ -19,6 +63,8 @@ public enum CodexAdapter {
             // A helper's calls run no hooks, as pi's subagents' don't.
             let hooks = try environment["SHEPHERD_CODEX_CHILD_DIR"] == nil ? ToolHookChannel() : nil
             defer { hooks?.cleanup() }
+            let identity = hooks == nil ? nil : hookExecutable.flatMap { AdapterIdentity($0) }
+            defer { identity?.remove() }
             let configuration = try CodexConfiguration(environment: environment, cwd: cwd,
                                                        hookCommand: hookExecutable.flatMap { hooks?.command($0) })
             try configuration.checkBinary(verify)

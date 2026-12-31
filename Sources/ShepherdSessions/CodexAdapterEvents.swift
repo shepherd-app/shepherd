@@ -150,8 +150,8 @@ extension CodexBridge {
               (run["sourcePath"] as? String)?.hasPrefix("/<session-flags>/") == true, let id = run["id"] as? String,
               !toldHookFailed, !hooked.contains(where: { id.hasSuffix(":" + $0) }) else { return }
         toldHookFailed = true
-        try notice("Codex couldn't run Shepherd's hook check, so it blocked a tool call and will block the next ones too. "
-            + "Quit and reopen Shepherd on the thread's Mac. If tools are still blocked, reinstall it.")
+        try notice("Codex couldn't run Shepherd's hook check, so it blocked a tool call. If this keeps happening, "
+            + "quit and reopen Shepherd on the thread's Mac. If tools are still blocked, reinstall it.")
     }
 
     private func limits(_ params: CodexFrame) {
