@@ -12,7 +12,7 @@ extension ShepherdTools {
                 } catch let error as ToolFailure where error.hostMessage != nil {
                     throw error
                 } catch {
-                    throw ToolFailure("Consultation outcome unknown. Do not repeat it or infer permission. Report internal coordination blockers to the lead in your result. Only ask the person for genuine decisions.", code: "outcome_unknown")
+                    throw ToolFailure("Consultation outcome unknown. Do not repeat it or infer permission. Report internal coordination blockers to the lead in your result. Use your judgment on presentation. Only ask the person for genuine decisions.", code: "outcome_unknown")
                 }
             }]
         }

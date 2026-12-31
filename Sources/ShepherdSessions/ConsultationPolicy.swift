@@ -9,7 +9,6 @@ enum ConsultationPolicy {
     enum Route {
         case fact(String)
         case blocked(String)
-        case routine(Routine)
         case human(WorkerConsultation.Prompt, revision: Bool = false)
     }
 
@@ -40,7 +39,7 @@ enum ConsultationPolicy {
             return .fact(text)
         }
         guard request.details == nil, request.options.isEmpty, request.pictures.isEmpty else { return .human(request) }
-        if let routine = Routine(request: request) { return .routine(routine) }
+        if let routine = Routine(request: request) { return .fact(routine.defaultAdvice) }
         func ask(_ question: String) -> Route {
             .human(.init(question: question, details: nil, options: [], pictures: []))
         }

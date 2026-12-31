@@ -707,6 +707,14 @@ final class FleetDispatch: @unchecked Sendable {
             inbound[id]?.record.move?.stage = .staged
             changed = true
         }
+        // Older workers persisted the activity, but their tool calls and viewer
+        // tickets cannot survive a restart or handoff. Refresh only our own receipts.
+        for (id, entry) in inbound where entry.record.orchestratorWork != nil &&
+            entry.record.state == .running && entry.record.activity == "consulting" && consultations[id] == nil {
+            inbound[id]?.record.activity = entry.record.remoteAgentID.flatMap(host.threadFacts).map { Self.activity($0, worker: true) }
+            inbound[id]?.unsent = true
+            changed = true
+        }
         // A reserved create may already have spawned, even without a running receipt.
         // Cold starts never replay a worker's prompt. Handoffs keep running sessions.
         for (id, entry) in inbound where entry.workerLaunch != nil && entry.workerStop == nil &&

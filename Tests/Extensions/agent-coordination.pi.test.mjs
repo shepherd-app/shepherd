@@ -80,19 +80,18 @@ test("live recipient read, control, cancellable wait and deletion request", asyn
   try {
     events.get("session_start")({}, ctx);
     await waitFor(() => frames.some((f) => f.type === "helloAgent"));
+    let result;
     const previousRole = process.env.SHEPHERD_ORCHESTRATOR;
     try {
       process.env.SHEPHERD_ORCHESTRATOR = "1";
       connection.write(JSON.stringify({ type: "orchestrator", id: 0, text: "W1 consultation" }) + "\n");
-      await waitFor(() => reports.length === 1);
-      assert.deepEqual(reports.shift(), { message: { customType: "shepherd-consultation", content: "W1 consultation", display: false },
-        options: { triggerTurn: true, deliverAs: "followUp" } });
-      assert.equal(sent.length, 0);
+      result = await receive({ operation: "read" });
     } finally {
       if (previousRole === undefined) delete process.env.SHEPHERD_ORCHESTRATOR;
       else process.env.SHEPHERD_ORCHESTRATOR = previousRole;
     }
-    let result = await receive({ operation: "read" });
+    assert.equal(reports.length, 0, "a stale consultation must not trigger a lead turn");
+    assert.equal(sent.length, 0);
     assert.equal(result.sessionID, "session-1");
     assert.doesNotMatch(result.text, /PRIVATE|IMAGEPAYLOAD|ARGS|HIDDEN/);
     let read = JSON.parse(result.text);
