@@ -613,7 +613,12 @@ struct SecurityCLIKeychain: FleetSecurityKeychain {
         )
         if result.status == Self.itemNotFoundStatus { return nil }
         guard result.status == 0 else { throw CocoaError(.fileReadUnknown) }
-        return Self.decodeSecurityOutput(result.output)
+        let decoded = Self.decodeSecurityOutput(result.output)
+        if service.hasPrefix("Claude Code-credentials-"),
+           decoded == nil || String(data: result.output, encoding: .utf8) == nil {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return decoded
     }
 
     func write(_ value: String?, service: String, account: String) throws {
@@ -702,6 +707,19 @@ final class FleetSecurityKeychainSource: FleetUnitSource {
         self.exclusions = exclusions
         self.entries = entries
         self.onWrite = onWrite
+    }
+
+    // Never route Claude through the generic missing-value/deletion or LWW paths.
+    var claude: FleetClaudeAuth? {
+        guard let entry = entries.first(where: { $0.id == "claude/subscription" }) else { return nil }
+        return FleetClaudeAuth(entry: entry, keychain: keychain, exclusions: exclusions,
+                               offer: offer, onWrite: onWrite)
+    }
+
+    var otherProviders: FleetSecurityKeychainSource {
+        FleetSecurityKeychainSource(keychain: keychain, exclusions: exclusions,
+                                    entries: entries.filter { $0.id != "claude/subscription" },
+                                    offer: offer, onWrite: onWrite)
     }
 
     var isCredential: Bool { true }

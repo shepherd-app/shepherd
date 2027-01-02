@@ -407,7 +407,9 @@ public struct ClaudeAccount: Sendable {
 
     package func logout() throws {
         ClaudeHarness.invalidateModels()
-        guard try command("logout").0 == 0 else { throw Failure.unavailable }
+        try FleetClaudeAuth.logout(root: root) {
+            guard try command("logout").0 == 0 else { throw Failure.unavailable }
+        }
         try ClaudeUsage.clear(home: root)
     }
 

@@ -503,8 +503,13 @@ struct FleetCredentialsSyncTests {
         await b.server.fleetCredentialFence()
         #expect(secB.get(service: "gemini", account: "antigravity-unified") == "go-keyring-base64:ZmFrZS1hZ3ktMg==")
 
-        // Sign-out clears peer Keychain entry.
-        secA.set(service: claudeSvcA, account: "unknown", nil)
+        // Only a successful logout of the observed subscription clears the peer.
+        let support = a.server.pi.home.deletingLastPathComponent()
+        let entry = try #require(FleetSecurityKeychainEntry.defaults(supportDirectory: support).first { $0.service == claudeSvcA })
+        try FleetClaudeAuth(entry: entry, keychain: secA,
+                            exclusions: support.appendingPathComponent("fleet/credentials-excluded.json")).logout {
+            secA.set(service: claudeSvcA, account: "unknown", nil)
+        }
         a.server.settingsChanged(.harnessAccounts)
         try await eventually("Mac mini to clear Claude subscription") {
             secB.get(service: claudeSvcB, account: "unknown") == nil

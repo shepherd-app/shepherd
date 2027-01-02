@@ -118,6 +118,7 @@ final class FleetMaterializer {
     private let store: FleetStore
     private let url: URL
     private let clock: @Sendable () -> Date
+    private var claude: FleetClaudeAuth?
     private var sources: [FleetUnitSource] = []
     /// unit → hash of the value this Mac last held there that the store knows about ("-" unset).
     private var observed: [String: String]
@@ -141,6 +142,11 @@ final class FleetMaterializer {
     }
 
     func add(_ source: FleetUnitSource) {
+        if let security = source as? FleetSecurityKeychainSource, let subscription = security.claude {
+            claude = subscription
+            sources.append(security.otherProviders)
+            return
+        }
         sources.append(source)
         let store = store
         source.attach { unit in
@@ -192,6 +198,7 @@ final class FleetMaterializer {
     @discardableResult
     func scan(name: String, credentialsOnly: Bool = false) -> [FleetOp] {
         var emitted: [FleetOp] = []
+        if let claude { emitted = claude.scan(store: store, name: name, legacy: observed[claude.entry.unit]) }
         var changed = false
         // Kind first: a source that isn't asked about is not read, and `isReady` can be a read of its own files.
         for source in sources where (!credentialsOnly || source.isCredential) && source.isReady {
@@ -283,6 +290,9 @@ final class FleetMaterializer {
     func materialize(name: String) -> (notices: [Notice], failed: Bool) {
         var notices: [Notice] = []
         var failed = false
+        if let claude {
+            do { try claude.apply(store: store, legacy: observed[claude.entry.unit]) } catch { failed = true }
+        }
         var changed = false
         for source in sources where source.isReady {
             if let muse = (source as? FleetHarnessAuthSource)?.muse {
