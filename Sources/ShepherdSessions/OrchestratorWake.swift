@@ -352,6 +352,6 @@ extension ThreadPullRequest {
     var orchestratorPull: OrchestratorPullRequest {
         .init(number: ref.number, url: ref.url, merged: state == .merged, head: headRefOid.isEmpty ? nil : headRefOid,
               checks: checks, availability: state == .draft ? .draft : state == .open ? .open : .closed,
-              baseRefName: baseRefName)
+              baseRefName: baseRefName, mergeable: mergeable)
     }
 }

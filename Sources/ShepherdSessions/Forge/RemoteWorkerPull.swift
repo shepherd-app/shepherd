@@ -27,7 +27,7 @@ struct RemoteWorkerPull: Sendable {
 
     var command: ForgeCommand {
         let fields = """
-        number createdAt state isDraft headRefName headRefOid headRepository { nameWithOwner }
+        number createdAt state isDraft headRefName headRefOid mergeable headRepository { nameWithOwner }
         commits(last:1) { nodes { commit { oid statusCheckRollup {
           state contexts(first:100) { totalCount nodes { __typename
             ... on CheckRun { name status conclusion }
@@ -64,6 +64,7 @@ struct RemoteWorkerPull: Sendable {
             var number: Int
             var createdAt, state, headRefName, headRefOid: String
             var isDraft: Bool
+            var mergeable: String?
             struct Head: Decodable { var nameWithOwner: String }
             var headRepository: Head
             struct Commits: Decodable {
@@ -111,7 +112,14 @@ struct RemoteWorkerPull: Sendable {
         let ref = ForgeItemRef(kind: .pullRequest, repo: repo, number: pull.number)
         let commit = pull.commits.nodes.last?.commit
         let checks = commit?.oid == head ? commit?.statusCheckRollup?.checks : nil
+        let mergeable: OrchestratorPullRequest.Mergeability? = switch pull.mergeable?.uppercased() {
+        case "MERGEABLE": .mergeable
+        case "CONFLICTING": .conflicting
+        case "UNKNOWN": .unknown
+        default: nil
+        }
         return OrchestratorPullRequest(number: pull.number, url: ref.url, merged: pull.state == "MERGED",
-                                       head: head, checks: checks, availability: pull.state == "OPEN" ? (pull.isDraft ? .draft : .open) : .closed)
+                                       head: head, checks: checks, availability: pull.state == "OPEN" ? (pull.isDraft ? .draft : .open) : .closed,
+                                       mergeable: mergeable)
     }
 }

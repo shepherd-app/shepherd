@@ -59,7 +59,7 @@ extension ThreadPullRequest {
     /// `gh pr view` in `cwd` through a login shell: the lookup a host with no app uses. Nil when the
     /// branch has no pull request; throws when gh couldn't say.
     public static func lookup(cwd: String, includeChecks: Bool = false) async throws -> ThreadPullRequest? {
-        let fields = Self.fields + (includeChecks ? ",statusCheckRollup" : "")
+        let fields = Self.fields + (includeChecks ? ",statusCheckRollup,mergeable" : "")
         return try await Task.detached {
             let result = try BoundedCommand.run(["/bin/zsh", "-l", "-c", "GH_PROMPT_DISABLED=1 gh pr view --json \(fields)"],
                                                 directory: URL(fileURLWithPath: cwd, isDirectory: true), timeout: 20)
@@ -219,6 +219,52 @@ extension SessionServer {
     }
 }
 
+/// Adaptive cadence for active Orchestrator pull-request observation. Ordinary threads stay on
+/// `PullRequestLinks.pollInterval` (180s), while active Orchestrator work waiting on CI checks,
+/// mergeability computation, PR discovery, or observed merge landing polls quickly and backs off
+/// smoothly when nothing changes or lookups fail.
+struct PullRequestObservationSchedule: Sendable, Equatable {
+    static let activeInterval: TimeInterval = 15
+    static let warmInterval: TimeInterval = 30
+    static let steadyInterval: TimeInterval = 60
+    static let idleInterval: TimeInterval = 180
+
+    private(set) var unchangedPolls: Int = 0
+    private(set) var consecutiveFailures: Int = 0
+
+    mutating func recordObservation(changed: Bool, failed: Bool) {
+        if changed {
+            unchangedPolls = 0
+            consecutiveFailures = 0
+        } else if failed {
+            consecutiveFailures += 1
+        } else {
+            consecutiveFailures = 0
+            unchangedPolls += 1
+        }
+    }
+
+    mutating func nudge() {
+        unchangedPolls = 0
+        consecutiveFailures = 0
+    }
+
+    func nextInterval(hasUrgentWork: Bool) -> TimeInterval {
+        guard hasUrgentWork else { return Self.idleInterval }
+        let base: TimeInterval
+        if unchangedPolls < 4 {
+            base = Self.activeInterval
+        } else if unchangedPolls < 8 {
+            base = Self.warmInterval
+        } else {
+            base = Self.steadyInterval
+        }
+        guard consecutiveFailures > 0 else { return base }
+        let factor = pow(2.0, Double(min(consecutiveFailures, 4)))
+        return min(Self.idleInterval, base * factor)
+    }
+}
+
 /// Close threads when their pull request merges: the link each local thread keeps to its branch's
 /// pull request, looked up at turn end, as the side pane opens and on a poll, and the close it
 /// drives once a merge is seen. Not persisted.
@@ -226,6 +272,7 @@ extension SessionServer {
 public final class PullRequestLinks {
     /// How often open pull requests are looked up again: merges usually land while a thread idles.
     public static let pollInterval: Duration = .seconds(180)
+    nonisolated static let pollIntervalSeconds: TimeInterval = 180
     /// Failures past the first the poll retries a thread without an open link, on every automatic
     /// path alike; an authoritative answer starts the count over, and an explicit refresh always asks.
     static let lookupRetries = 3
@@ -255,12 +302,25 @@ public final class PullRequestLinks {
     private var asked = 0
     /// A caller while one is under way gets that one's answer, not the link from before it.
     private var refreshes: [AgentID: Task<ThreadPullRequest?, Never>] = [:]
+    var observationSchedule = PullRequestObservationSchedule()
+    private var pollWait: (id: UUID, continuation: CheckedContinuation<Void, Never>)?
+    private var pendingNudge = false
+    /// Test seam for deterministic poll-loop lifecycle tests without wall-clock sleeps.
+    var pollSleep: (@MainActor (TimeInterval) async -> Void)?
+    /// Test seam for overriding full-poll cadence in lifecycle tests.
+    var fullPollIntervalOverride: TimeInterval?
+    /// Test seam for injecting a synthetic clock in lifecycle tests.
+    var now: @MainActor () -> Date = { Date() }
+    /// Test seam for pure unit tests without a live SessionServer.
+    var workspaceOverride: (@MainActor () -> ShepherdState)?
+    /// Test seam for observing remote-only poll outcomes in pure unit tests.
+    var remotePullRefresher: (@MainActor (AgentID, Int) async -> (changed: Bool, failed: Bool))?
     private weak var server: SessionServer?
     private let hosting: PullRequestLinkHosting
     var workerRead: ForgeService.Runner? { hosting.workerRead }
-    private var workspace: ShepherdState? { server?.state }
+    private var workspace: ShepherdState? { workspaceOverride?() ?? server?.state }
 
-    init(server: SessionServer, hosting: PullRequestLinkHosting) {
+    init(server: SessionServer?, hosting: PullRequestLinkHosting) {
         self.server = server
         self.hosting = hosting
     }
@@ -434,14 +494,199 @@ public final class PullRequestLinks {
         return found
     }
 
-    /// The poll, every `pollInterval` until the task is cancelled.
+    private func resumePollWait(id: UUID? = nil) {
+        guard let current = pollWait else { return }
+        if let id, current.id != id { return }
+        pollWait = nil
+        current.continuation.resume()
+    }
+
+    /// Reset adaptive backoff and wake the polling loop immediately when an Orchestrator
+    /// PR enters a time-sensitive state (turn ended, review marked, lead rested).
+    func nudgeOrchestratorObservation() {
+        observationSchedule.nudge()
+        let hasUrgent = workspace.map {
+            let targets = Self.urgentOrchestratorTargets(in: $0, links: links, stale: staleClosures)
+            return !targets.local.isEmpty || !targets.remote.isEmpty
+        } ?? false
+        guard hasUrgent else { return }
+        if pollWait != nil {
+            resumePollWait()
+        } else {
+            pendingNudge = true
+        }
+    }
+
+    /// Wait for `seconds`, exiting promptly on cancellation or an explicit nudge. Every
+    /// wait carries a unique fence ID so a stale timer or cancellation from an earlier wait
+    /// can never resume a later wait or spin the loop.
+    func waitForNextPoll(_ seconds: TimeInterval) async {
+        if Task.isCancelled { return }
+        if pendingNudge {
+            pendingNudge = false
+            return
+        }
+        let clamped = max(0, seconds)
+        guard clamped > 0 else { return }
+        let waitID = UUID()
+        let sleepFn = pollSleep ?? { duration in
+            try? await Task.sleep(for: .seconds(duration))
+        }
+        let timer = Task { @MainActor [weak self] in
+            await sleepFn(clamped)
+            guard !Task.isCancelled else { return }
+            self?.resumePollWait(id: waitID)
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                if self.pendingNudge {
+                    self.pendingNudge = false
+                    continuation.resume()
+                    return
+                }
+                self.resumePollWait()
+                self.pollWait = (waitID, continuation)
+            }
+        } onCancel: {
+            timer.cancel()
+            Task { @MainActor [weak self] in
+                self?.resumePollWait(id: waitID)
+            }
+        }
+        timer.cancel()
+        resumePollWait(id: waitID)
+    }
+
+    /// The poll: full pass every `pollInterval` (180s), plus fast adaptive observation for
+    /// active Orchestrator PRs waiting on checks, mergeability, discovery, or landing.
     @discardableResult
     public func startPolling() -> Task<Void, Never> {
         Task { @MainActor [weak self] in
+            guard let self else { return }
+            var lastFullPoll = self.now()
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.pollInterval)
-                await self?.poll()
+                let fullInterval = self.fullPollIntervalOverride ?? Self.pollIntervalSeconds
+                let untilFull = max(0, fullInterval - self.now().timeIntervalSince(lastFullPoll))
+                let hasUrgent = self.workspace.map {
+                    let targets = Self.urgentOrchestratorTargets(in: $0, links: self.links, stale: self.staleClosures)
+                    return !targets.local.isEmpty || !targets.remote.isEmpty
+                } ?? false
+                let wait = hasUrgent
+                    ? min(self.observationSchedule.nextInterval(hasUrgentWork: true), untilFull)
+                    : untilFull
+                await self.waitForNextPoll(wait)
+                if Task.isCancelled { break }
+                if self.now().timeIntervalSince(lastFullPoll) >= fullInterval {
+                    await self.poll()
+                    lastFullPoll = self.now()
+                } else {
+                    await self.pollOrchestratorActive()
+                }
             }
+        }
+    }
+
+    /// Targeted fast poll for Orchestrator workers in time-sensitive PR states (pending checks,
+    /// unknown mergeability, undiscovered PR in review, active verification, or ready-to-merge
+    /// awaiting observed landing). Never touches ordinary non-orchestrator threads.
+    func pollOrchestratorActive() async {
+        guard !Task.isCancelled, let state = workspace else { return }
+        let targets = Self.urgentOrchestratorTargets(in: state, links: links, stale: staleClosures)
+        guard !targets.local.isEmpty || !targets.remote.isEmpty else { return }
+        let linksBefore = links
+        let failuresBefore = lookupFailures
+        passAnswers = [:]
+        var attemptedLocal = 0
+        var failedLocal = 0
+        for agent in state.agents where targets.local.contains(agent.id) {
+            if Task.isCancelled { break }
+            guard GitWorktree.isRepo(Self.cwd(of: agent, in: state)) else { continue }
+            attemptedLocal += 1
+            polled.insert(agent.id)
+            _ = await automaticRefresh(agent.id, usingPassAnswer: true)
+            if lookupFailures[agent.id, default: 0] > failuresBefore[agent.id, default: 0] {
+                failedLocal += 1
+            }
+        }
+        passAnswers = nil
+        var attemptedRemote = 0
+        var failedRemote = 0
+        var remoteChanged = false
+        if !Task.isCancelled, !targets.remote.isEmpty {
+            let refresher: (@MainActor (AgentID, Int) async -> (changed: Bool, failed: Bool))? = remotePullRefresher
+                ?? server?.orchestratorDesk.map { desk in { lead, work in await desk.refreshRemotePull(lead, work) } }
+            if let refresher {
+                for target in targets.remote {
+                    if Task.isCancelled { break }
+                    attemptedRemote += 1
+                    let outcome = await refresher(target.lead, target.work)
+                    if outcome.changed { remoteChanged = true }
+                    if outcome.failed { failedRemote += 1 }
+                }
+            }
+        }
+        let localChanged = targets.local.contains { links[$0] != linksBefore[$0] }
+        let totalAttempted = attemptedLocal + attemptedRemote
+        let totalFailed = failedLocal + failedRemote
+        let allFailed = totalAttempted > 0 && totalFailed == totalAttempted
+        observationSchedule.recordObservation(changed: localChanged || remoteChanged, failed: allFailed)
+    }
+
+    struct UrgentRemoteTarget: Hashable, Sendable {
+        let lead: AgentID
+        let work: Int
+    }
+
+    /// Orchestrator PRs that benefit from fast observation: pending checks, unknown mergeability,
+    /// in-review changes with no PR yet, active verification, or ready-to-merge awaiting landing.
+    /// Stopped leads, closed/merged PRs, and settled drafts/holds stay on the idle cadence.
+    nonisolated static func urgentOrchestratorTargets(in state: ShepherdState,
+                                                      links: [AgentID: ThreadPullRequest],
+                                                      stale: Set<AgentID> = [])
+        -> (local: Set<AgentID>, remote: [UrgentRemoteTarget]) {
+        let watched = watchedWorkers(in: state, links: links, stale: stale)
+        var local: Set<AgentID> = []
+        var remote: [UrgentRemoteTarget] = []
+        for leadAgent in state.agents {
+            guard let lead = leadAgent.orchestrator, !lead.stopped else { continue }
+            for item in lead.work where item.kind == .change && !item.needsOutcomeValidation {
+                if item.placement?.remote != nil {
+                    guard item.state == .inReview else { continue }
+                    if isUrgentPullState(item.pullRequest, reviewMark: item.reviewMark, state: item.state) {
+                        remote.append(UrgentRemoteTarget(lead: leadAgent.id, work: item.id))
+                    }
+                    continue
+                }
+                guard let thread = item.threadID, watched.contains(thread) else { continue }
+                let pull = item.pullRequest ?? links[thread]?.orchestratorPull
+                if isUrgentPullState(pull, reviewMark: item.reviewMark, state: item.state) {
+                    local.insert(thread)
+                }
+            }
+        }
+        return (local, remote)
+    }
+
+    private nonisolated static func isUrgentPullState(_ pull: OrchestratorPullRequest?,
+                                                      reviewMark: OrchestratorReviewMark?,
+                                                      state: OrchestratorWork.State) -> Bool {
+        switch state {
+        case .inReview:
+            guard let pull else { return true }
+            guard !pull.merged, pull.availability != .closed else { return false }
+            if pull.checks == .pending || pull.checks == nil || pull.mergeable == .unknown { return true }
+            if reviewMark?.action == .readyToMerge { return true }
+            if reviewMark?.action == .verifying, reviewMark?.waitingOn == nil { return true }
+            return false
+        case .working:
+            guard let pull, !pull.merged, pull.availability != .closed else { return false }
+            return pull.checks == .pending || pull.mergeable == .unknown
+        default:
+            return false
         }
     }
 

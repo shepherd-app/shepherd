@@ -25,6 +25,18 @@ struct PullRequestLookupTests {
         }
     }
 
+    @Test func mergeableStateIsParsedAndPreservedAcrossRoundTrip() throws {
+        for (raw, expected) in [("MERGEABLE", "mergeable"), ("CONFLICTING", "conflicting"), ("UNKNOWN", "unknown")] {
+            let json = #"{"url":"https://github.com/acme/shop/pull/9","state":"OPEN","headRefOid":"abc","mergeable":"\#(raw)"}"#
+            let link = try #require(ThreadPullRequest(json: json))
+            #expect(link.mergeable?.rawValue == expected)
+            #expect(link.orchestratorPull.mergeable?.rawValue == expected)
+            #expect(try JSONDecoder().decode(ThreadPullRequest.self, from: JSONEncoder().encode(link)) == link)
+        }
+        let absent = try #require(ThreadPullRequest(json: #"{"url":"https://github.com/acme/shop/pull/9","state":"OPEN"}"#))
+        #expect(absent.mergeable == nil)
+    }
+
     @Test func onlyGhSayingSoMeansThereIsNone() throws {
         let errors = Data(#"no pull requests found for branch "agent/refund-events""#.utf8)
         #expect(try ThreadPullRequest.answer(status: 1, output: Data(), errors: errors) == nil)
