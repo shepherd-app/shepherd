@@ -7,6 +7,34 @@ import ShepherdCore
 /// replies by hand, so both the Swift round trip and the exact hand-written shapes are contract.
 @Suite("Extension socket messages")
 struct ExtensionMessageTests {
+    @Test func orchestratorObjectiveWireRoundTripAndLegacyDecode() throws {
+        let samples: [OrchestratorCall] = [
+            .status(work: nil, objective: 1),
+            .dispatch(work: [.init(title: "Fix", brief: "Patch it", objective: 1)], objective: 1),
+            .finish(objective: 1, outcome: .done, note: "Merged in PR #12"),
+            .objective(objective: nil, title: "Fix badge", goal: "Badge count matches unread", kind: .fix,
+                       work: [1], attemptedSteps: ["Triaged"], addStep: nil, blockers: ["Needs PR"],
+                       nextAction: "Dispatch fix", reopen: nil),
+            .objective(objective: 1, addStep: "Dispatched W2", blockers: [], nextAction: "", reopen: true),
+        ]
+        for call in samples {
+            let encoded = try JSONEncoder().encode(call)
+            let decoded = try JSONDecoder().decode(OrchestratorCall.self, from: encoded)
+            #expect(decoded == call)
+        }
+        // Legacy finish/status/dispatch payloads without objective fields still decode cleanly.
+        let legacyFinish = #"{"finish":{"work":3,"outcome":"done","note":"All set"}}"#
+        #expect(try JSONDecoder().decode(OrchestratorCall.self, from: Data(legacyFinish.utf8))
+                == .finish(work: 3, outcome: .done, note: "All set"))
+        let legacyStatus = #"{"status":{"work":2}}"#
+        #expect(try JSONDecoder().decode(OrchestratorCall.self, from: Data(legacyStatus.utf8))
+                == .status(work: 2))
+        // Hand-written JSON from shepherd-orchestrator.ts for orchestrator_objective decodes without wrapper keys.
+        let extObjective = #"{"objective":{"title":"Fix crash","goal":"Stop startup crash","kind":"fix","blockers":["Need repro"]}}"#
+        #expect(try JSONDecoder().decode(OrchestratorCall.self, from: Data(extObjective.utf8))
+                == .objective(title: "Fix crash", goal: "Stop startup crash", kind: .fix, blockers: ["Need repro"]))
+    }
+
     @Test func rejectsMalformedWorkerSpeedAndUnsupportedFleetSpeed() {
         for value in ["null", "42", #""Fast""#, #""priority""#] {
             let json = #"{"title":"A","brief":"B","speed":\#(value)}"#

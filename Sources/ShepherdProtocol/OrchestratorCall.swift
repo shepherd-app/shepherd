@@ -4,14 +4,18 @@ import ShepherdCore
 /// What an Orchestrator's own thread asks its host (`orchestrator_*`, shepherd-orchestrator.ts), answered with text for the model.
 /// The host binds the caller to its connection, so a request never names an Orchestrator.
 public enum OrchestratorCall: Codable, Hashable, Sendable {
-    /// Everything in brief, or one piece of work with its thread's last message.
-    case status(work: Int?, report: Int? = nil, offset: Int? = nil)
+    /// Everything in brief, or one piece of work with its thread's last message, or one objective in full.
+    case status(work: Int?, report: Int? = nil, offset: Int? = nil, objective: Int? = nil)
     /// One page of local worker launch choices, optionally restricted to one harness.
     case models(harness: String? = nil, offset: Int? = nil)
-    /// All of it or none.
-    case dispatch(work: [Dispatch], callID: String? = nil)
+    /// All of it or none. Optional `objective` sets a default objective group for items in the batch.
+    case dispatch(work: [Dispatch], callID: String? = nil, objective: Int? = nil)
     case send(work: Int, text: String)
-    case finish(work: Int, outcome: Outcome, note: String)
+    case finish(work: Int? = nil, objective: Int? = nil, outcome: Outcome, note: String)
+    /// Create or update a persistent objective.
+    case objective(objective: Int? = nil, title: String? = nil, goal: String? = nil, kind: OrchestratorObjective.Kind? = nil,
+                   work: [Int]? = nil, attemptedSteps: [String]? = nil, addStep: String? = nil,
+                   blockers: [String]? = nil, nextAction: String? = nil, reopen: Bool? = nil)
     case review(work: Int, head: String, action: OrchestratorReviewMark.Action, evidence: String, proof: OrchestratorReviewMark.Proof? = nil, waitingOn: Int? = nil)
     case setFallbacks(models: [String])
 
@@ -40,6 +44,8 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
         public var reviews: Int?
         /// An existing branch or ref to start from instead of the project's base. Never with `after`.
         public var baseBranch: String?
+        /// Optional objective number (e.g. 1 for O1) grouping this assignment.
+        public var objective: Int?
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -49,11 +55,12 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
                           thinking: c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking),
                           speed: c.contains(.speed) ? c.decode(ServiceTier.self, forKey: .speed) : nil,
                           after: c.decodeIfPresent([String].self, forKey: .after), reviews: c.decodeIfPresent(Int.self, forKey: .reviews),
-                          host: c.decodeIfPresent(String.self, forKey: .host), baseBranch: c.decodeIfPresent(String.self, forKey: .baseBranch))
+                          host: c.decodeIfPresent(String.self, forKey: .host), baseBranch: c.decodeIfPresent(String.self, forKey: .baseBranch),
+                          objective: c.decodeIfPresent(Int.self, forKey: .objective))
         }
 
         public init(title: String, brief: String, kind: OrchestratorWork.Kind? = nil, project: String? = nil, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [String]? = nil, reviews: Int? = nil, host: String? = nil, baseBranch: String? = nil) {
+                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [String]? = nil, reviews: Int? = nil, host: String? = nil, baseBranch: String? = nil, objective: Int? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
@@ -65,6 +72,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
             self.host = host
             self.reviews = reviews
             self.baseBranch = baseBranch
+            self.objective = objective
         }
     }
 }

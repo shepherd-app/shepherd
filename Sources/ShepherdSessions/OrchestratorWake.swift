@@ -97,13 +97,14 @@ struct OrchestratorWake: Sendable {
     let operation: UUID
     let news: [OrchestratorUpdate]
     let reminders: [OrchestratorWork]
+    let objectiveReminders: [OrchestratorObjective]
     let report: (text: String, batch: NativeWorkReportBatch)?
     private let workers: [AgentID?]
     private(set) var interrupted: InterruptedWork? = nil
 
     static func continuation(_ attempt: InterruptedWork) -> Self? {
         guard let reservation = attempt.item.continuation else { return nil }
-        return Self(operation: reservation.operation, news: [], reminders: [], report: nil, workers: [], interrupted: attempt)
+        return Self(operation: reservation.operation, news: [], reminders: [], objectiveReminders: [], report: nil, workers: [], interrupted: attempt)
     }
 
     /// Stamp a batch before offering it. Later updates never join an already offered operation,
@@ -132,16 +133,20 @@ struct OrchestratorWake: Sendable {
                 }
             }
             let batch = sendable.map({ lead.updates[$0] }).filter { $0.deliveryID == id }
-            return Self(operation: id, news: batch, reminders: [], report: OrchestratorText.updates(batch, in: lead),
+            return Self(operation: id, news: batch, reminders: [], objectiveReminders: [], report: OrchestratorText.updates(batch, in: lead),
                         workers: batch.map { lead[$0.work]?.threadID })
         }
         let left = lead.awaitingAttention
-        guard reconcile, !left.isEmpty else { return nil }
-        let existing = left.compactMap(\.reminderID).first
+        let leftObjectives = lead.objectivesAwaitingAttention
+        guard reconcile, !left.isEmpty || !leftObjectives.isEmpty else { return nil }
+        let existing = left.compactMap(\.reminderID).first ?? leftObjectives.compactMap(\.reminderID).first
         let id = existing ?? newID
         let selected = Set(left.filter { $0.reminderID == existing }.map(\.id))
+        let selectedObjectives = Set(leftObjectives.filter { $0.reminderID == existing }.map(\.id))
         for i in lead.work.indices where selected.contains(lead.work[i].id) { lead.work[i].reminderID = id }
+        for i in lead.objectives.indices where selectedObjectives.contains(lead.objectives[i].id) { lead.objectives[i].reminderID = id }
         return Self(operation: id, news: [], reminders: lead.work.filter { selected.contains($0.id) },
+                    objectiveReminders: lead.objectives.filter { selectedObjectives.contains($0.id) },
                     report: nil, workers: [])
     }
 
@@ -187,7 +192,8 @@ struct OrchestratorWake: Sendable {
                 && news.allSatisfy { $0.deliveryRevision == Self.reviewRevision($0, in: lead) }
         }
         let eligible = lead.awaitingAttention
-        return reminders.allSatisfy(eligible.contains)
+        let eligibleObjectives = lead.objectivesAwaitingAttention
+        return reminders.allSatisfy(eligible.contains) && objectiveReminders.allSatisfy(eligibleObjectives.contains)
     }
 
     /// A consumed user row, validated history projection, or still-executable durable queue row

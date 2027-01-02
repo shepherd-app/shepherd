@@ -25,7 +25,7 @@ struct ShepherdToolsExtensionsTests {
                                              "project_assign", "project_follow_up", "project_resolve", "project_outcome", "project_list_spaces",
                                              "project_propose_space", "project_no_reply", "project_remember", "project_pin", "project_unpin",
                                              "project_set_reminder", "project_cancel_reminder", "project_ask_decision", "project_close_decision"]
-    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_models", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks", "orchestrator_review", "orchestrator_inbox", "orchestrator_resolve"]
+    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_models", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_objective", "orchestrator_fallbacks", "orchestrator_review", "orchestrator_inbox", "orchestrator_resolve"]
     private static let mcpSetup = ["mcp_setup"]
     private static let project = #"{"projectID":"p1","goal":"ship"}"#
 
@@ -784,7 +784,15 @@ struct ShepherdToolsExtensionsTests {
     @Test func anOrchestratorsToolsAndInstructionsComeFromTheOneFile() throws {
         let on = ["SHEPHERD_ORCHESTRATOR": "1"]
         #expect(try schema(tool("orchestrator_dispatch", on))["required"] as? [String] == ["work"])
-        #expect(try schema(tool("orchestrator_finish", on))["required"] as? [String] == ["work", "outcome", "note"])
+        #expect(try schema(tool("orchestrator_finish", on))["required"] as? [String] == ["outcome", "note"])
+        func prop(_ name: String, _ key: String) throws -> [String: Any] {
+            let props = try #require(schema(tool(name, on))["properties"] as? [String: Any])
+            return try #require(props[key] as? [String: Any])
+        }
+        #expect(try prop("orchestrator_dispatch", "objective")["minimum"] as? Int == 1)
+        #expect(try prop("orchestrator_status", "objective")["minimum"] as? Int == 1)
+        #expect(try prop("orchestrator_finish", "objective")["minimum"] as? Int == 1)
+        #expect(try prop("orchestrator_objective", "kind")["enum"] as? [String] == ["fix", "research"])
         let models = try schema(tool("orchestrator_models", on))
         #expect(models["required"] == nil)
         let properties = try #require(models["properties"] as? [String: Any])

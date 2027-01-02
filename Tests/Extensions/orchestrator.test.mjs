@@ -123,3 +123,18 @@ test("the host's refusal is the model's error; a lost answer says to look first"
   const lost = await launch(t, '1', () => null);
   await assert.rejects(lost.tools.get('orchestrator_send').execute('c', { work: 9, text: 'hi' }), /orchestrator_status/);
 });
+
+test('objective tooling sends compatible shapes for create, group dispatch, status and finish', async t => {
+  const { calls, tools } = await launch(t, '1');
+  const create = { title: 'Fix crash', goal: 'Stop startup crash', kind: 'fix', blockers: ['Need repro'], nextAction: 'Investigate' };
+  await tools.get('orchestrator_objective').execute('c1', create);
+  await tools.get('orchestrator_dispatch').execute('c2', { objective: 1, work: [{ title: 'Patch', brief: 'Fix it', objective: 1 }] });
+  await tools.get('orchestrator_status').execute('c3', { objective: 1 });
+  await tools.get('orchestrator_finish').execute('c4', { objective: 1, outcome: 'done', note: 'Merged in PR #5' });
+  assert.deepEqual(calls.map(call => call.request), [
+    { objective: create },
+    { dispatch: { objective: 1, work: [{ title: 'Patch', brief: 'Fix it', objective: 1 }], callID: 'c2' } },
+    { status: { objective: 1 } },
+    { finish: { objective: 1, outcome: 'done', note: 'Merged in PR #5' } },
+  ]);
+});
