@@ -324,7 +324,7 @@ private struct HarnessAccountSections: View {
                 }
             }
         }
-        if editable, let provider = keyFor, let name = (addable + keys).first(where: { $0.id == provider })?.name {
+        if editable, let provider = keyFor, let name = (addable + keys).first(where: { $0.id == provider && $0.auth != .checkFailed })?.name {
             keyForm(provider: provider, name: name, config: config, host: host)
         }
         if subscriptions.isEmpty, keys.isEmpty, addable.isEmpty {

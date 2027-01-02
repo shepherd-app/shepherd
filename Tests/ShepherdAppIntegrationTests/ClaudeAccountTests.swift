@@ -49,6 +49,7 @@ struct ClaudeAccountTests {
             touch "$CLAUDE_CONFIG_DIR/session"
             ;;
         status)
+            if test -f "$HOME/response"; then cat "$HOME/response"; exit "$(cat "$HOME/code")"; fi
             if test -f "$HOME/conflict"; then echo '{"loggedIn":false,"authMethod":"claude.ai"}'; exit 1; fi
             if test -f "$HOME/failed"; then exit 2; fi
             if test -f "$HOME/malformed"; then echo private-diagnostic; exit 0; fi
@@ -93,6 +94,32 @@ struct ClaudeAccountTests {
         #expect(await launchProblem()?.hasPrefix("Sign in to Claude Code") == true)
         try Data().write(to: account.root.appendingPathComponent("config/session"))
         #expect(await store.inventory().first?.auth == .signedIn)
+        let response = account.root.appendingPathComponent("response")
+        let code = account.root.appendingPathComponent("code")
+        let duplicates = [
+            #"{"loggedIn":true,"loggedIn":false,"authMethod":"claude.ai"}"#,
+            #"{"loggedIn":false,"loggedIn":true,"authMethod":"none"}"#,
+            #"{"loggedIn":true,"authMethod":"claude.ai","authMethod":"none"}"#,
+            #"{"loggedIn":false,"authMethod":"none","authMethod":"claude.ai"}"#,
+            #"{"loggedIn":true,"\u006coggedIn":false,"authMethod":"claude.ai"}"#,
+            #"{"\u006coggedIn":false,"loggedIn":true,"authMethod":"none"}"#,
+            #"{"loggedIn":true,"\u0061uthMethod":"claude.ai","authMethod":"none"}"#,
+            #"{"loggedIn":false,"authMethod":"none","auth\u004dethod":"claude.ai"}"#
+        ]
+        for (index, json) in duplicates.enumerated() {
+            try Data(json.utf8).write(to: response)
+            try Data(String(index % 2).utf8).write(to: code)
+            #expect(await store.inventory().first?.auth == .checkFailed)
+            #expect(await launchProblem() == "Couldn’t check the Claude Code sign-in. Retry to check again.")
+        }
+        try keys.write("fixture-key")
+        #expect(await launchProblem() == nil)
+        try keys.write(nil)
+        let valid = #"{"loggedIn":true,"authMethod":"claude.ai","extra":[{"loggedIn":false}],"note":"\"authMethod\":{}"}"#
+        try Data(valid.utf8).write(to: response)
+        try Data("0".utf8).write(to: code)
+        #expect(await launchProblem() == nil)
+        try FileManager.default.removeItem(at: response)
         for mode in ["failed", "malformed", "conflict"] {
             let flag = account.root.appendingPathComponent(mode)
             try Data().write(to: flag)

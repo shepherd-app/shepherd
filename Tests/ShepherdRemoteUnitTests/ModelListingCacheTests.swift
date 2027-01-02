@@ -295,17 +295,74 @@ struct AccountListingCacheTests {
         #expect(config.claude[host.id] != nil)
     }
 
-    @Test func aHostThatCannotAnswerKeepsTheAccountsItListedBefore() async {
+    @Test func aHostThatCannotAnswerKeepsTheKestrelAccountsItListedBefore() async {
         let (client, host) = host(), config = ClientHostConfig()
         client.refuses = true
         await config.readAccountsAhead(on: host)?.value
         #expect(config.problems[host.id] == nil, "reading ahead never shows a problem")
         client.refuses = false
-        await config.refresh(.claude, on: host)
-        let rows = config.accounts(on: host, page: .claude)
+        await config.refresh(.kestrel, on: host)
+        let rows = config.accounts(on: host, page: .kestrel)
         client.refuses = true
-        await config.refresh(.claude, on: host)
-        #expect(rows != nil && config.accounts(on: host, page: .claude) == rows)
+        await config.refresh(.kestrel, on: host)
+        #expect(rows != nil && config.accounts(on: host, page: .kestrel) == rows)
+    }
+
+    @Test func claudeInventoryFailuresReplaceStaleActionsUntilAReadSucceeds() async throws {
+        let (client, target) = host(), (other, another) = host()
+        let config = ClientHostConfig()
+        await config.refresh(.claude, on: another)
+        let untouched = try #require(config.claude[another.id])
+        await config.refresh(.kestrel, on: target)
+        let kestrel = try #require(config.kestrel[target.id])
+        for signedIn in [true, false] {
+            let rows = [
+                HostProviderStatus(id: "subscription", name: "Claude", badge: "Subscription",
+                                   auth: signedIn ? .signedIn : .notSignedIn, detail: "old",
+                                   usage: [.init(name: "Week", usedPercent: 15)]),
+                HostProviderStatus(id: "api-key", name: "Anthropic", badge: "API key", auth: signedIn ? .apiKey : .notSignedIn)
+            ]
+            client.claudeRows = rows
+            await config.refresh(.claude, on: target)
+            for wrongType in [true, false] {
+                #expect(config.accounts(on: target, page: .claude) == rows)
+                client.wrongClaudeInventory = wrongType
+                client.refuses = !wrongType
+                await config.refresh(.claude, on: target)
+                let failed = try #require(config.accounts(on: target, page: .claude))
+                #expect(failed.map(\.auth) == [.checkFailed, .checkFailed])
+                #expect(failed.allSatisfy { $0.problem != nil && $0.usage == nil && $0.detail == nil })
+                #expect(HostInventoryPresentation.providerPage(failed).addableKeys.isEmpty)
+                #expect(config.claude[another.id] == untouched && config.kestrel[target.id] == kestrel)
+                client.wrongClaudeInventory = false
+                client.refuses = false
+                if wrongType { await config.refresh(.claude, on: target) }
+                else { await config.readAccountsAhead(on: target)?.value }
+                #expect(config.accounts(on: target, page: .claude) == rows && config.problems[target.id] == nil)
+            }
+        }
+        #expect(client.configRequests.isEmpty && other.configRequests.isEmpty)
+    }
+
+    @Test func staleClaudeInventoryErrorsCannotReplaceNewerSuccess() async throws {
+        let (client, target) = host()
+        let config = ClientHostConfig(), gate = SettingsRequestGate()
+        client.wrongClaudeInventory = true
+        client.holdNextRead(gate)
+        let stale = Task { await config.refresh(.claude, on: target) }
+        await gate.waitUntilHeld()
+        client.wrongClaudeInventory = false
+        await config.refresh(.claude, on: target)
+        let latest = try #require(config.claude[target.id])
+        await gate.release()
+        await stale.value
+        #expect(config.claude[target.id] == latest && config.problems[target.id] == nil)
+        client.wrongClaudeInventory = true
+        await config.readAccountsAhead(on: target)?.value
+        #expect(config.claude[target.id]?.first?.auth == .checkFailed)
+        client.wrongClaudeInventory = false
+        await config.readAccountsAhead(on: target)?.value
+        #expect(config.claude[target.id] == latest)
     }
 
     @Test func aPagesFailedReadStopsBeingSaidOnceThePageIsReadAgain() async {
