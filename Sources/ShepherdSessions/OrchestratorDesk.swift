@@ -500,7 +500,26 @@ final class OrchestratorDesk {
             throw OrchestratorRefusal("Consultations require a live tool connection.")
         case .models(let harness, let offset):
             return try await server.orchestratorModels(from: id, harness: harness, offset: offset ?? 0)
-        case .status(let work, let report, let offset):
+        case .status(let work, let report, let offset, let objective):
+            if let objective {
+                guard work == nil, report == nil, offset == nil else {
+                    throw OrchestratorRefusal("Specify either work or objective.")
+                }
+                guard let obj = current.objective(objective) else {
+                    throw OrchestratorRefusal("There is no O\(objective).")
+                }
+                let linked = Set(obj.workIDs)
+                for item in current.work where linked.contains(item.id) {
+                    if let remote = item.placement?.remote {
+                        if item.followsRemote || item.needsOutcomeValidation { await workerChanged(id, remote.dispatchID) }
+                        await refreshRemotePull(id, item.id)
+                    }
+                }
+                guard let latest = lead(id), let refreshed = latest.objective(objective) else {
+                    throw OrchestratorRefusal("There is no O\(objective).")
+                }
+                return OrchestratorObjectiveText.detail(refreshed, in: latest, agents: server.state.agents)
+            }
             if let report {
                 guard let work, let item = current[work], let archive = item.reviewArchive,
                       report > 0, (offset ?? 0) >= 0 else { throw OrchestratorRefusal("Specify work with retained reports and a positive report number.") }
@@ -539,7 +558,7 @@ final class OrchestratorDesk {
                                                lastMessage: item.reviews == nil ? report?.text : nil, firstReport: firstReport)
             }
             return OrchestratorText.board(current, agents: server.state.agents, spaces: server.state.spaces.filter { !$0.hidden }, home: server.state.agents.first { $0.id == id }?.spaceID)
-        case .dispatch(let drafts, let callID):
+        case .dispatch(let drafts, let callID, let batchObjective):
             guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
             let state = server.state
             guard let sender = state.agents.first(where: { $0.id == id }) else { throw OrchestratorRefusal("The lead is gone.") }
@@ -556,7 +575,8 @@ final class OrchestratorDesk {
                     model = model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? hosting.defaults().model
                 }
                 ready.append((.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: model,
-                                    thinking: draft.thinking, speed: draft.speed, reviews: draft.reviews, host: host, baseBranch: draft.baseBranch), draft.after ?? []))
+                                    thinking: draft.thinking, speed: draft.speed, reviews: draft.reviews, host: host, baseBranch: draft.baseBranch,
+                                    objectiveID: draft.objective ?? batchObjective), draft.after ?? []))
             }
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
             let initial = ready
@@ -689,7 +709,8 @@ final class OrchestratorDesk {
             }
             pump(id)
             return "Dispatched " + made.map { item in
-                "W\(item.id) \(item.title)" + (item.after.isEmpty ? "" : " (after " + item.after.map { "W\($0)" }.joined(separator: ", ") + ")")
+                "W\(item.id) \(item.title)" + (item.objectiveID.map { " [O\($0)]" } ?? "")
+                    + (item.after.isEmpty ? "" : " (after " + item.after.map { "W\($0)" }.joined(separator: ", ") + ")")
                     + (item.baseBranch.map { " (from \($0))" } ?? "")
             }.joined(separator: "; ")
                 + ". You will be told when each finishes. Don't poll: end your turn unless you have more to dispatch or tell the person."
@@ -730,7 +751,22 @@ final class OrchestratorDesk {
             }
             lastSeen[thread] = Date()
             return "Sent to W\(work)."
-        case .finish(let work, let outcome, let note):
+        case .finish(let work, let objective, let outcome, let note):
+            if work != nil, objective != nil {
+                throw OrchestratorRefusal("Specify either work or objective, not both.")
+            }
+            if let objective {
+                guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
+                let state: OrchestratorObjective.State = switch outcome { case .done: .done; case .needsYou: .needsYou; case .stopped: .stopped }
+                try await change(id) { lead, now in
+                    guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
+                    try lead.finishObjective(objective, state, note: note, at: now)
+                }
+                return "O\(objective) is \(OrchestratorObjectiveText.word(state))."
+            }
+            guard let work else {
+                throw OrchestratorRefusal("Specify work or objective to finish.")
+            }
             guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
             let state: OrchestratorWork.State = switch outcome { case .done: .done; case .needsYou: .needsYou; case .stopped: .stopped }
             if state == .done, item.pullRequest.map({ !$0.merged }) == true {
@@ -744,6 +780,37 @@ final class OrchestratorDesk {
             }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
+        case .objective(let objective, let title, let goal, let kind, let work, let attemptedSteps, let addStep, let blockers, let nextAction, let reopen, let callID):
+            guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
+            if let objective {
+                let updated = try await change(id) { lead, now -> OrchestratorObjective in
+                    guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
+                    try lead.updateObjective(objective, title: title, goal: goal, kind: kind, linkWork: work,
+                                             attemptedSteps: attemptedSteps, addStep: addStep, blockers: blockers,
+                                             nextAction: nextAction, reopen: reopen ?? false, at: now)
+                    guard let obj = lead.objective(objective) else { throw OrchestratorRefusal("There is no O\(objective).") }
+                    return obj
+                }
+                guard let latest = lead(id) else { return "Updated O\(objective)." }
+                return "Updated " + OrchestratorObjectiveText.line(updated, in: latest, agents: server.state.agents)
+            }
+            guard let title, let goal else {
+                throw OrchestratorRefusal("Give a new objective a title and the original goal.")
+            }
+            let resolvedKind = kind ?? .fix
+            let (oid, created) = try await change(id) { lead, now -> (Int, OrchestratorObjective?) in
+                guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
+                let oid = try lead.createObjective(title: title, goal: goal, kind: resolvedKind,
+                                                   workIDs: work ?? [], attemptedSteps: attemptedSteps ?? [],
+                                                   addStep: addStep, blockers: blockers ?? [],
+                                                   nextAction: nextAction, callID: callID, at: now)
+                return (oid, lead.objective(oid))
+            }
+            guard let created else {
+                return "Already created O\(oid). Older settled objective has left the board."
+            }
+            guard let latest = lead(id) else { return "Created O\(created.id)." }
+            return "Created " + OrchestratorObjectiveText.line(created, in: latest, agents: server.state.agents)
         case .review(let work, let head, let action, let evidence, let proof, let waitingOn):
             guard !current.stopped, let thread = current[work]?.threadID,
                   let fresh = await server.pullRequestLinks?.freshPull(thread)?.orchestratorPull else {
@@ -2474,7 +2541,7 @@ final class OrchestratorDesk {
         let agents = server.state.agents
         guard let agent = agents.first(where: { $0.id == id }), agent.canHearWork,
               let current = agent.orchestrator, !current.stopped else { return }
-        guard !current.updates.isEmpty || (reconcile && !current.awaitingAttention.isEmpty),
+        guard !current.updates.isEmpty || (reconcile && (!current.awaitingAttention.isEmpty || !current.objectivesAwaitingAttention.isEmpty)),
               telling.insert(id).inserted else { return }
         Task {
             defer { telling.remove(id) }
@@ -2482,13 +2549,20 @@ final class OrchestratorDesk {
             guard let wake = try? await change(id, { lead, _ in
                 OrchestratorWake.reserve(&lead, reconcile: reconcile, newID: operation)
             }), let latest = lead(id) else { return }
-            let text = wake.report?.text ?? OrchestratorText.reminder(wake.reminders, in: latest, agents: agents)
+            let text = wake.report?.text ?? OrchestratorText.reminder(wake.reminders, objectives: wake.objectiveReminders, in: latest, agents: agents)
             guard await deliver(text, to: id, wake: wake).delivered else { return }
-            // A failed connection never consumes the reminder. Never acknowledge a replacement row.
+            // A failed connection never consumes the reminder. Never acknowledge a replacement or post-Stop row.
             await note(id) { lead, _ in
                 wake.acknowledgeNews(in: &lead)
-                for index in lead.work.indices where wake.reminders.contains(lead.work[index]) {
+                guard !lead.stopped else { return }
+                for index in lead.work.indices where wake.reminders.contains(lead.work[index])
+                    && lead.work[index].reminderID == wake.operation {
                     lead.work[index].reminded = true
+                }
+                for index in lead.objectives.indices where wake.objectiveReminders.contains(lead.objectives[index])
+                    && lead.objectives[index].reminderID == wake.operation
+                    && lead.objectives[index].stoppedByPerson != true {
+                    lead.objectives[index].reminded = true
                 }
             }
             Task {

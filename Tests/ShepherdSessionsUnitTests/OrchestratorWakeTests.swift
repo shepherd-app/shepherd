@@ -631,4 +631,43 @@ import ShepherdCore
         #expect(report.batch.reports(in: report.text).last?.body == "Approved")
         #expect(lead.reviewStage(for: 1, agents: []) == .awaitingReview)
     }
+
+    @Test func objectiveRemindersDeduplicateAcrossRestartAndHonorStop() throws {
+        var lead = OrchestratorLead()
+        let oid = try lead.createObjective(title: "Fix crash", goal: "Stop startup crash", kind: .fix,
+                                           blockers: ["Need patch"], nextAction: "Dispatch fix", at: now)
+        let w1 = try lead.add(.init(title: "Research", brief: "Investigate", kind: .research, spaceID: space, objectiveID: oid), at: now)
+        _ = lead.claim(w1, thread: worker, branch: nil, at: now)
+        _ = lead.started(w1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Found nil unwrap", pullRequest: nil, at: now)
+        lead.updates.removeAll()
+
+        // Reserve reminder for the unresolved fix objective.
+        let op1 = UUID()
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: op1))
+        #expect(wake.operation == op1)
+        #expect(wake.reminders.isEmpty)
+        #expect(wake.objectiveReminders.map(\.id) == [oid])
+        let text = OrchestratorText.reminder(wake.reminders, objectives: wake.objectiveReminders, in: lead, agents: [])
+        #expect(text.contains("O\(oid) [fix] Fix crash"))
+        #expect(text.contains("Stop startup crash"))
+        #expect(text.contains("finished research thread or closed PR does not resolve a fix objective"))
+
+        // Across a restart before ACK, reserve reuses the exact same operation ID for deduplication.
+        var restarted = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let replay = try #require(OrchestratorWake.reserve(&restarted, reconcile: true, newID: UUID()))
+        #expect(replay.operation == op1)
+        #expect(replay.matches(restarted))
+
+        // After ACK (reminded = true), reserve returns nil — no uncontrolled loop.
+        restarted.objectives[0].reminded = true
+        #expect(OrchestratorWake.reserve(&restarted, reconcile: true, newID: UUID()) == nil)
+
+        // Stop cancels in-flight matching and prevents any new objective reminder.
+        var stopped = lead
+        _ = stopped.stop(at: now)
+        #expect(!wake.matches(stopped))
+        #expect(stopped.objective(oid)?.reminderID == nil)
+        #expect(OrchestratorWake.reserve(&stopped, reconcile: true, newID: UUID()) == nil)
+    }
 }

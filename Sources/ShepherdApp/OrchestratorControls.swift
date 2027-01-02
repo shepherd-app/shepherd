@@ -15,7 +15,7 @@ struct OrchestratorMenuItems: View {
             } else {
                 Button("Stop All Work") { vm.setOrchestratorStopped(row, true) }.disabled(!orchestrator.isBusy)
             }
-            Button("Clear Past Work") { vm.clearOrchestratorPastWork(row) }.disabled(orchestrator.clearablePastWork.isEmpty)
+            Button("Clear Past Work") { vm.clearOrchestratorPastWork(row) }.disabled(!orchestrator.hasClearablePastWork)
         }
     }
 }

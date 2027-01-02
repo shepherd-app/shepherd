@@ -9,6 +9,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public var stopped = false
     /// Oldest first. Settled work past `settledLimit` is dropped, oldest first.
     public var work: [OrchestratorWork] = []
+    /// Persistent objectives tracked across work trims and restarts.
+    public var objectives: [OrchestratorObjective] = []
     /// Models the person said work may move to when a provider's limit is reached, in order.
     public var fallbackModels: [String] = []
     /// What the lead hasn't been told yet. Persisted, so a restart loses none.
@@ -24,10 +26,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// older states, which fall back to the work's own movement.
     public var resolvedThrough: [Int: Date] = [:]
     private(set) var nextNumber = 1
+    var nextObjectiveNumber = 1
     /// The host archives committed batches before replacing this inline tail. The
     /// witness lets it distinguish a new lead from missing or rolled-back storage.
     package var dispatchReceipts: [String: Range<Int>]?
     package var dispatchWitness: String?
+    package var objectiveReceipts: [String: Int]?
 
     package static func receiptKey(_ id: String) -> String {
         FleetHash(of: Data(id.precomposedStringWithCanonicalMapping.utf8)).hex
@@ -43,7 +47,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, clearedThreads, resolvedThrough, nextNumber, dispatchReceipts, dispatchWitness }
+    private enum CodingKeys: String, CodingKey { case stopped, work, objectives, fallbackModels, updates, clearedThreads, resolvedThrough, nextNumber, nextObjectiveNumber, dispatchReceipts, dispatchWitness, objectiveReceipts }
     private enum LegacyKeys: String, CodingKey { case dispatchCalls }
 
     public init(from decoder: any Decoder) throws {
@@ -67,6 +71,20 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             work[i].roundsByHead = nil
         }
         fallbackModels = try c.decodeIfPresent([String].self, forKey: .fallbackModels) ?? []
+        objectives = try c.decodeIfPresent([OrchestratorObjective].self, forKey: .objectives) ?? []
+        let savedObjective = try c.decodeIfPresent(Int.self, forKey: .nextObjectiveNumber)
+        let highestObjective = objectives.map(\.id).max() ?? 0
+        guard highestObjective < Int.max - 1, savedObjective != Int.max else {
+            throw DecodingError.dataCorruptedError(forKey: .nextObjectiveNumber, in: c, debugDescription: "Invalid objective number")
+        }
+        nextObjectiveNumber = max(savedObjective ?? 1, highestObjective + 1)
+        objectiveReceipts = try c.decodeIfPresent([String: Int].self, forKey: .objectiveReceipts)
+        for (key, oid) in objectiveReceipts ?? [:] {
+            guard FleetHash(hex: key) != nil, oid > 0, oid < Int.max - 1, savedObjective == nil || oid < nextObjectiveNumber else {
+                throw DecodingError.dataCorruptedError(forKey: .objectiveReceipts, in: c, debugDescription: "Invalid objective receipt")
+            }
+            nextObjectiveNumber = max(nextObjectiveNumber, oid + 1)
+        }
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
         clearedThreads = try c.decodeIfPresent(Set<AgentID>.self, forKey: .clearedThreads) ?? []
         resolvedThrough = try c.decodeIfPresent([Int: Date].self, forKey: .resolvedThrough) ?? [:]
@@ -263,6 +281,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             work[index].reviewRounds += 1
             work[index].updatedAt = now
         }
+        if let oid = draft.objectiveID {
+            try validateObjectiveForLink(oid)
+        }
         guard nextNumber < Int.max - 1 else { throw OrchestratorRefusal("Invalid work number.") }
         let id = nextNumber
         nextNumber += 1
@@ -275,11 +296,15 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         item.after = Array(Set(draft.after)).sorted()
         item.baseBranch = baseBranch
         item.reviews = draft.reviews
+        item.objectiveID = draft.objectiveID
         item.reviewingHead = draft.reviews.flatMap { self[$0]?.pullRequest?.head }
         if let target = draft.reviews, let producer = self[target], producer.placement?.remote == nil {
             item.reviewingPullRequest = producer.pullRequest
         }
         work.append(item)
+        if let oid = draft.objectiveID {
+            attachWork(id, toObjective: oid, at: now)
+        }
         return id
     }
 
@@ -380,6 +405,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].brief = nil
         work[index].set(.done, OrchestratorUpdate.commandHandled, at: now)
         noteHandled(work[index].id, at: now)
+        recordObjectiveWorkEvent(workID: work[index].id, step: "W\(work[index].id) (\(work[index].kind.rawValue)) completed: \(OrchestratorUpdate.commandHandled)",
+                                 completedNonChange: work[index].isCompletedNonChange, rearmReminder: true, at: now)
         tell(work[index].id, .finished, OrchestratorUpdate.commandHandled, at: now)
         rearmVerificationWaiters(of: work[index].id, at: now)
     }
@@ -398,6 +425,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             work[index].branch = nil
         }
         work[index].set(.failed, reason, at: now)
+        recordObjectiveWorkEvent(workID: id, step: "W\(id) failed to start: \(OrchestratorWork.firstLine(reason))", rearmReminder: true, at: now)
         tell(id, .failed, reason, at: now)
         rearmVerificationWaiters(of: id, at: now)
     }
@@ -405,6 +433,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func refusePlacement(_ id: Int, _ reason: String, at now: Date) {
         guard !stopped, let index = index(id), work[index].state == .waiting else { return }
         work[index].set(.failed, reason, at: now)
+        recordObjectiveWorkEvent(workID: id, step: "W\(id) placement refused: \(OrchestratorWork.firstLine(reason))", rearmReminder: true, at: now)
         tell(id, .failed, reason, at: now)
         rearmVerificationWaiters(of: id, at: now)
     }
@@ -517,6 +546,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
         work[index].awaitingMergedTurn = nil
         noteHandled(work[index].id, at: now)
+        recordObjectiveWorkEvent(workID: work[index].id,
+                                 step: "W\(work[index].id) (\(work[index].kind.rawValue)) finished: \(OrchestratorWork.firstLine(result))",
+                                 completedNonChange: work[index].isCompletedNonChange, rearmReminder: true, at: now)
         tell(work[index].id, .finished, result, at: now)
         rearmVerificationWaiters(of: work[index].id, at: now)
         return true
@@ -527,6 +559,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         let pendingFollowUp = work[index].state == .waiting && work[index].brief == nil
         guard work[index].state == .working || pendingFollowUp else { return }
         work[index].set(.failed, OrchestratorWork.firstLine(reason), at: now)
+        recordObjectiveWorkEvent(workID: work[index].id, step: "W\(work[index].id) failed: \(OrchestratorWork.firstLine(reason))", rearmReminder: true, at: now)
         tell(work[index].id, .failed, reason, at: now)
         rearmVerificationWaiters(of: work[index].id, at: now)
     }
@@ -625,6 +658,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             }
         }
         work[index].pullRequest = seen
+        if seen.availability == .closed && !seen.merged && before?.availability != .closed {
+            recordObjectiveWorkEvent(workID: work[index].id, step: "W\(work[index].id) PR #\(seen.number) closed without merge", rearmReminder: true, at: now)
+        }
         rearmVerificationWaiters(of: work[index].id, at: now)
         guard seen.merged, work[index].state != .merged else { return false }
         // A GitHub observation is not a receipt for the worker's final message.
@@ -632,6 +668,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].settledReview = work[index].reviewMark
         work[index].set(.merged, "", at: now)
         noteHandled(work[index].id, at: now)
+        recordObjectiveWorkEvent(workID: work[index].id, step: "W\(work[index].id) merged (PR #\(seen.number))", merged: work[index].isVerifiedMergedChange, rearmReminder: true, at: now)
         trim()
         return true
     }
@@ -660,7 +697,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         if next?.merged == true {
             work[i].set(.merged, "", at: now)
             noteHandled(work[i].id, at: now)
+            let prNumber = next?.number ?? 0
+            recordObjectiveWorkEvent(workID: work[i].id, step: "W\(work[i].id) merged (PR #\(prNumber))", merged: work[i].isVerifiedMergedChange, rearmReminder: true, at: now)
             trim()
+        } else if next?.availability == .closed, item.pullRequest?.availability != .closed {
+            let prNumber = next?.number ?? 0
+            recordObjectiveWorkEvent(workID: work[i].id, step: "W\(work[i].id) PR #\(prNumber) closed without merge", rearmReminder: true, at: now)
         } else if next?.availability != nil, item.pullRequest == nil || item.pullRequest?.availability != nil {
             // A recovered lookup isn't another result. Only rearm the existing
             // reminder for discovery or an observed transition.
@@ -695,6 +737,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
         if state == .done || state == .stopped { noteHandled(id, at: now) }
+        let settledNote = OrchestratorWork.firstLine(note)
+        let summary = settledNote.isEmpty ? "W\(id) settled as \(state.rawValue)" : "W\(id) settled as \(state.rawValue): \(settledNote)"
+        recordObjectiveWorkEvent(workID: id, step: summary, completedNonChange: work[index].isCompletedNonChange, rearmReminder: true, at: now)
         updates.removeAll { $0.work == id && ($0.kind != .finished || work[index].placement?.remote != nil) }
         rearmVerificationWaiters(of: id, at: now)
         trim()
@@ -734,16 +779,18 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// cards stay quiet even when their thread was already deleted. Returns how many rows went.
     @discardableResult
     public mutating func clearPastWork(at now: Date = Date()) -> Int {
-        let gone = Set(clearablePastWork.map(\.id))
-        guard !gone.isEmpty else { return 0 }
-        for id in gone {
+        let goneWork = Set(clearablePastWork.map(\.id))
+        let goneObjectives = Set(clearablePastObjectives.map(\.id))
+        guard !goneWork.isEmpty || !goneObjectives.isEmpty else { return 0 }
+        for id in goneWork {
             if let thread = self[id]?.threadID { clearedThreads.insert(thread) }
             resolvedThrough[id] = now
         }
         pruneResolvedThrough()
-        work.removeAll { gone.contains($0.id) }
-        for index in work.indices { work[index].after.removeAll { gone.contains($0) } }
-        return gone.count
+        work.removeAll { goneWork.contains($0.id) }
+        for index in work.indices { work[index].after.removeAll { goneWork.contains($0) } }
+        objectives.removeAll { goneObjectives.contains($0.id) }
+        return goneWork.count + goneObjectives.count
     }
 
     /// Its thread was closed or deleted. The row stays; unfinished work is stopped, since nobody is doing it.
@@ -752,13 +799,17 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work[index].threadID = nil
         work[index].reviewOperations = nil
         work[index].reviewSending = nil
-        if work[index].state.isOpen { work[index].set(.stopped, OrchestratorWork.deletedDetail, at: now) }
+        if work[index].state.isOpen {
+            work[index].set(.stopped, OrchestratorWork.deletedDetail, at: now)
+            recordObjectiveWorkEvent(workID: work[index].id, step: "W\(work[index].id) thread deleted", rearmReminder: true, at: now)
+        }
         rearmVerificationWaiters(of: work[index].id, at: now)
     }
 
     /// Stops everything: waiting work never starts. Returns the threads to stop.
     public mutating func stop(bound: Set<AgentID> = [], at now: Date) -> [AgentID] {
         stopped = true
+        disarmObjectivesForStop()
         let completed = Set(work.filter { $0.state == .done || $0.state == .merged }.map(\.id))
         updates.removeAll { $0.kind != .finished || !completed.contains($0.work) }
         var threads: [AgentID] = []
@@ -788,6 +839,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// up again: only it can tell each thread what still holds.
     public mutating func resume(at now: Date) -> [OrchestratorWork] {
         stopped = false
+        resumeObjectivesAfterStop()
         for index in work.indices where requeuesOnResume(work[index]) {
             work[index].wait(at: now)
         }
@@ -873,9 +925,13 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             !$0.state.isOpen && $0.threadID == nil && !$0.needsOutcomeValidation
                 && ($0.placement?.remote == nil || !pending.contains($0.id))
         }
-        guard settled.count > Self.settledLimit else { return }
+        guard settled.count > Self.settledLimit else {
+            trimObjectives()
+            return
+        }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }
+        trimObjectives()
         // Handling stays: a trim is automatic, never an acknowledgement, but it must not
         // lose a deliberate one from before.
     }
@@ -983,9 +1039,11 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         public var reviews: Int?
         /// An existing branch or ref to start from. Never with `after` or `reviews`.
         public var baseBranch: String?
+        /// Optional objective this work belongs to (explicit grouping).
+        public var objectiveID: Int?
 
         public init(title: String, brief: String, kind: Kind = .change, spaceID: SpaceID, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [Int] = [], reviews: Int? = nil, host: String? = nil, baseBranch: String? = nil) {
+                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [Int] = [], reviews: Int? = nil, host: String? = nil, baseBranch: String? = nil, objectiveID: Int? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
@@ -997,6 +1055,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
             self.host = host
             self.reviews = reviews
             self.baseBranch = baseBranch
+            self.objectiveID = objectiveID
         }
     }
 
@@ -1033,6 +1092,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     /// dependent's checkout must still contain when it starts. A name alone is never evidence.
     public var verifiedCommit: String?
     public var reviews: Int?
+    /// Optional objective this work belongs to (explicit grouping). Missing on older states.
+    public var objectiveID: Int?
     /// Host-only bodies share a namespace with the target, even after one of the work rows ages out.
     public var reviewArchive: UUID?
     /// Host receipt identifying the finished report in the lead transcript.
@@ -1168,7 +1229,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, baseBranch, verifiedCommit
-        case reviews, reviewRounds
+        case reviews, reviewRounds, objectiveID
         case reportReceipt, reportedAt, reportDigests, reviewEvidence, retirementIssue, retainedCheckoutPath, settledReview, awaitingMergedTurn
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, checksBeforeGap, reviewArchive, reviewStorageFailed
         case reviewSending, reviewOperations, reviewWrite, obsoleteReviewThrough
@@ -1200,6 +1261,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         baseBranch = try c.decodeIfPresent(String.self, forKey: .baseBranch)
         verifiedCommit = try c.decodeIfPresent(String.self, forKey: .verifiedCommit)
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
+        objectiveID = try c.decodeIfPresent(Int.self, forKey: .objectiveID)
         reviewOperations = try c.decodeIfPresent([UUID].self, forKey: .reviewOperations)
         reviewSending = try c.decodeIfPresent(UUID.self, forKey: .reviewSending)
         reviewWrite = try c.decodeIfPresent(UUID.self, forKey: .reviewWrite)
