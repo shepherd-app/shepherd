@@ -6100,4 +6100,141 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.state == .inReview)
         #expect(s.thread(1) != nil && FileManager.default.fileExists(atPath: path), "nothing retired")
     }
+
+    @Test func concurrentWorkerUpdatesCoalesceIntoOneLeadWakeAndPreserveExactOnceAcrossRestart() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        // Keep the coalescing window generous enough that both concurrent worker completions land in one batch.
+        s.desk.wakeCoalesceDelay = .milliseconds(400)
+        try await s.dispatch(.init(title: "Alpha", brief: "Say hello", kind: .research),
+                             .init(title: "Beta", brief: "Say hello", kind: .research))
+        try await s.runs(1)
+        try await s.runs(2)
+        try await s.finishes(1)
+        try await s.finishes(2)
+        let coalesced = try await s.news("finished a turn")
+        #expect(coalesced.hasPrefix(OrchestratorText.reportOpening))
+        #expect(coalesced.contains("W1 “Alpha”") && coalesced.contains("W2 “Beta”"))
+        try await eventuallyOnMain("coalesced updates acknowledged") { s.record.updates.isEmpty }
+        let box = Unchecked(value: s.mail)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil,
+                "coalesced workers must not trigger a second wake")
+
+        // Across a restart, a pre-reserved update replays exact-once while a newer decision update
+        // is preserved and delivered separately without being lost.
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "Gamma", brief: "Say hello", kind: .research),
+                             .init(title: "Delta", brief: "stall", kind: .research))
+        try await s.runs(3)
+        try await s.runs(4)
+        try await s.finishes(3)
+        try await s.settled(3, .done)
+        let deltaThread = try #require(s.thread(4)?.id)
+        let leadID = s.lead
+        let op1 = UUID()
+        let now = Date()
+        try await s.updateHost {
+            try await s.h.server.commitStateOffQueue { state in
+                guard let i = state.agents.firstIndex(where: { $0.id == leadID }),
+                      var lead = state.agents[i].orchestrator else { return }
+                _ = OrchestratorWake.reserve(&lead, reconcile: false, newID: op1)
+                lead.needsPerson(deltaThread, "Pick target branch", tellLead: true, at: now)
+                state.agents[i].orchestrator = lead
+            }
+        }
+        try await s.mailStatus(.done)
+        let first = try await s.news("W3 “Gamma”")
+        #expect(first.contains("W3 “Gamma”") && !first.contains("Pick target branch"))
+        let second = try await s.news("Pick target branch")
+        #expect(second.contains("W4 “Delta” needs the person:") && second.contains("Pick target branch"))
+        try await eventuallyOnMain("both restart updates acknowledged") { s.record.updates.isEmpty }
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil,
+                "no duplicate wake after exact-once replay")
+    }
+
+    @Test func overlappingLeadRestedRunsTrailingPassOverLatestState() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let firstThread = try #require(s.thread(1))
+        let firstPath = try #require(firstThread.worktreePath)
+        let firstBranch = firstThread.worktreeBranch ?? ""
+
+        let enteredFirst = Locked(false)
+        let releaseFirst = Locked(false)
+        let refreshedPaths = Locked<[String]>([])
+        let links = s.h.server.servePullRequestLinks(.init(closeOnMerge: { false }, lookup: { cwd in
+            refreshedPaths.withValue { $0.append(cwd) }
+            if cwd == firstPath {
+                enteredFirst.withValue { $0 = true }
+                let deadline = Date().addingTimeInterval(5)
+                while !releaseFirst.current && Date() < deadline {
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 1),
+                                         state: .open, headRefName: firstBranch, headRefOid: "head1")
+            }
+            return nil
+        }, removeWorktreeAgent: { _ in nil }))
+        _ = links
+
+        // Trigger first leadRested pass and wait until it is inside the PR lookup for W1.
+        try await s.mailStatus(.working)
+        try await s.mailStatus(.done)
+        try await eventuallyOnMain("first leadRested entered PR lookup") { enteredFirst.current }
+
+        // While first leadRested is still in flight, dispatch and settle W2, then trigger a second leadRested.
+        try await s.dispatch(.init(title: "Second", brief: "Say hello"))
+        try await s.finishes(2)
+        try await s.settled(2, .inReview)
+        let secondPath = try #require(s.thread(2)?.worktreePath)
+        try await s.mailStatus(.working)
+        try await s.mailStatus(.done)
+
+        // Release the first lookup: the coalesced trailing pass MUST refresh W2's checkout too.
+        releaseFirst.withValue { $0 = true }
+        try await eventuallyOnMain("trailing leadRested refreshed W2") {
+            refreshedPaths.current.contains(secondPath)
+        }
+    }
+
+    @Test func reconcileDuringInFlightTellDoesNotLeakIntoLaterNonReconcileWake() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "A", brief: "Say hello"), .init(title: "B", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await s.finishes(2)
+        try await s.settled(2, .inReview)
+
+        // Hold W1 in awaitingAttention (open PR, not reminded) and clear W1's news so only W2 has news.
+        let t1 = try #require(s.thread(1))
+        let ref1 = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 11)
+        s.desk.pullRequestSeen(t1.id, ThreadPullRequest(ref: ref1, state: .open, headRefName: t1.worktreeBranch ?? "", headRefOid: "h1"))
+        try await eventuallyOnMain("PR 11 linked") { s.record[1]?.pullRequest?.number == 11 }
+        let leadID = s.lead
+        try await s.h.server.commitStateOffQueue { state in
+            guard let i = state.agents.firstIndex(where: { $0.id == leadID }),
+                  var lead = state.agents[i].orchestrator else { return }
+            lead.updates.removeAll { $0.work == 1 }
+            state.agents[i].orchestrator = lead
+        }
+
+        // Start an in-flight tell for W2, then call tell(reconcile: true) while it is in flight.
+        s.desk.wakeCoalesceDelay = .milliseconds(50)
+        try await s.mailStatus(.done)
+        await MainActor.run { s.desk.tell(leadID, reconcile: true) }
+        let news = try await s.news("W2 “B”")
+        #expect(news.contains("W2 “B”"))
+        try await eventuallyOnMain("W2 acknowledged") { s.record.updates.isEmpty }
+
+        // A subsequent non-reconcile tell must NOT emit an unintended reminder for W1.
+        await MainActor.run { s.desk.tell(leadID, reconcile: false) }
+        let box = Unchecked(value: s.mail)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil,
+                "leaked reconcile flag must not trigger an unrequested reminder")
+    }
 }

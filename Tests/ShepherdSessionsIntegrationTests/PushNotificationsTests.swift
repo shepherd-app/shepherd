@@ -1489,4 +1489,80 @@ struct PushNotificationsTests {
         try Data().write(to: host.dir.appendingPathComponent("fail-turn"))
         try await eventually("the failed turn's push") { events.current == ["error"] }
     }
+
+    @Test func orchestratorPushDeliversDirectChatAndDelayedMergeOnceWhileQuietingRoutineWorker() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let previews = Locked<[String]>([])
+        let kinds = Locked<[String]>([])
+        try host.server.queue.sync {
+            host.server.pushNotifications.idleSeconds = { 0 }
+            try host.server.pushNotifications.register(.init(id: UUID().uuidString, sendToken: String(repeating: "a", count: 64),
+                                                             preferences: .init(topics: [.finished, .failures, .questions], awayOnly: false)))
+            host.server.pushNotifications.transport = { request, done in
+                if let data = request.httpBody,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let kind = json["kind"] as? String { kinds.withValue { $0.append(kind) } }
+                    if let preview = json["preview"] as? String { previews.withValue { $0.append(preview) } }
+                }
+                done(200)
+                return {}
+            }
+        }
+
+        let lead = try await PiAgent.launch(on: host, engine: .kestrel)
+        let worker = try await PiAgent.launch(on: host, engine: .kestrel)
+        let leadID = lead.agent.id, workerID = worker.agent.id, peerThread = AgentID(), spaceID = lead.agent.spaceID
+        let now = Date()
+        try await host.server.commitStateOffQueue { state in
+            var record = OrchestratorLead()
+            let w1 = try record.add(.init(title: "Shipped", brief: "Code", kind: .change, spaceID: spaceID), at: now)
+            let w2 = try record.add(.init(title: "ActivePeer", brief: "Code", kind: .change, spaceID: spaceID), at: now)
+            _ = record.claim(w1, thread: workerID, branch: "b1", at: now)
+            _ = record.started(w1, thread: workerID, model: nil)
+            record.turnEnded(workerID, text: "PR #88", pullRequest: .init(number: 88, url: "u88", merged: false, head: "h88"), at: now)
+            _ = record.claim(w2, thread: peerThread, branch: "b2", at: now)
+            _ = record.started(w2, thread: peerThread, model: nil)
+            if let li = state.agents.firstIndex(where: { $0.id == leadID }) {
+                state.agents[li].orchestrator = record
+            }
+            if let wi = state.agents.firstIndex(where: { $0.id == workerID }) {
+                var starter = StartedBy(agentID: leadID, agentTitle: "Lead", at: 1000, depth: 1)
+                starter.orchestratorWork = w1
+                state.agents[wi].startedBy = starter
+            }
+        }
+
+        // 1. Routine worker turn via lead pushMessage (trusted host provenance) stays quiet on phone push.
+        let workerReady = try await worker.ready()
+        let framed = AgentMessageFraming.framedMessage(from: "Lead", senderID: leadID.rawValue, "tools:0 worker-step")
+        #expect(await host.server.pushMessage(toAgent: workerID, text: framed.text, agentMessage: framed.agent))
+        _ = try await worker.snapshot("worker settled") { !$0.running && $0.messages.count > workerReady.messages.count }
+        host.server.queue.sync {}
+        #expect(kinds.current.isEmpty, "routine worker turn must not push to phone")
+
+        // 2. Direct user chat on the lead ALWAYS pushes to phone.
+        let leadReady = try await lead.ready()
+        _ = try await lead.send("tools:0 user-chat", from: leadReady)
+        _ = try await lead.snapshot("lead user chat settled") { !$0.running && $0.messages.count > leadReady.messages.count }
+        try await eventually("direct user chat push") { previews.current.contains { $0.contains("user-chat") } }
+
+        // 3. Delayed confirmed merge while W2 is still active pushes ONCE even with no future lead turn.
+        let mergedAt = now.addingTimeInterval(10)
+        let mergedWork: OrchestratorWork? = try await host.server.commitStateOffQueue { state in
+            guard let li = state.agents.firstIndex(where: { $0.id == leadID }),
+                  var record = state.agents[li].orchestrator else { return nil }
+            _ = record.pullRequestSeen(workerID, .init(number: 88, url: "u88", merged: true, head: "h88"), at: mergedAt)
+            state.agents[li].orchestrator = record
+            return record[1]
+        }
+        let item = try #require(mergedWork)
+        host.server.notifyOrchestratorShipped(leadID: leadID, work: item)
+        host.server.notifyOrchestratorShipped(leadID: leadID, work: item)
+        try await eventually("delayed confirmed merge push") {
+            previews.current.contains("Merged W1 Shipped (PR #88)")
+        }
+        host.server.queue.sync {}
+        #expect(previews.current.filter { $0 == "Merged W1 Shipped (PR #88)" }.count == 1)
+    }
 }

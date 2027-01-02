@@ -54,6 +54,10 @@ public final class ThreadBanners {
     private var goalReports: [AgentID: UUID] = [:]
     /// Threads whose next finished turn "Goal met" already stands for.
     private var metTurns: Set<AgentID> = []
+    /// Suppresses routine worker completions and intermediate lead wakes while keeping
+    /// shipped outcomes, actionable blockers, user chat, and genuine failures visible.
+    private var orchestratorNotifications = OrchestratorNotificationPolicy()
+    private var seededOrchestratorNotifications = false
     /// How long a blocked thread waits for its question before "Waiting on your answer." posts.
     var waitingDelay: Duration = .seconds(2)
     /// How long a failed turn's banner waits for the checkpoint its Continue needs.
@@ -110,6 +114,7 @@ public final class ThreadBanners {
         // "Goal met" stands for this turn's end.
         if metTurns.remove(agent.id) != nil, failure == nil, !watching { return }
         guard !watching else {
+            if failure == nil { orchestratorNotifications.noteSeen(agent: agent) }
             if failure != nil { sink.announce(.turnFailed) }
             else if sink.notifyOnTurnFinished() { sink.announce(.turnFinished) }
             return
@@ -129,11 +134,22 @@ public final class ThreadBanners {
         }
         Task { [weak self] in
             guard let self else { return }
-            let reply = await self.snapshot(agent.id).flatMap { AgentBanners.closingReply(in: $0.messages) }
-            let current = self.state().agents.first { $0.id == agent.id } ?? agent
+            let thread = await self.snapshot(agent.id)
+            let hostProvenance = await self.hostTurnProvenance(for: agent.id)
+            let currentState = self.state()
+            let current = currentState.agents.first { $0.id == agent.id } ?? agent
+            let reply = thread.flatMap { AgentBanners.closingReply(in: $0.messages) }
             let result = AgentBanners.result(reply)
             guard self.statusReports[agent.id] == report, !self.sink.isWatching(target),
                   self.sink.notifyOnTurnFinished() else { return }
+            let provenance = OrchestratorNotificationPolicy.provenance(
+                for: current, in: currentState, messages: thread?.messages,
+                lastInputFromPerson: hostProvenance.lastInputFromPerson,
+                workerOpeningTurn: hostProvenance.workerOpeningTurn
+            )
+            guard self.orchestratorNotifications.shouldNotifyFinishedTurn(
+                agent: current, in: currentState, provenance: provenance
+            ) else { return }
             if let finished = AgentBanners.status(of: current, from: old, failure: nil, result: result, watching: false) {
                 self.postStatus(finished, of: agent.id)
             }
@@ -165,8 +181,22 @@ public final class ThreadBanners {
     }
 
     /// The thread is on screen with Shepherd in front: its turn or goal banner was read.
+    /// Viewing a working lead briefly does not consume unseen milestones.
     public func shown(_ id: AgentID) {
         takeDownStatus(id)
+        if let agent = state().agents.first(where: { $0.id == id }),
+           agent.status != .working, agent.orchestrator?.updates.isEmpty != false {
+            orchestratorNotifications.noteSeen(agent: agent)
+        }
+    }
+
+    private func hostTurnProvenance(for id: AgentID) async -> (lastInputFromPerson: Bool?, workerOpeningTurn: Bool) {
+        guard let server else { return (nil, false) }
+        return await server.enqueueValue { [server] in
+            guard let thread = server.rpcThread(forAgent: id) else { return (nil, false) }
+            let opening = thread.workerReply.map { $0.turn == thread.turnSequence } ?? false
+            return (thread.lastInputFromPerson, opening)
+        }
     }
 
     /// A goal just met posts "Goal met" under the turn's identifier, whatever the turn setting says.
@@ -208,11 +238,31 @@ public final class ThreadBanners {
     /// seen on any device.
     public func questions() {
         let state = state()
+        if !seededOrchestratorNotifications {
+            seededOrchestratorNotifications = true
+            orchestratorNotifications.seed(state)
+        } else {
+            orchestratorNotifications.prune(in: state)
+        }
         takeWaitingGoalsAsPosted(state)
         let threads = state.agents.filter { Self.notifiesAsThread($0.id, in: state) }
         for agent in threads { noteGoal(agent, posting: true) }
         guard !sink.quiet() else { return }
         sweepStatus(threads)
+        for agent in threads where agent.orchestrator != nil && agent.status != .working {
+            let newlyMerged = orchestratorNotifications.consumeConfirmedMerges(for: agent)
+            guard !newlyMerged.isEmpty, !sink.isWatching(.agent(agent.id)),
+                  sink.notifyOnTurnFinished() else { continue }
+            let summary = newlyMerged.map { item in
+                let pr = item.pullRequest.map { " (PR #\($0.number))" } ?? ""
+                return "Merged W\(item.id) \(item.title)\(pr)"
+            }.joined(separator: "; ")
+            let target = BannerTarget.agent(agent.id)
+            let banner = AgentBanner(identifier: AgentBanners.identifier("status", target), target: target,
+                                     title: agent.name, subtitle: "Turn finished", body: summary,
+                                     level: .passive, actions: [.open], group: AgentBanners.group(target))
+            postStatus(banner, of: agent.id)
+        }
         for agent in threads {
             let target = BannerTarget.agent(agent.id)
             switch asks.update(agent.id, waitingOn: agent.waitingOn) {
@@ -296,6 +346,7 @@ public final class ThreadBanners {
     /// The agent is gone: its banners go with it.
     public func forget(_ id: AgentID) {
         asks.forget(id)
+        orchestratorNotifications.forget(id)
         statusReports.removeValue(forKey: id)
         goalReports.removeValue(forKey: id)
         goalStates.removeValue(forKey: id)
@@ -342,6 +393,10 @@ extension ThreadBanners {
         guard let server else { return }
         var statuses = Dictionary(server.state.agents.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
         for agent in server.state.agents { goalStates[agent.id] = agent.goalState }
+        if !seededOrchestratorNotifications {
+            seededOrchestratorNotifications = true
+            orchestratorNotifications.seed(server.state)
+        }
         takeWaitingGoalsAsPosted(server.state)
         // The build before this one posted these; a question opening during the switch is not among them.
         for (id, question) in server.adoptedQuestions { _ = asks.update(id, waitingOn: question) }
