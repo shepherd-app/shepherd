@@ -298,4 +298,51 @@ struct ThreadBannersTests {
         }
         withExtendedLifetime(banners) {}
     }
+
+    @Test func delayedConfirmedMergePostsOnceWithActivePeersAndWorkingViewDoesNotConsume() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let leadID = s.pi.agent.id
+        let spaceID = s.pi.agent.spaceID
+        let w1Thread = AgentID(), w2Thread = AgentID()
+        let now = Date()
+        try await s.pi.server.commitStateOffQueue { state in
+            var lead = OrchestratorLead()
+            let w1 = try lead.add(.init(title: "Shipped", brief: "Code", kind: .change, spaceID: spaceID), at: now)
+            let w2 = try lead.add(.init(title: "ActivePeer", brief: "Code", kind: .change, spaceID: spaceID), at: now)
+            _ = lead.claim(w1, thread: w1Thread, branch: "b1", at: now)
+            _ = lead.started(w1, thread: w1Thread, model: nil)
+            lead.turnEnded(w1Thread, text: "PR #77", pullRequest: .init(number: 77, url: "u77", merged: false, head: "abc"), at: now)
+            _ = lead.claim(w2, thread: w2Thread, branch: "b2", at: now)
+            _ = lead.started(w2, thread: w2Thread, model: nil)
+            if let i = state.agents.firstIndex(where: { $0.id == leadID }) {
+                state.agents[i].orchestrator = lead
+                state.agents[i].status = .working
+            }
+        }
+
+        // Briefly viewing the lead while it is working must not consume the delayed merge once it lands.
+        await MainActor.run { s.banners.shown(leadID) }
+
+        // Lead rests while W2 is still active, then GitHub confirms W1 merged with no future lead turn.
+        let mergedAt = now.addingTimeInterval(10)
+        try await s.pi.server.commitStateOffQueue { state in
+            guard let i = state.agents.firstIndex(where: { $0.id == leadID }),
+                  var lead = state.agents[i].orchestrator else { return }
+            state.agents[i].status = .done
+            _ = lead.pullRequestSeen(w1Thread, .init(number: 77, url: "u77", merged: true, head: "abc"), at: mergedAt)
+            state.agents[i].orchestrator = lead
+        }
+
+        try await eventually("delayed confirmed merge banner") {
+            s.posted.current.contains { $0.body.contains("Merged W1 Shipped (PR #77)") }
+        }
+        let countAfterFirst = s.posted.current.filter { $0.body.contains("Merged W1 Shipped (PR #77)") }.count
+        #expect(countAfterFirst == 1)
+
+        // Another state adoption must not re-post the already-delivered merge.
+        await MainActor.run { s.banners.questions() }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(s.posted.current.filter { $0.body.contains("Merged W1 Shipped (PR #77)") }.count == 1)
+    }
 }

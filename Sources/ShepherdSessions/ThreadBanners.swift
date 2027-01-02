@@ -135,14 +135,20 @@ public final class ThreadBanners {
         Task { [weak self] in
             guard let self else { return }
             let thread = await self.snapshot(agent.id)
+            let hostProvenance = await self.hostTurnProvenance(for: agent.id)
             let currentState = self.state()
             let current = currentState.agents.first { $0.id == agent.id } ?? agent
             let reply = thread.flatMap { AgentBanners.closingReply(in: $0.messages) }
             let result = AgentBanners.result(reply)
             guard self.statusReports[agent.id] == report, !self.sink.isWatching(target),
                   self.sink.notifyOnTurnFinished() else { return }
+            let provenance = OrchestratorNotificationPolicy.provenance(
+                for: current, in: currentState, messages: thread?.messages,
+                lastInputFromPerson: hostProvenance.lastInputFromPerson,
+                workerOpeningTurn: hostProvenance.workerOpeningTurn
+            )
             guard self.orchestratorNotifications.shouldNotifyFinishedTurn(
-                agent: current, in: currentState, messages: thread?.messages
+                agent: current, in: currentState, provenance: provenance
             ) else { return }
             if let finished = AgentBanners.status(of: current, from: old, failure: nil, result: result, watching: false) {
                 self.postStatus(finished, of: agent.id)
@@ -175,10 +181,21 @@ public final class ThreadBanners {
     }
 
     /// The thread is on screen with Shepherd in front: its turn or goal banner was read.
+    /// Viewing a working lead briefly does not consume unseen milestones.
     public func shown(_ id: AgentID) {
         takeDownStatus(id)
-        if let agent = state().agents.first(where: { $0.id == id }) {
+        if let agent = state().agents.first(where: { $0.id == id }),
+           agent.status != .working, agent.orchestrator?.updates.isEmpty != false {
             orchestratorNotifications.noteSeen(agent: agent)
+        }
+    }
+
+    private func hostTurnProvenance(for id: AgentID) async -> (lastInputFromPerson: Bool?, workerOpeningTurn: Bool) {
+        guard let server else { return (nil, false) }
+        return await server.enqueueValue { [server] in
+            guard let thread = server.rpcThread(forAgent: id) else { return (nil, false) }
+            let opening = thread.workerReply.map { $0.turn == thread.turnSequence } ?? false
+            return (thread.lastInputFromPerson, opening)
         }
     }
 
@@ -224,12 +241,28 @@ public final class ThreadBanners {
         if !seededOrchestratorNotifications {
             seededOrchestratorNotifications = true
             orchestratorNotifications.seed(state)
+        } else {
+            orchestratorNotifications.prune(in: state)
         }
         takeWaitingGoalsAsPosted(state)
         let threads = state.agents.filter { Self.notifiesAsThread($0.id, in: state) }
         for agent in threads { noteGoal(agent, posting: true) }
         guard !sink.quiet() else { return }
         sweepStatus(threads)
+        for agent in threads where agent.orchestrator != nil && agent.status != .working {
+            let newlyMerged = orchestratorNotifications.consumeConfirmedMerges(for: agent)
+            guard !newlyMerged.isEmpty, !sink.isWatching(.agent(agent.id)),
+                  sink.notifyOnTurnFinished() else { continue }
+            let summary = newlyMerged.map { item in
+                let pr = item.pullRequest.map { " (PR #\($0.number))" } ?? ""
+                return "Merged W\(item.id) \(item.title)\(pr)"
+            }.joined(separator: "; ")
+            let target = BannerTarget.agent(agent.id)
+            let banner = AgentBanner(identifier: AgentBanners.identifier("status", target), target: target,
+                                     title: agent.name, subtitle: "Turn finished", body: summary,
+                                     level: .passive, actions: [.open], group: AgentBanners.group(target))
+            postStatus(banner, of: agent.id)
+        }
         for agent in threads {
             let target = BannerTarget.agent(agent.id)
             switch asks.update(agent.id, waitingOn: agent.waitingOn) {

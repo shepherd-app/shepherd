@@ -16784,9 +16784,25 @@ public final class SessionServer: @unchecked Sendable {
         } else {
             if let agent = store.state.agents.first(where: { $0.id == agentID }) {
                 let messages = thread.history + thread.live.map(\.value)
-                guard orchestratorPushPolicy.shouldNotifyFinishedTurn(agent: agent, in: store.state, messages: messages) else { return }
+                let opening = thread.workerReply.map { $0.turn == thread.turnSequence } ?? false
+                let provenance = OrchestratorNotificationPolicy.provenance(
+                    for: agent, in: store.state, messages: messages,
+                    lastInputFromPerson: thread.lastInputFromPerson,
+                    workerOpeningTurn: opening
+                )
+                guard orchestratorPushPolicy.shouldNotifyFinishedTurn(agent: agent, in: store.state, provenance: provenance) else { return }
             }
             sendPush(agentID: agentID, kind: .done, preview: thread.pushFinalText)
+        }
+    }
+
+    /// Surfaces a confirmed delayed merge to phone pushes once, even while other workers remain
+    /// active and no future lead turn runs.
+    func notifyOrchestratorShipped(leadID: AgentID, work item: OrchestratorWork) {
+        queue.async { [self] in
+            guard orchestratorPushPolicy.consumeConfirmedMerge(leadID: leadID, work: item) else { return }
+            let pr = item.pullRequest.map { " (PR #\($0.number))" } ?? ""
+            sendPush(agentID: leadID, kind: .done, preview: "Merged W\(item.id) \(item.title)\(pr)")
         }
     }
 
