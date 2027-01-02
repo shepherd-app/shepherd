@@ -10,9 +10,12 @@ public struct UsagePageLayout: Equatable, Sendable {
     public let harnessTable: Bool
     /// By model beside By space; else one under the other.
     public let pairsTables: Bool
+    /// The period picker says "30 d": a quarter of `width` is too narrow for "30 days" at this text size.
+    public let shortPeriods: Bool
 
     /// `textScale` is how much larger than the default the reader's text is drawn: larger text needs as much more room.
     public init(width: Double, textScale: Double = 1) {
+        shortPeriods = width > 0 && width / 4 < 64 * textScale
         let width = width / max(1, textScale)
         tileColumns = width >= 600 ? 4 : width >= 280 ? 2 : 1
         harnessTable = width >= 700

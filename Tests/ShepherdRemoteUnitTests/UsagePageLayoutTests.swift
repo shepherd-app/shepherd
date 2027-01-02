@@ -22,6 +22,13 @@ import ShepherdRemote
         #expect(UsagePageLayout(width: 500, textScale: 2).tileColumns == 1)
     }
 
+    /// A phone at the accessibility sizes cut "30 days" to "30 da…".
+    @Test func theFourPeriodsShortenWhereTheirWordsWouldBeCutOff() {
+        #expect(!UsagePageLayout(width: 370).shortPeriods)
+        #expect(UsagePageLayout(width: 370, textScale: 1.9).shortPeriods)
+        #expect(!UsagePageLayout(width: 560, textScale: 1.9).shortPeriods)
+    }
+
     /// Text drawn smaller than the default doesn't crowd more in.
     @Test func smallerTextKeepsTheDefaultLayout() {
         #expect(UsagePageLayout(width: 500, textScale: 0.8) == UsagePageLayout(width: 500))

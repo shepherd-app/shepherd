@@ -125,7 +125,9 @@ public struct SHUsageBarChart: View, Equatable {
                 .font(.shSans(SHUsageMetrics.fine))
                 .foregroundStyle(sh.textTertiary)
                 .lineLimit(1)
-                .frame(width: SHUsageMetrics.axisWidth, alignment: .trailing)
+                // Wider than the board's column where larger text needs it, so a figure is never cut to "$…".
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: SHUsageMetrics.axisWidth, alignment: .trailing)
                 .padding(.bottom, dates.isEmpty ? 0 : SHUsageMetrics.dateRow)
                 .accessibilityHidden(true)
             }

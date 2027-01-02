@@ -16,7 +16,7 @@ extension MobileLayout {
     static let usageCostColumn: CGFloat = 64
     static let usageRowHeight: CGFloat = 34
     /// The period picker stops growing here, so a wide page doesn't stretch its four words across it.
-    static let usagePeriodWidth: CGFloat = 480
+    static let usagePeriodWidth: CGFloat = 560
     /// The iPad's page (UsageA2's layout in the content area): its chart 220 tall, the tables' fixed columns.
     static let usagePadChart: CGFloat = 220
     static let usagePadNumber: CGFloat = 72
@@ -26,8 +26,8 @@ extension MobileLayout {
 
 /// Usage on iPhone, iPad and iPhone Duo: every paired Mac's threads' spend. The phone stacks it in cards (UsageA2-phone); a
 /// regular width draws the Mac's page (UsageA2) in the content area, reflowed to the width that area has (`UsagePageLayout`). Its
-/// title and filters are the page's first rows, not the bar's items: iPhone Duo's column starts at the top edge (`DuoTopEdge`),
-/// where a bar's items float over whatever is under them. Read on open and every minute while it shows.
+/// title and filters are the page's first rows, not the bar's items, which float over a narrow column. Read on open and every
+/// minute while it shows.
 struct UsageScreen: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -66,6 +66,9 @@ struct UsageScreen: View {
             .padding(.horizontal, SH.Space.xl)
             .padding(.bottom, SH.Space.xl)
         }
+        // iPhone Duo held upright and iPad keep Back and the clock along the top: a solid edge, so the page doesn't read through
+        // them as it scrolls. Where the bars run down the side (`DuoTopEdge`) the effect stays hidden.
+        .scrollEdgeEffectStyle(regular ? .hard : .automatic, for: .top)
         .background(Color.sh.bgWindow)
         .toolbar(.hidden, for: .tabBar)
         .navigationTitle("Usage")
@@ -115,17 +118,14 @@ struct UsageScreen: View {
         .frame(minHeight: SH.Height.touch)
     }
 
+    /// Short words once the long ones would be cut off in a quarter of the picker.
     private var periodPicker: some View {
-        ViewThatFits(in: .horizontal) {
-            picker(day: sizeClass == .regular ? "24 hours" : "24 h", week: "7 days", month: "30 days", quarter: "90 days")
-            picker(day: "24h", week: "7d", month: "30d", quarter: "90d")
-        }
-        .frame(maxWidth: MobileLayout.usagePeriodWidth)
-    }
-
-    private func picker(day: String, week: String, month: String, quarter: String) -> some View {
-        SHSegmentedPicker("Period", selection: Binding(get: { model.period }, set: { model.period = $0 }),
-                          options: [(.day, day), (.week, week), (.month, month), (.quarter, quarter)], size: .touch)
+        let short = UsagePageLayout(width: min(width, MobileLayout.usagePeriodWidth), textScale: textScale).shortPeriods
+        let titles = short ? ["24 h", "7 d", "30 d", "90 d"]
+            : [sizeClass == .regular ? "24 hours" : "24 h", "7 days", "30 days", "90 days"]
+        return SHSegmentedPicker("Period", selection: Binding(get: { model.period }, set: { model.period = $0 }),
+                                 options: Array(zip([UsagePeriod.day, .week, .month, .quarter], titles)), size: .touch)
+            .frame(maxWidth: MobileLayout.usagePeriodWidth)
     }
 
     private var harnessMenu: some View {
@@ -317,6 +317,9 @@ private struct UsageLegend: View {
 
 /// A row's name, its small figure and its value on one line; the name over the two figures where that line would cut it off.
 private struct UsageRowLine<Name: View, Detail: View, Value: View>: View {
+    /// The figures' columns on one line; stacked, they take only their own width.
+    var detailWidth: CGFloat?
+    var valueWidth = MobileLayout.usageCostColumn
     @ViewBuilder let name: Name
     @ViewBuilder let detail: Detail
     @ViewBuilder let value: Value
@@ -326,8 +329,8 @@ private struct UsageRowLine<Name: View, Detail: View, Value: View>: View {
             HStack(spacing: SH.Space.m) {
                 name.lineLimit(1)
                 Spacer(minLength: SH.Space.s)
-                detail.lineLimit(1)
-                value.lineLimit(1).frame(minWidth: MobileLayout.usageCostColumn, alignment: .trailing)
+                detail.lineLimit(1).fixedSize().frame(minWidth: detailWidth, alignment: .trailing)
+                value.lineLimit(1).fixedSize().frame(minWidth: valueWidth, alignment: .trailing)
             }
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 name.fixedSize(horizontal: false, vertical: true)
@@ -533,14 +536,13 @@ private struct UsagePadBody: View {
             ForEach(page.models) { row in
                 VStack(spacing: 0) {
                     SHHairline()
-                    UsageRowLine {
+                    UsageRowLine(detailWidth: MobileLayout.usagePadNumber * textScale, valueWidth: MobileLayout.usagePadNumber * textScale) {
                         Text(row.title)
                             .font(row.mono ? .shMono(SHUsageMetrics.statLabel) : .shSans(SHUsageMetrics.row))
                             .foregroundStyle(sh.textPrimary)
                             .truncationMode(.middle)
                     } detail: {
                         Text(row.tokens).foregroundStyle(sh.textSecondary)
-                            .frame(minWidth: MobileLayout.usagePadNumber * textScale, alignment: .trailing)
                     } value: {
                         Group {
                             if let cost = row.cost {
@@ -551,7 +553,6 @@ private struct UsagePadBody: View {
                                     .frame(minHeight: SH.Height.touch)
                             }
                         }
-                        .frame(minWidth: MobileLayout.usagePadNumber * textScale, alignment: .trailing)
                     }
                     .font(.shSans(SHUsageMetrics.row))
                     .monospacedDigit()
@@ -580,8 +581,7 @@ private struct UsagePadBody: View {
                         Text(row.threads).foregroundStyle(sh.textSecondary)
                     } value: {
                         Text(row.cost).foregroundStyle(sh.textPrimary)
-                            .frame(minWidth: MobileLayout.usagePadNumber * textScale, alignment: .trailing)
-                    }
+                        }
                     .font(.shSans(SHUsageMetrics.row))
                     .monospacedDigit()
                     .frame(minHeight: MobileLayout.usageRowHeight + SH.Space.xs)
