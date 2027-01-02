@@ -66,9 +66,12 @@ enum OrchestratorText {
         return lines.joined(separator: "\n")
     }
 
-    static func detail(_ item: OrchestratorWork, in lead: OrchestratorLead, agents: [Agent], lastMessage: String?, firstReport: Int? = nil) -> String {
+    static func detail(_ item: OrchestratorWork, in lead: OrchestratorLead, agents: [Agent], lastMessage: String?,
+                       firstReport: Int? = nil, evidence: OrchestratorWorkEvidence? = nil) -> String {
         var lines = [line(item, in: lead, agents: agents)]
         if item.needsOutcomeValidation { return lines[0] }
+        let resolvedEvidence = evidence ?? OrchestratorWorkEvidence.evaluate(item, in: lead, agents: agents)
+        lines.append(resolvedEvidence.compactLine)
         let lastMessage = lastMessage ?? item.placement?.remote?.result
         if let remote = item.placement?.remote {
             lines.append("Fleet: \(remote.dispatchID) on \(remote.hostID), base \(remote.commit)")
