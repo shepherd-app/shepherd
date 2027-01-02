@@ -670,6 +670,7 @@ final class OrchestratorDesk {
                 guard lead[work]?.pullRequest == fresh else { throw OrchestratorRefusal("PR changed. Check status again.") }
                 try lead.markReview(work, head: head, action: action, evidence: evidence, proof: proof, waitingOn: waitingOn, at: now)
             }
+            server.pullRequestLinks?.nudgeOrchestratorObservation()
             if let waitingOn {
                 return "Recorded \(action.rawValue) for W\(work) at \(head), waiting on W\(waitingOn). Re-mark when it settles; nothing continues on its own."
             }
@@ -1576,6 +1577,7 @@ final class OrchestratorDesk {
                 guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
             }
             await markReportSeen(agent, lead: id, completedStamp: completion.completedAt)
+            server.pullRequestLinks?.nudgeOrchestratorObservation()
         }
         guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
         if lead(id)?.stopped == false { tell(id); pump(id) }
@@ -1917,7 +1919,7 @@ final class OrchestratorDesk {
 
     /// Join status, turn-end and periodic reads. Recheck the receipt inside
     /// the serialized save; a follow-up or Stop can win while gh is running.
-    private func refreshRemotePull(_ id: AgentID, _ work: Int) async {
+    func refreshRemotePull(_ id: AgentID, _ work: Int) async {
         guard let read = server.pullRequestLinks?.workerRead, let current = lead(id), !current.stopped,
               let item = current[work], let dispatch = item.placement?.remote?.dispatchID,
               let request = RemoteWorkerPull(item) else { return }
@@ -1927,8 +1929,14 @@ final class OrchestratorDesk {
             let seen = request.read(await read(request.command))
             guard server.orchestratorDesk === self, var preview = lead(id),
                   preview.observeRemotePull(item, seen, at: Date()) else { return }
-            if (try? await change(id, { lead, now in lead.observeRemotePull(item, seen, at: now) })) == true,
-               seen?.merged == true { pump(id) }
+            let outcome = try? await change(id, { lead, now -> (changed: Bool, merged: Bool, wakeLead: Bool) in
+                let changed = lead.observeRemotePull(item, seen, at: now)
+                let wakeLead = changed && !lead.stopped && !lead.awaitingAttention.isEmpty
+                return (changed, changed && seen?.merged == true, wakeLead)
+            })
+            guard let outcome, outcome.changed else { return }
+            if outcome.merged { pump(id) }
+            if outcome.wakeLead { tell(id, reconcile: true) }
         }
         workerReads[dispatch] = task
         await task.value
@@ -1992,7 +2000,7 @@ final class OrchestratorDesk {
             }
             // An unchanged pull request with a newly verifiable head still reconciles.
             guard seen != item.pullRequest || seen.merged || adopt != nil else { return }
-            let outcome = try? await change(id, { lead, now in
+            let outcome = try? await change(id, { lead, now -> (merged: Bool, verifiedChanged: Bool, wakeLead: Bool) in
                 let merged = lead.pullRequestSeen(agent, seen, at: now)
                 // Revalidate after the awaits: same thread on the same branch, and the
                 // evidence we checked is still the evidence on record.
@@ -2000,11 +2008,14 @@ final class OrchestratorDesk {
                    live.branch == item.branch, live.verifiedCommit == checked {
                     lead.commitVerified(agent, commit: adopt)
                 }
-                return (merged, lead.work(of: agent)?.verifiedCommit != checked)
+                let wakeLead = !lead.stopped && !lead.awaitingAttention.isEmpty
+                return (merged, lead.work(of: agent)?.verifiedCommit != checked, wakeLead)
             })
             guard let outcome else { return }
-            if outcome.0 { await close(agent, of: id) }
-            if outcome.0 || outcome.1 { pump(id) }
+            server.pullRequestLinks?.nudgeOrchestratorObservation()
+            if outcome.merged { await close(agent, of: id) }
+            if outcome.merged || outcome.verifiedChanged { pump(id) }
+            if outcome.wakeLead { tell(id, reconcile: true) }
         }
     }
 
@@ -2327,6 +2338,7 @@ final class OrchestratorDesk {
             await noting?.value
             guard let current = lead(id), !current.stopped, current.updates.isEmpty else { return }
             await reconcileRetirement(id)
+            server.pullRequestLinks?.nudgeOrchestratorObservation()
             // Do not follow news with a second prompt before its turn has started.
             if !hadNews { tell(id, reconcile: true) }
         }

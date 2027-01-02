@@ -10,9 +10,10 @@ public enum OrchestratorReviewStage: String, Sendable {
 extension OrchestratorPullRequest {
     public enum Checks: String, Codable, Sendable { case pending, failed, passed, skipped, absent }
     public enum Availability: String, Codable, Sendable { case open, draft, closed }
+    public enum Mergeability: String, Codable, Sendable { case mergeable, conflicting, unknown }
 
     func allowsReadiness(_ proof: OrchestratorReviewMark.Proof?) -> Bool {
-        guard availability == .open, let checks, checks != .failed, checks != .pending else { return false }
+        guard availability == .open, mergeable != .conflicting, let checks, checks != .failed, checks != .pending else { return false }
         return proof == .local || (proof == .github && checks == .passed)
     }
 }
@@ -76,7 +77,7 @@ extension OrchestratorLead {
             throw OrchestratorRefusal("Resolve the outstanding review first.")
         }
         guard action != .readyToMerge || pull.allowsReadiness(proof) else {
-            throw OrchestratorRefusal("Readiness requires a fresh open non-draft PR, no failed, unknown or pending checks, and proof: github (all passed) or local (name actual passing checks on this head).")
+            throw OrchestratorRefusal("Readiness requires a fresh open non-draft PR without merge conflicts, no failed, unknown or pending checks, and proof: github (all passed) or local (name actual passing checks on this head).")
         }
         if let waitingOn {
             guard action == .verifying else {
@@ -112,16 +113,22 @@ extension OrchestratorLead {
         }
     }
 
-    mutating func invalidateReview(of id: Int, preserveDelivery: Bool = false) {
+    mutating func invalidateReview(of id: Int, preserveDelivery: Bool = false, keepingHead: String? = nil) {
         for index in work.indices {
             if work[index].id == id {
-                if work[index].reviews == nil, work[index].reviewArchive != nil {
+                if work[index].reviews == nil, work[index].reviewArchive != nil,
+                   keepingHead == nil || !work.contains(where: { $0.reviews == id && $0.reviewingHead == keepingHead && $0.obsoleteReview != true }) {
                     work[index].obsoleteReviewThrough = nextNumber - 1
                 }
-                work[index].reviewMark = nil
+                if keepingHead == nil || work[index].reviewMark?.head != keepingHead {
+                    work[index].reviewMark = nil
+                }
                 if !preserveDelivery { work[index].reminded = false }
             }
             if work[index].reviews == id {
+                if let keepingHead, work[index].reviewingHead == keepingHead, work[index].obsoleteReview != true {
+                    continue
+                }
                 work[index].obsoleteReview = true
                 if work[index].state == .waiting {
                     work[index].set(.stopped, "Review superseded before start", at: work[index].updatedAt)
@@ -132,14 +139,42 @@ extension OrchestratorLead {
 
     public func isCurrentReviewer(_ reviewer: OrchestratorWork) -> Bool {
         guard reviewer.obsoleteReview != true, let target = reviewer.reviews.flatMap({ self[$0] }),
-              target.state == .inReview, target.pullRequest?.availability != .closed else { return false }
+              target.pullRequest?.availability != .closed else { return false }
+        if target.state == .working {
+            guard !target.needsOutcomeValidation, target.placement?.remote == nil,
+                  let pinned = reviewer.reviewingHead, OrchestratorWork.isCommitOID(pinned),
+                  let currentHead = target.reviewableCommitHead else { return false }
+            return pinned == currentHead
+        }
+        guard target.state == .inReview else { return false }
         if let remote = target.placement?.remote {
             // A remote producer has no local pull request: the pinned head must match the
             // verified remote head. An unverified outcome or a moved head is stale.
             guard !target.needsOutcomeValidation, let pinned = reviewer.reviewingHead, pinned == remote.head else { return false }
             return true
         }
-        return reviewer.reviewingHead == target.pullRequest?.head
+        if let prHead = target.pullRequest?.head {
+            return reviewer.reviewingHead == prHead
+        }
+        if let pinned = reviewer.reviewingHead {
+            return OrchestratorWork.isCommitOID(pinned) && pinned == target.verifiedCommit
+        }
+        return target.pullRequest == nil
+    }
+
+    /// Whether `id` is currently eligible to prompt the lead for landing via the lead's own
+    /// merge path and repository rules. Never grants merge authority and never auto-merges:
+    /// requires not stopped, inReview, open non-draft non-conflicting PR with exact-head
+    /// `readyToMerge` mark passing `allowsReadiness`, and no pending reviewer.
+    public func isEligibleForLandingPrompt(_ id: Int) -> Bool {
+        guard !stopped, let item = self[id], item.state == .inReview,
+              !item.needsOutcomeValidation,
+              let pull = item.pullRequest, !pull.merged,
+              let head = pull.head, !head.isEmpty,
+              let mark = item.reviewMark, mark.action == .readyToMerge,
+              mark.head == head, pull.allowsReadiness(mark.proof),
+              pendingReviewer(for: id) == nil else { return false }
+        return true
     }
 
     public mutating func lookupUnavailable(_ thread: AgentID) {
@@ -148,6 +183,7 @@ extension OrchestratorLead {
               [.waiting, .working, .needsYou, .inReview].contains(work[index].state) else { return }
         // Losing freshness revokes proof, not an accepted or in-flight delivery.
         work[index].pullRequest?.baseRefName = nil
+        work[index].pullRequest?.mergeable = nil
         if let checks = work[index].pullRequest?.checks {
             work[index].checksBeforeGap = checks
             work[index].pullRequest?.checks = nil

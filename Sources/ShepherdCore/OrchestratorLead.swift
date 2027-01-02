@@ -180,6 +180,13 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
                 continue
             }
             if let target = item.reviews {
+                // Early review of an unpushed local verified commit stays local when host is auto.
+                if let producer = next[target], producer.placement?.remote == nil, producer.state == .working,
+                   item.reviewingPullRequest == nil, FleetPlacement.isAuto(item.requestedHost),
+                   let head = item.reviewingHead, OrchestratorWork.isCommitOID(head), head == producer.verifiedCommit {
+                    next.work[consumer].requestedHost = "local"
+                    continue
+                }
                 guard let producer = next[target], producer.repository != nil,
                       let pr = item.reviewingPullRequest, !pr.merged, pr.number > 0, !pr.url.isEmpty,
                       let head = item.reviewingHead, pr.head == head,
@@ -245,7 +252,17 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
         if let target = draft.reviews {
             guard let index = work.firstIndex(where: { $0.id == target }) else { throw OrchestratorRefusal("There is no W\(target) to review.") }
-            guard work[index].state == .inReview else { throw OrchestratorRefusal("W\(target) is already settled, so there is nothing to review. A review can only follow work that finished a turn.") }
+            let targetWork = work[index]
+            if targetWork.state == .working {
+                guard targetWork.kind == .change, !targetWork.needsOutcomeValidation,
+                      targetWork.placement?.remote == nil, targetWork.reviewableCommitHead != nil else {
+                    throw OrchestratorRefusal("W\(target) has no verified committed revision to review yet. Wait for a committed revision or for its turn to finish.")
+                }
+            } else {
+                guard targetWork.state == .inReview else {
+                    throw OrchestratorRefusal("W\(target) is already settled, so there is nothing to review. A review can only follow work that finished a turn or has a verified committed revision.")
+                }
+            }
             guard work[index].branch != nil || work[index].placement?.remote?.head != nil else { throw OrchestratorRefusal("W\(target) has no branch to review yet.") }
             guard work[index].spaceID == draft.spaceID else { throw OrchestratorRefusal("Review W\(target) in its own project.") }
             if let pull = work[index].pullRequest, pull.head == nil || pull.availability == .closed {
@@ -275,7 +292,11 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         item.after = Array(Set(draft.after)).sorted()
         item.baseBranch = baseBranch
         item.reviews = draft.reviews
-        item.reviewingHead = draft.reviews.flatMap { self[$0]?.pullRequest?.head }
+        item.reviewingHead = draft.reviews.flatMap { targetID in
+            if let head = self[targetID]?.pullRequest?.head { return head }
+            if self[targetID]?.state == .working { return self[targetID]?.reviewableCommitHead }
+            return nil
+        }
         if let target = draft.reviews, let producer = self[target], producer.placement?.remote == nil {
             item.reviewingPullRequest = producer.pullRequest
         }
@@ -535,8 +556,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Only a full commit id is evidence; anything else is ignored.
     public mutating func commitVerified(_ thread: AgentID, commit: String) {
         guard OrchestratorWork.isCommitOID(commit), let index = work.firstIndex(where: { $0.threadID == thread }) else { return }
+        let previous = work[index].verifiedCommit
         work[index].verifiedCommit = commit
         OrchestratorWork.clearVerificationDetail(&work[index])
+        if let previous, previous != commit {
+            invalidateReview(of: work[index].id, keepingHead: work[index].pullRequest?.head == commit ? commit : nil)
+        }
     }
 
     /// The thread's branch no longer has its verified commit (reset or replaced): what follows it is held until it
@@ -544,6 +569,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func invalidateCommit(_ thread: AgentID, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].verifiedCommit != nil else { return }
         work[index].verifiedCommit = nil
+        invalidateReview(of: work[index].id)
         work[index].detail = OrchestratorWork.invalidatedDetail
         work[index].updatedAt = now
         tell(work[index].id, .failed,
@@ -602,7 +628,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         let samePR = before?.url == seen.url && before?.number == seen.number
         if !samePR || (before?.head != nil && before?.head != seen.head) {
             work[index].continuation = nil
-            invalidateReview(of: work[index].id)
+            if before == nil, let head = seen.head, OrchestratorWork.isCommitOID(head) {
+                // Keep an early review already pinned to this exact commit when the PR first appears.
+                invalidateReview(of: work[index].id, keepingHead: head)
+            } else {
+                invalidateReview(of: work[index].id)
+            }
             work[index].checksBeforeGap = nil
         } else {
             if seen.availability == .closed { work[index].continuation = nil }
@@ -617,7 +648,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
                 && (previous != nil || seen.checks == .failed)
             let availabilityChanged = seen.availability != before?.availability
                 && (before?.availability != nil || seen.availability != .open)
-            if checksChanged || availabilityChanged {
+            let mergeabilityChanged = seen.mergeable != nil && seen.mergeable != before?.mergeable
+                && (before?.mergeable != nil || seen.mergeable == .conflicting)
+            if checksChanged || availabilityChanged || mergeabilityChanged {
                 work[index].reminded = false
             }
             if let mark = work[index].reviewMark, mark.action == .readyToMerge, !seen.allowsReadiness(mark.proof) {
@@ -653,9 +686,13 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             next = item.pullRequest
             next?.availability = nil
             next?.checks = nil
+            next?.mergeable = nil
         }
         guard next != item.pullRequest else { return false }
         work[i].pullRequest = next
+        if let mark = work[i].reviewMark, mark.action == .readyToMerge, next?.allowsReadiness(mark.proof) != true {
+            work[i].reviewMark = nil
+        }
         rearmVerificationWaiters(of: work[i].id, at: now)
         if next?.merged == true {
             work[i].set(.merged, "", at: now)
@@ -913,13 +950,16 @@ public struct OrchestratorPullRequest: Codable, Hashable, Sendable {
     public var baseRefName: String?
     public var checks: Checks?
     public var availability: Availability?
+    /// Mergeability reported by GitHub for this PR head. Missing on older records or after a failed lookup.
+    public var mergeable: Mergeability?
 
     public init(number: Int, url: String, merged: Bool, head: String? = nil, checks: Checks? = nil, availability: Availability? = nil,
-                baseRefName: String? = nil) {
+                baseRefName: String? = nil, mergeable: Mergeability? = nil) {
         self.baseRefName = baseRefName
         self.head = head
         self.checks = checks
         self.availability = availability
+        self.mergeable = mergeable
         self.number = number
         self.url = url
         self.merged = merged
@@ -1032,6 +1072,17 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     /// The tip its branch verifiably carried beyond what it started from: what releases work after it, and what a
     /// dependent's checkout must still contain when it starts. A name alone is never evidence.
     public var verifiedCommit: String?
+    /// A verified immutable commit OID safe for isolated early review while further work continues.
+    public var reviewableCommitHead: String? {
+        if let head = pullRequest?.head, Self.isCommitOID(head),
+           pullRequest?.availability != .closed, pullRequest?.merged != true {
+            return head
+        }
+        if let commit = verifiedCommit, Self.isCommitOID(commit), pullRequest == nil {
+            return commit
+        }
+        return nil
+    }
     public var reviews: Int?
     /// Host-only bodies share a namespace with the target, even after one of the work rows ages out.
     public var reviewArchive: UUID?

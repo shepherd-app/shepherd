@@ -602,4 +602,152 @@ import Testing
         #expect(lead[producer]?.needsOutcomeValidation == true)
         #expect(!lead.isCurrentReviewer(lead[review]!))
     }
+
+    @Test func earlyReviewAllowsStableCommittedPortionAndInvalidatesOnHeadMovement() throws {
+        var lead = OrchestratorLead()
+        let worker = AgentID()
+        let commit1 = String(repeating: "1", count: 40)
+        let commit2 = String(repeating: "2", count: 40)
+        let workID = try lead.add(.init(title: "Feature", brief: "Implement", spaceID: space), at: now)
+        _ = lead.claim(workID, thread: worker, branch: "orchestrator/w1-feature", at: now)
+        _ = lead.started(workID, thread: worker, model: nil)
+
+        // Working change with no verified commit or PR head cannot be reviewed early.
+        let draft = OrchestratorWork.Draft(title: "Early review", brief: "Check commit", spaceID: space, reviews: workID)
+        #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+
+        // Once a verified commit exists, early review is admitted and pinned to that exact OID.
+        lead.commitVerified(worker, commit: commit1)
+        let ids = try lead.dispatch([(draft, [])], at: now)
+        let r1 = try #require(ids.first)
+        #expect(lead[r1]?.reviewingHead == commit1)
+        #expect(lead[r1]?.requestedHost == "local")
+        #expect(lead.base(of: try #require(lead[r1])) == commit1)
+        #expect(lead.isCurrentReviewer(try #require(lead[r1])))
+        #expect(lead.pendingReviewer(for: workID)?.id == r1)
+        #expect(lead[workID]?.reviewRounds == 1)
+
+        // Duplicate concurrent early review is refused.
+        #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+
+        // Opening a PR at the exact same commit preserves the in-flight early review.
+        _ = lead.claim(r1, thread: reviewer, branch: "orchestrator/w2-review", at: now)
+        _ = lead.started(r1, thread: reviewer, model: nil)
+        let pr1 = OrchestratorPullRequest(number: 10, url: "https://github.com/acme/repo/pull/10",
+                                          merged: false, head: commit1, checks: .pending, availability: .open)
+        lead.pullRequestSeen(worker, pr1, at: now)
+        #expect(lead.isCurrentReviewer(try #require(lead[r1])))
+
+        // Moving the PR head to commit2 invalidates the stale early review immediately.
+        var pr2 = pr1
+        pr2.head = commit2
+        lead.pullRequestSeen(worker, pr2, at: now)
+        #expect(lead[r1]?.obsoleteReview == true)
+        #expect(!lead.isCurrentReviewer(try #require(lead[r1])))
+        #expect(lead.pendingReviewer(for: workID) == nil)
+
+        // Second early review at commit2 is admitted (respecting the 2-review cap).
+        let r2 = try lead.add(draft, at: now)
+        #expect(lead[r2]?.reviewingHead == commit2)
+        #expect(lead[workID]?.reviewRounds == 2)
+        #expect(lead.isCurrentReviewer(try #require(lead[r2])))
+
+        // Moving verifiedCommit invalidates a waiting early review and stops it before start.
+        lead.commitVerified(worker, commit: String(repeating: "3", count: 40))
+        #expect(lead[r2]?.obsoleteReview == true)
+        #expect(lead[r2]?.state == .stopped)
+
+        // 2-review cap is still enforced after early reviews.
+        let capError = #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+        #expect(capError?.description.contains("needs_you") == true)
+    }
+
+    @Test func commitInvalidationInvalidatesEarlyReview() throws {
+        var lead = OrchestratorLead()
+        let worker = AgentID()
+        let commit1 = String(repeating: "a", count: 40)
+        let workID = try lead.add(.init(title: "Feature", brief: "Implement", spaceID: space), at: now)
+        _ = lead.claim(workID, thread: worker, branch: "orchestrator/w1-feature", at: now)
+        _ = lead.started(workID, thread: worker, model: nil)
+        lead.commitVerified(worker, commit: commit1)
+        let r1 = try lead.add(.init(title: "Early review", brief: "Check", spaceID: space, reviews: workID), at: now)
+        #expect(lead.isCurrentReviewer(try #require(lead[r1])))
+        lead.invalidateCommit(worker, at: now)
+        #expect(lead[r1]?.obsoleteReview == true)
+        #expect(lead[r1]?.state == .stopped)
+        #expect(!lead.isCurrentReviewer(try #require(lead[r1])))
+    }
+
+    @Test func conflictsBlockReadinessAndRevokeExistingMark() throws {
+        var lead = try fixture()
+        var conflicting = pull
+        conflicting.checks = .passed
+        conflicting.mergeable = .conflicting
+        lead.pullRequestSeen(a, conflicting, at: now)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.markReview(1, head: "abc", action: .readyToMerge, evidence: "CI green", proof: .github, at: now)
+        }
+        #expect(!lead.isEligibleForLandingPrompt(1))
+
+        // Resolving conflicts allows readiness and landing prompt eligibility.
+        var clean = conflicting
+        clean.mergeable = .mergeable
+        lead.pullRequestSeen(a, clean, at: now)
+        try lead.markReview(1, head: "abc", action: .readyToMerge, evidence: "CI green", proof: .github, at: now)
+        #expect(lead.isEligibleForLandingPrompt(1))
+
+        // A newly appearing conflict revokes readyToMerge and re-arms the reminder.
+        lead.updates.removeAll()
+        _ = lead.unattended()
+        #expect(lead[1]?.reminded == true)
+        lead.pullRequestSeen(a, conflicting, at: now)
+        #expect(lead[1]?.reviewMark == nil)
+        #expect(lead[1]?.reminded == false)
+        #expect(!lead.isEligibleForLandingPrompt(1))
+    }
+
+    @Test func landingPromptEligibilityPreservesAllGuardsAndBackwardsCompatibility() throws {
+        var lead = try fixture()
+        var ready = pull
+        ready.checks = .passed
+        ready.mergeable = .mergeable
+        lead.pullRequestSeen(a, ready, at: now)
+        try lead.markReview(1, head: "abc", action: .readyToMerge, evidence: "CI passed", proof: .github, at: now)
+        #expect(lead.isEligibleForLandingPrompt(1))
+
+        // Stopped lead is never eligible.
+        var stopped = lead
+        _ = stopped.stop(at: now)
+        #expect(!stopped.isEligibleForLandingPrompt(1))
+
+        // Draft PR revokes readiness.
+        var draftLead = lead
+        var draftPR = ready
+        draftPR.availability = .draft
+        draftLead.pullRequestSeen(a, draftPR, at: now)
+        #expect(!draftLead.isEligibleForLandingPrompt(1))
+
+        // Pending checks revoke readiness.
+        var pendingLead = lead
+        var pendingPR = ready
+        pendingPR.checks = .pending
+        pendingLead.pullRequestSeen(a, pendingPR, at: now)
+        #expect(!pendingLead.isEligibleForLandingPrompt(1))
+
+        // Verifying hold and waitingOn hold are not eligible for landing.
+        var heldLead = lead
+        try heldLead.markReview(1, head: "abc", action: .verifying, evidence: "Running smoke", waitingOn: 2, at: now)
+        #expect(!heldLead.isEligibleForLandingPrompt(1))
+
+        // Pending reviewer blocks eligibility.
+        var reviewedLead = lead
+        _ = try reviewedLead.add(.init(title: "Review", brief: "Check", spaceID: space, reviews: 1), at: now)
+        #expect(!reviewedLead.isEligibleForLandingPrompt(1))
+
+        // Backwards compatibility: legacy JSON without `mergeable` decodes cleanly with mergeable == nil.
+        let legacyJSON = #"{"number":1,"url":"a","merged":false,"head":"abc","checks":"passed","availability":"open"}"#
+        let decoded = try JSONDecoder().decode(OrchestratorPullRequest.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.mergeable == nil)
+        #expect(decoded.checks == .passed)
+    }
 }
