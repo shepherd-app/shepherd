@@ -5,8 +5,8 @@ import SwiftUI
 /// public custom `PickerStyle`, so this draws the Shepherd Design track and represents itself to
 /// accessibility as a native segmented `Picker`, keeping its semantics.
 public struct SHSegmentedPicker<Value: Hashable>: View {
-    /// m 24 (default), s 20.
-    public enum Size: Sendable { case s, m }
+    /// m 24 (default), s 20, and touch: 44 tall with its track, the segments sharing the width it is given.
+    public enum Size: Sendable { case s, m, touch }
 
     @Binding var selection: Value
     let label: String
@@ -30,6 +30,7 @@ public struct SHSegmentedPicker<Value: Hashable>: View {
         // The Settings boards' track: 26pt segments on a filled track, the chosen one lifted on
         // the page's own fill. `s` keeps the Controls board's anatomy everywhere.
         let settings = scale.isSettings && size == .m
+        let touch = size == .touch
         let M = SHSettingsControlMetrics.self
         let pillRadius = settings ? M.segmentRadius : SH.Radius.xs
         let trackRadius = settings ? M.segmentTrackRadius : SH.Radius.s
@@ -38,11 +39,12 @@ public struct SHSegmentedPicker<Value: Hashable>: View {
                 let selected = option.value == selection
                 Button { selection = option.value } label: {
                     Text(option.title)
-                        .font(settings ? .shSans(M.segmentTextSize) : .shSans(12, selected ? .semibold : .medium))
+                        .font(settings ? .shSans(M.segmentTextSize) : .shSans(touch ? 13 : 12, selected ? .semibold : .medium))
                         .foregroundStyle(selected ? sh.textPrimary : sh.textSecondary)
                         .lineLimit(1)
-                        .padding(.horizontal, settings ? M.segmentPadding : size == .s ? SH.Space.m : 10)
-                        .frame(height: settings ? M.segmentHeight : size == .s ? 20 : SH.Height.controlS)
+                        .padding(.horizontal, settings ? M.segmentPadding : size == .s ? SH.Space.m : touch ? SH.Space.xs : 10)
+                        .frame(maxWidth: touch ? .infinity : nil)
+                        .frame(height: settings ? M.segmentHeight : size == .s ? 20 : touch ? SH.Height.touch - SH.Space.xs : SH.Height.controlS)
                         .matchedGeometryEffect(id: option.value, in: pill)
                         .contentShape(Rectangle())
                         .shFocusRing(radius: pillRadius)
@@ -74,7 +76,7 @@ public struct SHSegmentedPicker<Value: Hashable>: View {
         .padding(settings ? M.segmentTrackPadding : SH.Space.xxs)
         .background(settings ? sh.bgSelected : sh.bgSunken, in: RoundedRectangle(cornerRadius: trackRadius))
         .shBorder(settings ? .clear : sh.lineSubtle, radius: trackRadius)
-        .fixedSize()
+        .fixedSize(horizontal: !touch, vertical: true)
         // Disabled while what it switches loads (the review's Local | PR): the segments and the
         // pill dim and come back as a fade, like every other control.
         .shComponentAnimation(.hover, value: enabled)

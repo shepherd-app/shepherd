@@ -8,7 +8,13 @@ import ShepherdRemote
 @MainActor
 extension FixtureCatalog {
     static var usage: [FixtureScreen] {
-        [FixtureScreen(name: "usage", hosts: UsageFixtures.hosts(), routes: [.home(.usage)])]
+        [FixtureScreen(name: "usage", hosts: UsageFixtures.hosts(), routes: [.home(.usage)]),
+         // The first read still out, and a period nothing was spent in.
+         FixtureScreen(name: "usage-loading", hosts: UsageFixtures.hosts(.unanswered), routes: [.home(.usage)]),
+         FixtureScreen(name: "usage-empty", hosts: UsageFixtures.hosts(.empty), routes: [.home(.usage)]),
+         // The sidebar hidden (iPad, iPhone Duo's inner display), so the page takes the window.
+         FixtureScreen(name: "usage-wide", hosts: UsageFixtures.hosts(), routes: [.home(.usage)],
+                       prepare: { app in app.navigator.padColumns = .detailOnly })]
     }
 }
 
@@ -72,11 +78,22 @@ enum UsageFixtures {
                            usage: [HostUsageWindow(name: "5-hour", usedPercent: 86), HostUsageWindow(name: "Week", usedPercent: 57)]),
     ]
 
-    @MainActor static func hosts() -> [FixtureHostData] {
+    enum Answer { case spend, unanswered, empty }
+
+    @MainActor static func hosts(_ answer: Answer = .spend) -> [FixtureHostData] {
         var hosts = FixtureData.hosts()
         hosts[0].reply = { request in
             switch request {
-            case .usage(let id, .dashboard(let query)): return .usage(id: id, result: .dashboard(dashboard(query)))
+            // A reply to a request never made leaves the read waiting.
+            case .usage(let id, .dashboard(let query)):
+                switch answer {
+                case .spend: return .usage(id: id, result: .dashboard(dashboard(query)))
+                case .unanswered: return .usage(id: id + 1_000_000, result: .dashboard(dashboard(query)))
+                case .empty:
+                    return .usage(id: id, result: .dashboard(UsageDashboard(
+                        period: query.period, measuredAt: Date().timeIntervalSince1970 * 1000, buckets: [], harnesses: [],
+                        models: [], spaces: [])))
+                }
             case .usage(let id, .setPrice(let model, let price)): return .usage(id: id, result: .prices(price.map { [model: $0] } ?? [:]))
             case .hostInventory(let id, .providers): return .hostInventory(id: id, result: .providers(providers))
             case .hostInventory(let id, .harnessAccounts(let harness)):
