@@ -268,4 +268,287 @@ struct PullRequestObservationScheduleTests {
         #expect(totalTimeSaved == 90)
         #expect(scheduledLandedAt < baselineLandedAt)
     }
+
+    @MainActor private final class SleepGate {
+        var durations: [TimeInterval] = []
+        private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+        private var sleepers: [CheckedContinuation<Void, Never>] = []
+
+        func sleep(_ duration: TimeInterval) async {
+            durations.append(duration)
+            while !enteredWaiters.isEmpty { enteredWaiters.removeFirst().resume() }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    sleepers.append(c)
+                }
+            } onCancel: {
+                Task { @MainActor in self.releaseAll() }
+            }
+        }
+
+        func waitUntilEntered(count: Int = 1) async {
+            while durations.count < count {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    enteredWaiters.append(c)
+                }
+            }
+        }
+
+        func releaseFirst() {
+            guard !sleepers.isEmpty else { return }
+            sleepers.removeFirst().resume()
+        }
+
+        func releaseAll() {
+            while !sleepers.isEmpty { sleepers.removeFirst().resume() }
+        }
+    }
+
+    @Test @MainActor func waitForNextPollExitsOnCancellationAndFencesStaleTimers() async {
+        let links = PullRequestLinks(server: nil, hosting: .init(
+            closeOnMerge: { false },
+            lookup: { _ in nil },
+            removeWorktreeAgent: { _ in nil }
+        ))
+
+        // 1. Pre-cancelled wait exits immediately without hanging.
+        let preCancelled = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            await links.waitForNextPoll(180)
+        }
+        await preCancelled.value
+
+        // 2. Mid-wait cancellation exits promptly and cancels its timer.
+        let midGate = SleepGate()
+        links.pollSleep = { await midGate.sleep($0) }
+        let midWait = Task { @MainActor in
+            await links.waitForNextPoll(180)
+        }
+        await midGate.waitUntilEntered(count: 1)
+        midWait.cancel()
+        await midWait.value
+
+        // 3. Stale timer from an earlier nudged wait cannot resume a later wait.
+        let fenceGate = SleepGate()
+        links.pollSleep = { await fenceGate.sleep($0) }
+        // Provide an urgent workspace so nudge wakes wait #1.
+        let worker = AgentID()
+        var lead = OrchestratorLead()
+        let w1 = try! lead.add(.init(title: "Pending", brief: "Work", spaceID: space), at: now)
+        _ = lead.claim(w1, thread: worker, branch: "orchestrator/w1-p", at: now)
+        _ = lead.started(w1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "PR", pullRequest: .init(
+            number: 1, url: "https://github.com/acme/repo/pull/1", merged: false,
+            head: String(repeating: "1", count: 40), checks: .pending, availability: .open), at: now)
+        var leadAgent = Agent(id: AgentID(), name: "Lead", spaceID: space, tabID: tab)
+        leadAgent.orchestrator = lead
+        let workerAgent = Agent(id: worker, name: "W1", spaceID: space, tabID: tab,
+                                worktreeBranch: "orchestrator/w1-p", worktreeBase: "origin/main",
+                                worktreePath: "/worktrees/repo/w1")
+        links.workspaceOverride = { ShepherdState(agents: [leadAgent, workerAgent]) }
+
+        let firstWait = Task { @MainActor in await links.waitForNextPoll(180) }
+        await fenceGate.waitUntilEntered(count: 1)
+        links.nudgeOrchestratorObservation()
+        await firstWait.value
+
+        var secondWaitFinished = false
+        let secondWait = Task { @MainActor in
+            await links.waitForNextPoll(15)
+            secondWaitFinished = true
+        }
+        await fenceGate.waitUntilEntered(count: 2)
+        // Fire stale timer #1: must NOT resume wait #2.
+        fenceGate.releaseFirst()
+        await Task.yield()
+        await Task.yield()
+        #expect(!secondWaitFinished, "stale timer from earlier wait must not wake a new wait")
+
+        // Now fire timer #2: wait #2 completes cleanly.
+        fenceGate.releaseAll()
+        await secondWait.value
+        #expect(secondWaitFinished)
+    }
+
+    @Test @MainActor func startPollingWithEmptyTargetsDoesNotSpinOrHammerLookupAndExitsOnCancel() async {
+        var lookupCount = 0
+        let gate = SleepGate()
+        let links = PullRequestLinks(server: nil, hosting: .init(
+            closeOnMerge: { false },
+            lookup: { _ in lookupCount += 1; return nil },
+            removeWorktreeAgent: { _ in nil }
+        ))
+        links.workspaceOverride = { ShepherdState(agents: []) }
+        links.pollSleep = { await gate.sleep($0) }
+        let task = links.startPolling()
+        await gate.waitUntilEntered(count: 1)
+        // Nudging with empty targets must not wake the idle 180s wait or spin.
+        links.nudgeOrchestratorObservation()
+        await Task.yield()
+        await Task.yield()
+        #expect(gate.durations == [180])
+        #expect(lookupCount == 0)
+
+        task.cancel()
+        await task.value
+        #expect(lookupCount == 0)
+    }
+
+    @Test @MainActor func remoteOnlyFailuresBackOffObservationSchedule() async throws {
+        var lead = OrchestratorLead()
+        let leadID = AgentID()
+        let dispatch = UUID(), host = UUID()
+        let commit = String(repeating: "a", count: 40), head = String(repeating: "b", count: 40)
+        let w1 = try lead.add(.init(title: "Remote", brief: "Ship", spaceID: space, host: "Studio"), at: now)
+        let placement = OrchestratorRemote(dispatchID: dispatch, hostID: host, name: "Studio",
+                                           repoKey: "github.com/acme/repo", commit: commit)
+        _ = lead.claimRemote(w1, remote: placement, model: "m", thinking: .off, at: now)
+        var record = FleetDispatchRecord(
+            id: dispatch, parentHostID: UUID(), parentHostName: "sender", targetHostID: host,
+            state: .delivering, title: "Remote", task: "Ship", repoKey: placement.repoKey,
+            commitSHA: commit, branch: "fleet/remote", model: "m", thinking: "off",
+            remoteAgentID: AgentID(), resultText: "done", createdAt: 0)
+        record.orchestratorWork = w1
+        record.workerRevision = 1
+        record.workerStarted = true
+        record.resultBranchFacts = .init(branch: "fleet/remote", head: head)
+        lead.observeRemote(w1, dispatch: dispatch, record: record, at: now)
+        var leadAgent = Agent(id: leadID, name: "Lead", spaceID: space, tabID: tab)
+        leadAgent.orchestrator = lead
+
+        var remoteCalls = 0
+        let links = PullRequestLinks(server: nil, hosting: .init(
+            closeOnMerge: { false },
+            lookup: { _ in nil },
+            removeWorktreeAgent: { _ in nil }
+        ))
+        links.workspaceOverride = { ShepherdState(agents: [leadAgent]) }
+        links.remotePullRefresher = { _, _ in
+            remoteCalls += 1
+            return (changed: false, failed: true)
+        }
+
+        await links.pollOrchestratorActive()
+        #expect(remoteCalls == 1)
+        #expect(links.observationSchedule.consecutiveFailures == 1)
+        #expect(links.observationSchedule.nextInterval(hasUrgentWork: true) == 30)
+
+        await links.pollOrchestratorActive()
+        #expect(remoteCalls == 2)
+        #expect(links.observationSchedule.consecutiveFailures == 2)
+        #expect(links.observationSchedule.nextInterval(hasUrgentWork: true) == 60)
+
+        // A successful changed remote observation resets backoff immediately.
+        links.remotePullRefresher = { _, _ in
+            remoteCalls += 1
+            return (changed: true, failed: false)
+        }
+        await links.pollOrchestratorActive()
+        #expect(remoteCalls == 3)
+        #expect(links.observationSchedule.consecutiveFailures == 0)
+        #expect(links.observationSchedule.nextInterval(hasUrgentWork: true) == 15)
+    }
+
+    @Test func earlyReviewReportIsLabeledCurrentWhileValidAndStaleAfterHeadMovement() throws {
+        var lead = OrchestratorLead()
+        let worker = AgentID()
+        let reviewer = AgentID()
+        let h1 = String(repeating: "a", count: 40)
+        let h2 = String(repeating: "b", count: 40)
+        let w1 = try lead.add(.init(title: "Feature", brief: "Implement", spaceID: space), at: now)
+        _ = lead.claim(w1, thread: worker, branch: "orchestrator/w1-feature", at: now)
+        _ = lead.started(w1, thread: worker, model: nil)
+        lead.commitVerified(worker, commit: h1)
+
+        let r1 = try lead.add(.init(title: "Early review", brief: "Check H1", spaceID: space, reviews: w1), at: now)
+        _ = lead.claim(r1, thread: reviewer, branch: "orchestrator/w2-review", at: now)
+        _ = lead.started(r1, thread: reviewer, model: nil)
+
+        let report = OrchestratorReports.Report(
+            reviewer: r1, thread: reviewer, target: w1, head: h1, status: .finished, length: 14)
+        let page = OrchestratorReports.Page(
+            report: report, text: "Ready to merge", number: 1, count: 1,
+            nextReport: nil, nextOffset: nil, digest: nil)
+
+        // Valid early review report while target is still working at H1 is NOT stale.
+        let workingRender = page.render(in: lead)
+        #expect(!workingRender.contains("STALE"))
+        #expect(workingRender.contains("head \(h1)"))
+
+        // Once target moves verifiedCommit to H2, the report is labeled STALE with the new head.
+        lead.commitVerified(worker, commit: h2)
+        let movedRender = page.render(in: lead)
+        #expect(movedRender.contains("STALE or unverified; current head \(h2)."))
+    }
+
+    @Test @MainActor func pollResultDoesNotFeedbackNudgeAndNewsGuardEnforcesOnceOnlyDelivery() async throws {
+        // 1. A changed remote poll result resets schedule to 15s without setting a feedback nudge
+        //    that would bypass the next wait and hammer lookups.
+        var lead = OrchestratorLead()
+        let leadID = AgentID()
+        let dispatch = UUID(), host = UUID()
+        let commit = String(repeating: "c", count: 40), head = String(repeating: "d", count: 40)
+        let w1 = try lead.add(.init(title: "Remote", brief: "Ship", spaceID: space, host: "Studio"), at: now)
+        let placement = OrchestratorRemote(dispatchID: dispatch, hostID: host, name: "Studio",
+                                           repoKey: "github.com/acme/repo", commit: commit)
+        _ = lead.claimRemote(w1, remote: placement, model: "m", thinking: .off, at: now)
+        var record = FleetDispatchRecord(
+            id: dispatch, parentHostID: UUID(), parentHostName: "sender", targetHostID: host,
+            state: .delivering, title: "Remote", task: "Ship", repoKey: placement.repoKey,
+            commitSHA: commit, branch: "fleet/remote", model: "m", thinking: "off",
+            remoteAgentID: AgentID(), resultText: "done", createdAt: 0)
+        record.orchestratorWork = w1
+        record.workerRevision = 1
+        record.workerStarted = true
+        record.resultBranchFacts = .init(branch: "fleet/remote", head: head)
+        lead.observeRemote(w1, dispatch: dispatch, record: record, at: now)
+        var leadAgent = Agent(id: leadID, name: "Lead", spaceID: space, tabID: tab)
+        leadAgent.orchestrator = lead
+
+        let gate = SleepGate()
+        let links = PullRequestLinks(server: nil, hosting: .init(
+            closeOnMerge: { false },
+            lookup: { _ in nil },
+            removeWorktreeAgent: { _ in nil }
+        ))
+        links.workspaceOverride = { ShepherdState(agents: [leadAgent]) }
+        links.remotePullRefresher = { _, _ in (changed: true, failed: false) }
+        links.pollSleep = { await gate.sleep($0) }
+
+        await links.pollOrchestratorActive()
+        #expect(links.observationSchedule.nextInterval(hasUrgentWork: true) == 15)
+        // Next wait must actually suspend on pollSleep (not return immediately from a feedback nudge).
+        var waitDone = false
+        let nextWait = Task { @MainActor in
+            await links.waitForNextPoll(15)
+            waitDone = true
+        }
+        await gate.waitUntilEntered(count: 1)
+        #expect(gate.durations == [15])
+        #expect(!waitDone, "poll result must not trigger a feedback nudge that skips the next wait")
+        gate.releaseAll()
+        await nextWait.value
+        #expect(waitDone)
+
+        // 2. While pending news exists (hadNews), reserve delivers news only; after ACK, reconcile fires once.
+        var localLead = OrchestratorLead()
+        let worker = AgentID()
+        let localID = try localLead.add(.init(title: "Fix", brief: "Fix it", spaceID: space), at: now)
+        _ = localLead.claim(localID, thread: worker, branch: "orchestrator/w1-fix", at: now)
+        _ = localLead.started(localID, thread: worker, model: nil)
+        localLead.turnEnded(worker, text: "Done", pullRequest: .init(
+            number: 5, url: "https://github.com/acme/repo/pull/5", merged: false,
+            head: head, checks: .passed, availability: .open, mergeable: .mergeable), at: now)
+
+        let newsWake = try #require(OrchestratorWake.reserve(&localLead, reconcile: true, newID: UUID()))
+        #expect(newsWake.news.count == 1 && newsWake.reminders.isEmpty)
+        newsWake.acknowledgeNews(in: &localLead)
+
+        let reminderWake = try #require(OrchestratorWake.reserve(&localLead, reconcile: true, newID: UUID()))
+        #expect(reminderWake.news.isEmpty && reminderWake.reminders.map(\.id) == [localID])
+        for i in localLead.work.indices where reminderWake.reminders.contains(localLead.work[i]) {
+            localLead.work[i].reminded = true
+        }
+        #expect(OrchestratorWake.reserve(&localLead, reconcile: true, newID: UUID()) == nil)
+    }
 }

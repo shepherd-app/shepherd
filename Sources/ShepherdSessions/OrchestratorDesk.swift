@@ -252,12 +252,15 @@ final class OrchestratorDesk {
     private var workerBecameIdleAt: [AgentID: Date] = [:]
     private var closing: Set<AgentID> = []
     private var telling: Set<AgentID> = []
+    /// Leads currently running `leadRested` PR refreshes: suppress mid-refresh reconcile
+    /// wakes so `leadRested`'s `hadNews` guard holds across local and remote refreshes.
+    private var restingLeads: [AgentID: Int] = [:]
     var completionProcessed: (@MainActor (AgentID) -> Void)?
     /// Test seam for a harness that replies before delivery has returned to the desk.
     var reviewDelivered: (@MainActor (AgentID) async throws -> Void)?
     private var ticker: Task<Void, Never>?
     private var continuationTimer: Task<Void, Never>?
-    private var workerReads: [UUID: Task<Void, Never>] = [:]
+    private var workerReads: [UUID: Task<(changed: Bool, failed: Bool), Never>] = [:]
     /// The last change asked for, settled or not.
     private var saving: Task<Void, Never>?
     /// The last word from GitHub, until it is recorded and its thread closed.
@@ -520,7 +523,9 @@ final class OrchestratorDesk {
             for item in current.work where work == nil || work == item.id {
                 if let remote = item.placement?.remote {
                     if item.followsRemote || item.needsOutcomeValidation { await workerChanged(id, remote.dispatchID) }
-                    await refreshRemotePull(id, item.id)
+                    _ = await refreshRemotePull(id, item.id)
+                } else if item.state == .working, item.kind == .change, item.branch != nil, let thread = item.threadID {
+                    await verifyWorkingCommit(thread, itemID: item.id, lead: id)
                 }
             }
             guard let current = lead(id) else { throw OrchestratorRefusal("The lead no longer exists.") }
@@ -2108,34 +2113,38 @@ final class OrchestratorDesk {
     func pollRemotePulls() async {
         for agent in leads {
             for item in agent.orchestrator?.work ?? [] where item.placement?.remote != nil {
-                await refreshRemotePull(agent.id, item.id)
+                _ = await refreshRemotePull(agent.id, item.id)
             }
         }
     }
 
     /// Join status, turn-end and periodic reads. Recheck the receipt inside
     /// the serialized save; a follow-up or Stop can win while gh is running.
-    func refreshRemotePull(_ id: AgentID, _ work: Int) async {
+    @discardableResult
+    func refreshRemotePull(_ id: AgentID, _ work: Int) async -> (changed: Bool, failed: Bool) {
         guard let read = server.pullRequestLinks?.workerRead, let current = lead(id), !current.stopped,
               let item = current[work], let dispatch = item.placement?.remote?.dispatchID,
-              let request = RemoteWorkerPull(item) else { return }
+              let request = RemoteWorkerPull(item) else { return (false, false) }
         if let active = workerReads[dispatch] { return await active.value }
-        let task = Task {
+        let task = Task { () -> (changed: Bool, failed: Bool) in
             defer { workerReads[dispatch] = nil }
-            let seen = request.read(await read(request.command))
+            let output = await read(request.command)
+            let seen = request.read(output)
+            let failed = seen == nil
             guard server.orchestratorDesk === self, var preview = lead(id),
-                  preview.observeRemotePull(item, seen, at: Date()) else { return }
+                  preview.observeRemotePull(item, seen, at: Date()) else { return (false, failed) }
             let outcome = try? await change(id, { lead, now -> (changed: Bool, merged: Bool, wakeLead: Bool) in
                 let changed = lead.observeRemotePull(item, seen, at: now)
                 let wakeLead = changed && !lead.stopped && !lead.awaitingAttention.isEmpty
                 return (changed, changed && seen?.merged == true, wakeLead)
             })
-            guard let outcome, outcome.changed else { return }
+            guard let outcome, outcome.changed else { return (false, failed) }
             if outcome.merged { pump(id) }
-            if outcome.wakeLead { tell(id, reconcile: true) }
+            if outcome.wakeLead, restingLeads[id, default: 0] == 0 { tell(id, reconcile: true) }
+            return (true, failed)
         }
         workerReads[dispatch] = task
-        await task.value
+        return await task.value
     }
 
     func pullRequestLookupFailed(_ agent: AgentID) {
@@ -2208,10 +2217,9 @@ final class OrchestratorDesk {
                 return (merged, lead.work(of: agent)?.verifiedCommit != checked, wakeLead)
             })
             guard let outcome else { return }
-            server.pullRequestLinks?.nudgeOrchestratorObservation()
             if outcome.merged { await close(agent, of: id) }
             if outcome.merged || outcome.verifiedChanged { pump(id) }
-            if outcome.wakeLead { tell(id, reconcile: true) }
+            if outcome.wakeLead, restingLeads[id, default: 0] == 0 { tell(id, reconcile: true) }
         }
     }
 
@@ -2517,7 +2525,12 @@ final class OrchestratorDesk {
         guard let current = lead(id) else { return }
         let hadNews = !current.updates.isEmpty || telling.contains(id)
         if !current.stopped, hadNews { tell(id) }
+        restingLeads[id, default: 0] += 1
         Task {
+            defer {
+                let remaining = restingLeads[id, default: 1] - 1
+                restingLeads[id] = remaining > 0 ? remaining : nil
+            }
             // The turn may have opened or merged some — the lead opens pull requests for workers without
             // `gh` auth — so watched workers with none recorded are asked too, now and not at the next
             // poll. The same eligibility the poll watches by, asked at once: a slow gh must not hold
@@ -2532,7 +2545,7 @@ final class OrchestratorDesk {
                 }
             }
             for item in current.work where item.placement?.remote != nil {
-                await refreshRemotePull(id, item.id)
+                _ = await refreshRemotePull(id, item.id)
             }
             await noting?.value
             guard let current = lead(id), !current.stopped, current.updates.isEmpty else { return }
@@ -2741,11 +2754,28 @@ final class OrchestratorDesk {
         } while ContinuousClock.now < deadline
     }
 
+    /// Verify a running local change's checkout so a committed portion becomes reachable for
+    /// early review (and head movement invalidates stale early reviews) without writing
+    /// negative verification details onto active working rows.
+    private func verifyWorkingCommit(_ thread: AgentID, itemID: Int, lead id: AgentID) async {
+        guard let proof = await verifyCommit(thread, lead: id), case .verified(let tip, let liveBranch) = proof else { return }
+        guard let live = lead(id)?[itemID], live.threadID == thread, live.state == .working,
+              live.verifiedCommit != tip || (liveBranch != nil && live.branch != liveBranch) else { return }
+        await note(id) { lead, now in
+            guard lead[itemID]?.threadID == thread, lead[itemID]?.state == .working else { return }
+            _ = Self.record(proof, for: thread, in: &lead, at: now)
+        }
+    }
+
     /// Work resting without a verified commit reconciles from safe evidence: a recorded pull-request head the
     /// live branch still contains is adopted, otherwise its pull request is refreshed once per host run and its
     /// checkout verified. What stays unprovable says so on its row, with what to do — never a silent wait.
     private func reconcileUnverified(_ id: AgentID) async {
         guard let current = lead(id), !current.stopped else { return }
+        for item in current.work where item.state == .working && item.kind == .change && item.branch != nil && item.placement?.remote == nil {
+            guard let thread = item.threadID else { continue }
+            await verifyWorkingCommit(thread, itemID: item.id, lead: id)
+        }
         let candidates = current.work.filter {
             [.inReview, .needsYou].contains($0.state) && $0.branch != nil && $0.verifiedCommit == nil
         }

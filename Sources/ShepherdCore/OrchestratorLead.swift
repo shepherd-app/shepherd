@@ -180,9 +180,11 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
                 continue
             }
             if let target = item.reviews {
-                // Early review of an unpushed local verified commit stays local when host is auto.
-                if let producer = next[target], producer.placement?.remote == nil, producer.state == .working,
-                   item.reviewingPullRequest == nil, FleetPlacement.isAuto(item.requestedHost),
+                // Early or explicitly local review of an unpushed local verified commit stays local.
+                if let producer = next[target], producer.placement?.remote == nil,
+                   (producer.state == .working || producer.state == .inReview),
+                   item.reviewingPullRequest == nil,
+                   (item.requestedHost == "local" || FleetPlacement.isAuto(item.requestedHost)),
                    let head = item.reviewingHead, OrchestratorWork.isCommitOID(head), head == producer.verifiedCommit {
                     next.work[consumer].requestedHost = "local"
                     continue
@@ -293,9 +295,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         item.baseBranch = baseBranch
         item.reviews = draft.reviews
         item.reviewingHead = draft.reviews.flatMap { targetID in
-            if let head = self[targetID]?.pullRequest?.head { return head }
-            if self[targetID]?.state == .working { return self[targetID]?.reviewableCommitHead }
-            return nil
+            self[targetID]?.pullRequest?.head ?? self[targetID]?.reviewableCommitHead
         }
         if let target = draft.reviews, let producer = self[target], producer.placement?.remote == nil {
             item.reviewingPullRequest = producer.pullRequest

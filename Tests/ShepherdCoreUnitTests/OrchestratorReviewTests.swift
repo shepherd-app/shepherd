@@ -750,4 +750,36 @@ import Testing
         #expect(decoded.mergeable == nil)
         #expect(decoded.checks == .passed)
     }
+
+    @Test func explicitlyLocalReviewerWorksForAutoPlacedLocalProducerWithVerifiedUnpushedCommit() throws {
+        var lead = OrchestratorLead()
+        let worker = AgentID()
+        let commit = String(repeating: "f", count: 40)
+        // Producer uses default "auto" host, starts locally, and has a verified unpushed commit (no PR).
+        let workID = try lead.add(.init(title: "Local slice", brief: "Implement", spaceID: space, host: "auto"), at: now)
+        _ = lead.claim(workID, thread: worker, branch: "orchestrator/w1-local", at: now)
+        _ = lead.started(workID, thread: worker, model: nil)
+        lead.commitVerified(worker, commit: commit)
+
+        // Explicit local reviewer succeeds while producer is working.
+        let localDraft = OrchestratorWork.Draft(title: "Local review", brief: "Check", spaceID: space, reviews: workID, host: "local")
+        let ids = try lead.dispatch([(localDraft, [])], at: now)
+        let r1 = try #require(ids.first)
+        #expect(lead[r1]?.requestedHost == "local")
+        #expect(lead[r1]?.reviewingHead == commit)
+        #expect(lead.isCurrentReviewer(try #require(lead[r1])))
+
+        // Explicit remote host is still refused (no verified PR head).
+        try lead.settle(r1, .done, note: "Done", at: now)
+        let remoteDraft = OrchestratorWork.Draft(title: "Remote review", brief: "Check", spaceID: space, reviews: workID, host: "Studio")
+        #expect(throws: OrchestratorRefusal.self) { try lead.dispatch([(remoteDraft, [])], at: now) }
+
+        // Also works once producer transitions to inReview with an unpushed verified commit.
+        lead.turnEnded(worker, text: "Committed locally", pullRequest: nil, at: now)
+        let ids2 = try lead.dispatch([(localDraft, [])], at: now)
+        let r2 = try #require(ids2.first)
+        #expect(lead[r2]?.requestedHost == "local")
+        #expect(lead[r2]?.reviewingHead == commit)
+        #expect(lead.isCurrentReviewer(try #require(lead[r2])))
+    }
 }

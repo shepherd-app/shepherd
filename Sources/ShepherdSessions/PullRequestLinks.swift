@@ -302,14 +302,25 @@ public final class PullRequestLinks {
     private var asked = 0
     /// A caller while one is under way gets that one's answer, not the link from before it.
     private var refreshes: [AgentID: Task<ThreadPullRequest?, Never>] = [:]
-    private var observationSchedule = PullRequestObservationSchedule()
-    private var pollNudge: CheckedContinuation<Void, Never>?
+    var observationSchedule = PullRequestObservationSchedule()
+    private var pollWait: (id: UUID, continuation: CheckedContinuation<Void, Never>)?
+    private var pendingNudge = false
+    /// Test seam for deterministic poll-loop lifecycle tests without wall-clock sleeps.
+    var pollSleep: (@MainActor (TimeInterval) async -> Void)?
+    /// Test seam for overriding full-poll cadence in lifecycle tests.
+    var fullPollIntervalOverride: TimeInterval?
+    /// Test seam for injecting a synthetic clock in lifecycle tests.
+    var now: @MainActor () -> Date = { Date() }
+    /// Test seam for pure unit tests without a live SessionServer.
+    var workspaceOverride: (@MainActor () -> ShepherdState)?
+    /// Test seam for observing remote-only poll outcomes in pure unit tests.
+    var remotePullRefresher: (@MainActor (AgentID, Int) async -> (changed: Bool, failed: Bool))?
     private weak var server: SessionServer?
     private let hosting: PullRequestLinkHosting
     var workerRead: ForgeService.Runner? { hosting.workerRead }
-    private var workspace: ShepherdState? { server?.state }
+    private var workspace: ShepherdState? { workspaceOverride?() ?? server?.state }
 
-    init(server: SessionServer, hosting: PullRequestLinkHosting) {
+    init(server: SessionServer?, hosting: PullRequestLinkHosting) {
         self.server = server
         self.hosting = hosting
     }
@@ -483,35 +494,71 @@ public final class PullRequestLinks {
         return found
     }
 
+    private func resumePollWait(id: UUID? = nil) {
+        guard let current = pollWait else { return }
+        if let id, current.id != id { return }
+        pollWait = nil
+        current.continuation.resume()
+    }
+
     /// Reset adaptive backoff and wake the polling loop immediately when an Orchestrator
     /// PR enters a time-sensitive state (turn ended, review marked, lead rested).
     func nudgeOrchestratorObservation() {
         observationSchedule.nudge()
-        pollNudge?.resume()
-        pollNudge = nil
+        let hasUrgent = workspace.map {
+            let targets = Self.urgentOrchestratorTargets(in: $0, links: links, stale: staleClosures)
+            return !targets.local.isEmpty || !targets.remote.isEmpty
+        } ?? false
+        guard hasUrgent else { return }
+        if pollWait != nil {
+            resumePollWait()
+        } else {
+            pendingNudge = true
+        }
     }
 
-    private func waitForNextPoll(_ seconds: TimeInterval) async {
+    /// Wait for `seconds`, exiting promptly on cancellation or an explicit nudge. Every
+    /// wait carries a unique fence ID so a stale timer or cancellation from an earlier wait
+    /// can never resume a later wait or spin the loop.
+    func waitForNextPoll(_ seconds: TimeInterval) async {
+        if Task.isCancelled { return }
+        if pendingNudge {
+            pendingNudge = false
+            return
+        }
         let clamped = max(0, seconds)
         guard clamped > 0 else { return }
+        let waitID = UUID()
+        let sleepFn = pollSleep ?? { duration in
+            try? await Task.sleep(for: .seconds(duration))
+        }
         let timer = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(clamped))
-            self?.pollNudge?.resume()
-            self?.pollNudge = nil
+            await sleepFn(clamped)
+            guard !Task.isCancelled else { return }
+            self?.resumePollWait(id: waitID)
         }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                self.pollNudge?.resume()
-                self.pollNudge = continuation
+                if Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                if self.pendingNudge {
+                    self.pendingNudge = false
+                    continuation.resume()
+                    return
+                }
+                self.resumePollWait()
+                self.pollWait = (waitID, continuation)
             }
         } onCancel: {
             timer.cancel()
             Task { @MainActor [weak self] in
-                self?.pollNudge?.resume()
-                self?.pollNudge = nil
+                self?.resumePollWait(id: waitID)
             }
         }
         timer.cancel()
+        resumePollWait(id: waitID)
     }
 
     /// The poll: full pass every `pollInterval` (180s), plus fast adaptive observation for
@@ -519,11 +566,11 @@ public final class PullRequestLinks {
     @discardableResult
     public func startPolling() -> Task<Void, Never> {
         Task { @MainActor [weak self] in
-            var lastFullPoll = Date()
+            guard let self else { return }
+            var lastFullPoll = self.now()
             while !Task.isCancelled {
-                guard let self else { return }
-                let fullInterval = Self.pollIntervalSeconds
-                let untilFull = max(0, fullInterval - Date().timeIntervalSince(lastFullPoll))
+                let fullInterval = self.fullPollIntervalOverride ?? Self.pollIntervalSeconds
+                let untilFull = max(0, fullInterval - self.now().timeIntervalSince(lastFullPoll))
                 let hasUrgent = self.workspace.map {
                     let targets = Self.urgentOrchestratorTargets(in: $0, links: self.links, stale: self.staleClosures)
                     return !targets.local.isEmpty || !targets.remote.isEmpty
@@ -533,9 +580,9 @@ public final class PullRequestLinks {
                     : untilFull
                 await self.waitForNextPoll(wait)
                 if Task.isCancelled { break }
-                if Date().timeIntervalSince(lastFullPoll) >= fullInterval {
+                if self.now().timeIntervalSince(lastFullPoll) >= fullInterval {
                     await self.poll()
-                    lastFullPoll = Date()
+                    lastFullPoll = self.now()
                 } else {
                     await self.pollOrchestratorActive()
                 }
@@ -566,19 +613,26 @@ public final class PullRequestLinks {
             }
         }
         passAnswers = nil
+        var attemptedRemote = 0
+        var failedRemote = 0
         var remoteChanged = false
-        if !Task.isCancelled, let desk = server?.orchestratorDesk, !targets.remote.isEmpty {
-            for target in targets.remote {
-                if Task.isCancelled { break }
-                let before = desk.lead(target.lead)?[target.work]?.pullRequest
-                await desk.refreshRemotePull(target.lead, target.work)
-                if desk.lead(target.lead)?[target.work]?.pullRequest != before {
-                    remoteChanged = true
+        if !Task.isCancelled, !targets.remote.isEmpty {
+            let refresher: (@MainActor (AgentID, Int) async -> (changed: Bool, failed: Bool))? = remotePullRefresher
+                ?? server?.orchestratorDesk.map { desk in { lead, work in await desk.refreshRemotePull(lead, work) } }
+            if let refresher {
+                for target in targets.remote {
+                    if Task.isCancelled { break }
+                    attemptedRemote += 1
+                    let outcome = await refresher(target.lead, target.work)
+                    if outcome.changed { remoteChanged = true }
+                    if outcome.failed { failedRemote += 1 }
                 }
             }
         }
         let localChanged = targets.local.contains { links[$0] != linksBefore[$0] }
-        let allFailed = attemptedLocal > 0 && failedLocal == attemptedLocal && targets.remote.isEmpty
+        let totalAttempted = attemptedLocal + attemptedRemote
+        let totalFailed = failedLocal + failedRemote
+        let allFailed = totalAttempted > 0 && totalFailed == totalAttempted
         observationSchedule.recordObservation(changed: localChanged || remoteChanged, failed: allFailed)
     }
 

@@ -228,10 +228,19 @@ struct OrchestratorReports: Sendable {
         let digest: Data?
 
         func render(in lead: OrchestratorLead) -> String {
-            let current = lead[report.target]?.pullRequest?.head
-            let stale = report.head == nil || current != report.head || lead[report.target]?.state != .inReview
-                || lead[report.target]?.pullRequest?.availability == .closed || lead[report.reviewer]?.obsoleteReview == true
-                || report.reviewer <= (lead[report.target]?.obsoleteReviewThrough ?? 0)
+            let target = lead[report.target]
+            let localWorking = target?.state == .working && target?.placement?.remote == nil && target?.needsOutcomeValidation == false
+            let current: String? = if localWorking {
+                target?.reviewableCommitHead
+            } else if let target {
+                target.pullRequest?.head ?? (target.placement?.remote == nil ? target.verifiedCommit : nil)
+            } else {
+                nil
+            }
+            let validState = target?.state == .inReview || localWorking
+            let stale = report.head == nil || current != report.head || !validState
+                || target?.pullRequest?.availability == .closed || lead[report.reviewer]?.obsoleteReview == true
+                || report.reviewer <= (target?.obsoleteReviewThrough ?? 0)
             var header = "Report \(number)/\(count): reviewer W\(report.reviewer) (\(report.thread)), target W\(report.target), head \(report.head ?? "unknown"), \(report.status.rawValue)."
             let worker = report.reviewer == report.target
             if worker {
