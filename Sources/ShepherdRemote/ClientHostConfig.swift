@@ -316,12 +316,16 @@ public final class ClientHostConfig {
     /// A completed sign-in can still be visible when this device or another signs out.
     private func updateAccounts(_ rows: [HostProviderStatus], page: Page, on host: SettingsHost) {
         accountRead[page]?[host.id] = nil
-        // Older hosts sent failed Muse reads as notSignedIn with a problem.
-        let rows = page == .muse ? rows.map { row in
+        // Recognize older hosts' check errors without masking a real expiry or missing install.
+        let rows = rows.map { row in
             var row = row
-            if row.auth == .notSignedIn && row.problem != nil { row.auth = .checkFailed }
+            if page == .muse, row.auth == .notSignedIn, row.problem != nil { row.auth = .checkFailed }
+            if page == .claude, row.id == "subscription", row.auth == .expired,
+               row.problem == "Couldn’t check the Claude Code sign-in." { row.auth = .checkFailed }
+            if page == .claude, row.id == "api-key", row.auth == .notSignedIn,
+               row.problem == "Couldn’t read the Mac’s Keychain." { row.auth = .checkFailed }
             return row
-        } : rows
+        }
         accounts[page, default: [:]][host.id] = rows
         save(rows, page: page, on: host.id)
         if progress(on: host, page: page)?.phase == .done, let provider = harnessLoginProvider[host.id],

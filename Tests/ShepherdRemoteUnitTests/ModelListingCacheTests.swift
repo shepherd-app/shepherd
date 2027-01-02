@@ -125,6 +125,40 @@ struct AccountListingCacheTests {
         return (client, SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: Self.served))
     }
 
+    @Test func claudeRecheckSupersedesAnOlderFailureWithoutSigningIn() async throws {
+        let (client, host) = host()
+        let config = ClientHostConfig(), gate = SettingsRequestGate()
+        var row = HostProviderStatus(id: "subscription", name: "Claude", badge: "Subscription", auth: .expired)
+        client.claudeRows = [row]
+        await config.refresh(.claude, on: host)
+        #expect(config.claude[host.id]?.first?.auth == .expired)
+
+        // Older hosts used expired for this specific CLI error.
+        row.problem = "Couldn’t check the Claude Code sign-in."
+        client.claudeRows = [row]
+        await config.refresh(.claude, on: host)
+        let failed = try #require(config.claude[host.id]?.first)
+        #expect(failed.auth == .checkFailed && !failed.isSignedIn)
+        #expect(HostInventoryPresentation.subscriptionLine(failed) == "Check failed")
+        let data = try JSONEncoder().encode(failed)
+        struct Legacy: Decodable { let auth: String }
+        #expect(try JSONDecoder().decode(Legacy.self, from: data).auth == "notSignedIn")
+        #expect(try JSONDecoder().decode(HostProviderStatus.self, from: data) == failed)
+
+        client.claudeRows = [failed]
+        client.holdNextRead(gate)
+        let older = Task { await config.refresh(.claude, on: host) }
+        await gate.waitUntilHeld()
+        row.auth = .signedIn
+        row.problem = nil
+        client.claudeRows = [row]
+        await config.refresh(.claude, on: host)
+        await gate.release()
+        await older.value
+        #expect(config.accounts(on: host, page: .claude) == [row])
+        #expect(client.configRequests.isEmpty)
+    }
+
     @Test func failedSettingsPreflightInvalidatesMuseUnlessANewerPageReadWon() async throws {
         let (client, host) = host([("muse", true, true)])
         let config = ClientHostConfig()

@@ -49,6 +49,9 @@ struct ClaudeAccountTests {
             touch "$CLAUDE_CONFIG_DIR/session"
             ;;
         status)
+            if test -f "$HOME/conflict"; then echo '{"loggedIn":false,"authMethod":"claude.ai"}'; exit 1; fi
+            if test -f "$HOME/failed"; then exit 2; fi
+            if test -f "$HOME/malformed"; then echo private-diagnostic; exit 0; fi
             if test -f "$CLAUDE_CONFIG_DIR/session"; then
                 echo '{"loggedIn":true,"authMethod":"claude.ai","unrelated":"private-diagnostic"}'
             else
@@ -66,6 +69,45 @@ struct ClaudeAccountTests {
             guard case .signIn(let progress) = try await client.hostConfig(.signIn(id: id, action: .poll)) else { return false }
             return progress.authorizationURL == "https://claude.ai/oauth/authorize?state=fixture" && progress.wantsCode
                 && progress.prompt?.kind == .manualCode && progress.localAuthorizationURL?.contains("localhost%3A43321") == true
+        }
+    }
+
+    @Test func unavailableStatusRecoversWithoutLogin() async throws {
+        let root = try makeScratchDirectory("claude-status")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("fixture-claude")
+        try Self.fixture.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let keys = Keys()
+        let account = ClaudeAccount(executable: executable, root: root.appendingPathComponent("home"), keys: keys,
+                                    temporary: root.appendingPathComponent("tmp"))
+        let store = ClaudeAccountStore(resolve: { account }, validate: { _ in })
+        func launchProblem() async -> String? {
+            await Task.detached { () -> String? in
+                do { try ClaudeHarness.requireSignIn(account); return nil }
+                catch let failure as AgentStartFailure { return failure.message }
+                catch { return "Unexpected error" }
+            }.value
+        }
+        #expect(await store.inventory().first?.auth == .notSignedIn)
+        #expect(await launchProblem()?.hasPrefix("Sign in to Claude Code") == true)
+        try Data().write(to: account.root.appendingPathComponent("config/session"))
+        #expect(await store.inventory().first?.auth == .signedIn)
+        for mode in ["failed", "malformed", "conflict"] {
+            let flag = account.root.appendingPathComponent(mode)
+            try Data().write(to: flag)
+            let failed = try #require(await store.inventory().first)
+            #expect(failed.auth == .checkFailed)
+            #expect(failed.problem != nil && !failed.isSignedIn && failed.usage == nil)
+            #expect(!String(decoding: try JSONEncoder().encode(failed), as: UTF8.self).contains("private-diagnostic"))
+            #expect(await launchProblem() == "Couldn’t check the Claude Code sign-in. Retry to check again.")
+            try keys.write("fixture-key")
+            #expect(await launchProblem() == nil)
+            try keys.write(nil)
+            try FileManager.default.removeItem(at: flag)
+            let recovered = try #require(await store.inventory().first)
+            #expect(recovered.auth == .signedIn && recovered.problem == nil)
+            #expect(await launchProblem() == nil)
         }
     }
 
@@ -126,9 +168,9 @@ struct ClaudeAccountTests {
         #expect(!String(decoding: try JSONEncoder().encode(rows), as: UTF8.self).contains("private-diagnostic"))
         _ = try await change("api-key", .signOut)
         #expect(try account.environment()["ANTHROPIC_API_KEY"] == nil)
-        #expect(await Task.detached { account.isSignedIn() }.value)
+        #expect(try await Task.detached { try account.signedIn() }.value)
         _ = try await change("subscription", .signOut)
-        #expect(await Task.detached { !account.isSignedIn() }.value)
+        #expect(try await Task.detached { try !account.signedIn() }.value)
 
         // The CLI's local callback can finish without a code or a client .complete request.
         try Data().write(to: host.dir.appendingPathComponent("ClaudeCode/approved-in-browser"))

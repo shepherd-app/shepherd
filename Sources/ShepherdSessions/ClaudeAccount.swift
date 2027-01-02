@@ -82,10 +82,8 @@ public struct ClaudeAccount: Sendable {
         return env
     }
 
+    /// Only an explicit negative status with no saved key means signed out.
     /// Blocking launch preflight; run off the main and session queues.
-    public func isSignedIn() -> Bool { (try? signedIn()) ?? false }
-
-    /// `isSignedIn`, throwing when it couldn't find out.
     func signedIn() throws -> Bool { try keys.read() != nil || subscriptionSignedIn() }
 
     /// Reads the saved windows, asking Claude Code again once they're a minute old.
@@ -195,7 +193,7 @@ public struct ClaudeAccount: Sendable {
         }
         let (code, data) = try command("status")
         let status = try JSONDecoder().decode(Status.self, from: data)
-        if code == 1, !status.loggedIn { return false }
+        if code == 1, !status.loggedIn, status.authMethod == nil || status.authMethod == "none" { return false }
         guard code == 0, status.loggedIn, status.authMethod == "claude.ai" else { throw Failure.invalidResponse }
         return true
     }

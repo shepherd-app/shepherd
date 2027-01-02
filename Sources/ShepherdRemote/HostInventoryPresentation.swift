@@ -105,6 +105,12 @@ public enum HostInventoryPresentation {
         }
     }
 
+    public static func subscriptionLine(_ provider: HostProviderStatus) -> String {
+        if provider.auth == .signedIn, let usage = subscriptionUsage(provider) { return usage }
+        if provider.auth == .checkFailed || provider.auth == .expired { return authWord(provider.auth) }
+        return provider.detail.flatMap { $0.isEmpty ? nil : $0 } ?? authWord(provider.auth)
+    }
+
     public static func tone(_ auth: HostProviderStatus.Auth) -> Tone {
         switch auth {
         case .signedIn, .apiKey, .environment: .done

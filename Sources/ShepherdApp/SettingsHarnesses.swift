@@ -199,10 +199,10 @@ struct HarnessAccountSettings: View {
         SettingsGroup(title: isMuse ? "Subscription" : "Subscriptions", footnote: isMuse ? footnote : nil,
                       trailing: engine == .kestrel && vm.harnessSettingsHostID == nil ? "~/…/Kestrel" : nil) {
             ForEach(subscriptions) { row in
-                let detail = isMuse ? muse.subscription(row) : (row.isSignedIn ? HostInventoryPresentation.subscriptionUsage(row) ?? row.detail ?? "Signed in" : row.detail ?? "Not signed in")
+                let detail = isMuse ? muse.subscription(row) : HostInventoryPresentation.subscriptionLine(row)
                 SubscriptionSettingsRow(name: isMuse ? "Meta" : row.name, detail: detail, problem: row.problem) {
-                    if isMuse && row.auth == .checkFailed {
-                        retryMuse(on: host)
+                    if row.auth == .checkFailed {
+                        retryAccounts(on: host)
                     } else if row.isSignedIn {
                         remove(row, on: host)
                     } else {
@@ -215,10 +215,10 @@ struct HarnessAccountSettings: View {
             }
         }
         SettingsGroup(title: "API keys") {
-            ForEach(keys.filter { isMuse || $0.isSignedIn }) { row in
+            ForEach(keys.filter { isMuse || $0.isSignedIn || $0.auth == .checkFailed }) { row in
                 SettingsRow(title: isMuse ? "Meta" : row.name, subtitle: isMuse ? MuseAccount.key(row) : row.auth == .environment ? row.detail.map { "From " + $0 } : row.detail, problem: row.problem) {
-                    if isMuse && row.auth == .checkFailed {
-                        retryMuse(on: host)
+                    if row.auth == .checkFailed {
+                        retryAccounts(on: host)
                     } else if !row.isSignedIn {
                         Button("Add API key") { selected = row }.buttonStyle(.sh(.bold, size: .s))
                     } else if row.auth == .environment {
@@ -229,16 +229,16 @@ struct HarnessAccountSettings: View {
                 }
             }
             if !isMuse {
-                AddKeyRow(providers: keys.filter { !$0.isSignedIn }.map(\.id), names: Dictionary(uniqueKeysWithValues: keys.map { ($0.id, $0.name) })) { id in
+                AddKeyRow(providers: keys.filter { !$0.isSignedIn && $0.auth != .checkFailed }.map(\.id), names: Dictionary(uniqueKeysWithValues: keys.map { ($0.id, $0.name) })) { id in
                     selected = keys.first { $0.id == id }
                 }
             }
         }
     }
 
-    private func retryMuse(on host: SettingsHost?) -> some View {
+    private func retryAccounts(on host: SettingsHost?) -> some View {
         Button("Try again") {
-            if let host { Task { await config.refresh(.muse, on: host) } }
+            if let host { Task { await config.refresh(inventory, on: host) } }
         }
         .buttonStyle(.sh(.secondary, size: .s))
     }

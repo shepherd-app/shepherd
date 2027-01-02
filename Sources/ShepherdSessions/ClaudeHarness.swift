@@ -224,15 +224,22 @@ public struct ClaudeHarness: AgentHarness {
         }
     }
 
+    static func requireSignIn(_ account: ClaudeAccount) throws {
+        let signedIn: Bool
+        do { signedIn = try account.signedIn() }
+        catch { throw AgentStartFailure(message: "Couldn’t check the Claude Code sign-in. Retry to check again.") }
+        guard signedIn else {
+            throw AgentStartFailure(message: "Sign in to Claude Code or add an API key in Settings ▸ Claude Code, then retry.")
+        }
+    }
+
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         guard let executable else { throw AgentStartFailure(message: "Install Claude Code in Settings ▸ Claude Code, then retry.") }
         let account = ClaudeAccount(executable: executable, root: home)
         let generation = Self.accountGeneration
         // Before the environment is built, which reads them.
         try writeOptions(launch.options)
-        guard account.isSignedIn() else {
-            throw AgentStartFailure(message: "Sign in to Claude Code or add an API key in Settings ▸ Claude Code, then retry.")
-        }
+        try Self.requireSignIn(account)
         // Do not put a key into SessionCommand: that also feeds the host's tool environment.
         let environment = try account.isolatedEnvironment().merging(ClaudeCommandShell.hostLocations) { $1 }
         return try command(for: agent, cwd: cwd, launch: launch, executable: executable, environment: environment,
