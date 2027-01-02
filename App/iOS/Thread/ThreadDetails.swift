@@ -10,7 +10,8 @@ import ShepherdViews
 // (ThreadDetailsCard) at touch sizes, drawn from the same ShepherdUI parts. Where it runs, the branch with its pull request,
 // Changes and how far behind its base, then the thread's subagents, which no longer sit above the composer. A pill under the
 // bar folds it to the branch and what the subagents are doing, and opens the card over the thread; an iPad thread wide enough
-// docks the whole card at its right, as the Mac does.
+// docks the whole card at its right, as the Mac does. iPhone Duo's inner display shows neither: the bar's side pane button
+// floats the card (`ThreadDetailsPlacement`).
 
 extension EnvironmentValues {
     /// The thread details card lists this thread's subagents, so the composer docks no tray.
@@ -82,7 +83,41 @@ struct ThreadDetailsDock: View {
     }
 }
 
-/// The card's groups. `leaving` closes the popover before a row takes the person elsewhere.
+/// The card floating over an open iPhone Duo's conversation, at its trailing edge under the title. A tap outside it, or
+/// VoiceOver's escape, closes it. The thread under it stays as it was: nothing resizes.
+struct ThreadDetailsInspector: View {
+    let source: ThreadDetailsSource
+    let close: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(perform: close)
+                .accessibilityHidden(true)
+            // Scrolls only where the keyboard or a long list leaves the card too little height.
+            ViewThatFits(in: .vertical) {
+                card
+                ScrollView { card }.scrollBounceBehavior(.basedOnSize)
+            }
+            .padding(.top, SHPadPaneMetrics.duoHeadHeight)
+            .padding(.bottom, SH.Space.m)
+            .padding(.trailing, SH.Space.m)
+        }
+    }
+
+    private var card: some View {
+        ThreadDetailsCard(source: source, leaving: close)
+            .padding(SH.Space.s)
+            .frame(width: SHDetailsCardMetrics.width)
+            .shCard(lift: true)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Thread details")
+            .accessibilityAction(.escape, close)
+    }
+}
+
+/// The card's groups. `leaving` closes what floats it before a row takes the person elsewhere.
 struct ThreadDetailsCard: View {
     let source: ThreadDetailsSource
     var leaving: () -> Void = {}

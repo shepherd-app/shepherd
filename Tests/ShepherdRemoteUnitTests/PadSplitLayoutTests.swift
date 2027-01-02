@@ -92,4 +92,26 @@ struct PadSplitLayoutTests {
         #expect(!PadSplitLayout.sidebarSwipeBegins(velocity: CGPoint(x: -100, y: 400)), "a scroll of the list")
         #expect(!PadSplitLayout.sidebarSwipeBegins(velocity: CGPoint(x: 400, y: 0)))
     }
+
+    @Test(arguments: [
+        // shows, Duo inner display, thread width, placement
+        (true, true, 855.0, ThreadDetailsPlacement.inspector),  // Duo open, sidebar hidden: wide enough to dock, never docked
+        (true, true, 555, .inspector),                          // Duo open beside the sidebar: no pill either
+        (true, true, 420, .inspector),                          // half open, or beside the side pane
+        (true, false, 855, .dock),                              // a wide iPad
+        (true, false, 840, .dock),
+        (true, false, 700, .pill),                              // a narrower iPad, a phone, the Duo shut
+        (false, true, 855, .hidden),
+        (false, false, 1000, .hidden),
+    ])
+    func theDetailsCardKeepsOffTheOpenDuosThread(shows: Bool, inner: Bool, width: Double, placement: ThreadDetailsPlacement) {
+        #expect(ThreadDetailsPlacement(shows: shows, innerDisplay: inner, width: width, dockWidth: 840) == placement)
+    }
+
+    @Test func onlyFileChangesMarkTheInspectorButton() {
+        #expect(!ThreadDetailsPlacement.marksChanges(additions: 0, deletions: 0, changedFiles: 0), "incoming commits alone")
+        #expect(ThreadDetailsPlacement.marksChanges(additions: 3, deletions: 0, changedFiles: 0))
+        #expect(ThreadDetailsPlacement.marksChanges(additions: 0, deletions: 2, changedFiles: 0))
+        #expect(ThreadDetailsPlacement.marksChanges(additions: 0, deletions: 0, changedFiles: 1), "uncommitted, no line counts")
+    }
 }
