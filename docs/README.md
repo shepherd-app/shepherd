@@ -14,6 +14,7 @@
 | [pi-engine.md](pi-engine.md) | Changing, staging, upgrading, or debugging the bundled Pi engine |
 | [releases.md](releases.md) | Branching, cutting releases, signing, notarization, appcasts, or TestFlight |
 | [context-budget.md](context-budget.md) | Adding/editing tools, prompts, or instructions, or debugging compaction |
+| [orchestrator-diagnostics.md](orchestrator-diagnostics.md) | Running developer-only orchestrator benchmarks, synthetic lifecycle diagnostics, or baseline regression checks |
 | [gotchas.md](gotchas.md) | Hitting subtle limits (sockets, frames, replay, skills, Pi homes, quit) |
 | [design/boards/README.md](design/boards/README.md) | Implementing or reviewing against saved design boards |
 

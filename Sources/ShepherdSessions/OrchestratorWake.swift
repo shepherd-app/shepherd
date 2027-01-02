@@ -294,16 +294,57 @@ extension Agent {
     }
 }
 
+/// Live execution snapshot of a worker's RPC thread, captured on `SessionServer.queue`.
+/// Separates active tool/build/check/compaction waits from genuinely silent, stuck turns.
+struct OrchestratorWorkerActivity: Equatable, Sendable {
+    let sessionAlive: Bool
+    let running: Bool
+    /// Awake seconds since the last RPC event (or end of update park).
+    let awakeSilence: TimeInterval
+    /// True when one or more tool executions (e.g. bash build/test/check) are currently in flight.
+    let hasRunningTools: Bool
+    /// True when the thread is intentionally waiting on a dialog, retry, hook, compaction, background work, or update park.
+    let hasActiveWait: Bool
+
+    /// Whether the worker is in a quiet tool/build/check or host-managed wait rather than stuck idle on the model.
+    var isActiveBuildOrCheckWait: Bool {
+        sessionAlive && running && (hasRunningTools || hasActiveWait)
+    }
+}
+
+enum OrchestratorStallDecision: Equatable, Sendable {
+    /// Worker is making progress or within its silence bound.
+    case active
+    /// Worker has been quiet past `quietAfter`, but is actively running a tool (e.g. build/test/check) or host wait.
+    case quietBuildOrCheckWait(minutes: Int)
+    /// Worker has exceeded its applicable silence threshold with no signs of life; surface once.
+    case stalled(minutes: Int)
+}
+
 extension SessionServer {
-    /// A long review with ongoing tool traffic isn't quiet. Don't count sleep as silence.
-    func reviewerSilence(_ id: AgentID) async -> TimeInterval? {
+    /// Live activity snapshot for a worker thread, read on `SessionServer.queue`. Don't count sleep as silence.
+    func workerActivity(_ id: AgentID) async -> OrchestratorWorkerActivity? {
         await withCheckedContinuation { done in
             queue.async { [self] in
                 guard let thread = rpcThread(forAgent: id) else { done.resume(returning: nil); return }
                 let last = max(thread.lastEventAwake, thread.parkEndedAt ?? thread.lastEventAwake)
-                done.resume(returning: Double(last.duration(to: thread.awakeNow()).components.seconds))
+                let silence = Double(last.duration(to: thread.awakeNow()).components.seconds)
+                let hasActiveWait = !thread.dialogs.isEmpty || thread.retry != nil || thread.hookStatus != nil
+                    || thread.compactingRun != nil || thread.backgroundWork != nil || thread.parkedForUpdate
+                done.resume(returning: OrchestratorWorkerActivity(
+                    sessionAlive: thread.session.isAlive,
+                    running: thread.running,
+                    awakeSilence: max(0, silence),
+                    hasRunningTools: !thread.runningTools.isEmpty,
+                    hasActiveWait: hasActiveWait
+                ))
             }
         }
+    }
+
+    /// A long review with ongoing tool traffic isn't quiet. Don't count sleep as silence.
+    func reviewerSilence(_ id: AgentID) async -> TimeInterval? {
+        await workerActivity(id)?.awakeSilence
     }
 }
 
