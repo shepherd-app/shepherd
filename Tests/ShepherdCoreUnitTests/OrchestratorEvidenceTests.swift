@@ -281,7 +281,7 @@ struct OrchestratorEvidenceTests {
         let evNoHost = OrchestratorWorkEvidence.evaluate(try #require(lead[id]), in: lead, agents: [], delivery: noHost)
         #expect(evNoHost.installed == .unknown(host: nil))
 
-        // Published #1650, host verified at #1650 -> verified!
+        // Published #1650, host verified at exact matching release #1650 -> verified!
         let verified = OrchestratorEvidenceDelivery(
             projectRepoKey: shepherdRepo,
             publication: .init(channel: .nightly, commit: shaA, state: .published(version: "0.0.0-nightly.20270101", build: "1650", tag: "nightly-20270101", draft: false)),
@@ -291,7 +291,28 @@ struct OrchestratorEvidenceTests {
         let evVerified = OrchestratorWorkEvidence.evaluate(try #require(lead[id]), in: lead, agents: [], delivery: verified)
         #expect(evVerified.availability == .available(channel: .nightly, version: "0.0.0-nightly.20270101", build: "1650"))
         #expect(evVerified.installed == .verified(host: .init(channel: .nightly, version: "0.0.0-nightly.20270101", build: "1650")))
-        #expect(evVerified.compactLine.contains("installed verified (nightly 0.0.0-nightly.20270101 #1650)"))
+        #expect(evVerified.compactLine.contains("installed verified (this host nightly 0.0.0-nightly.20270101 #1650)"))
+
+        // Newer build #1660 WITHOUT ancestry proof -> unknown (never infer membership from increasing build numbers!)
+        let newerUnproven = OrchestratorEvidenceDelivery(
+            projectRepoKey: shepherdRepo,
+            publication: .init(channel: .nightly, commit: shaA, state: .published(version: "0.0.0-nightly.20270101", build: "1650", tag: "nightly-20270101", draft: false)),
+            availability: .init(channel: .nightly, state: .upToDate(version: "0.0.0-nightly.20270102", build: "1660")),
+            installed: .init(channel: .nightly, version: "0.0.0-nightly.20270102", build: "1660")
+        )
+        let evNewer = OrchestratorWorkEvidence.evaluate(try #require(lead[id]), in: lead, agents: [], delivery: newerUnproven)
+        #expect(evNewer.installed == .unknown(host: .init(channel: .nightly, version: "0.0.0-nightly.20270102", build: "1660")))
+        #expect(evNewer.availability == .unknown)
+
+        // Different device is distinguished from this host
+        let otherDevice = OrchestratorEvidenceDelivery(
+            projectRepoKey: shepherdRepo,
+            publication: .init(channel: .nightly, commit: shaA, state: .published(version: "0.0.0-nightly.20270101", build: "1650", tag: "nightly-20270101", draft: false)),
+            installed: .init(channel: .nightly, version: "0.0.0-nightly.20270101", build: "1650", device: .otherDevice(name: "Studio"))
+        )
+        let evOther = OrchestratorWorkEvidence.evaluate(try #require(lead[id]), in: lead, agents: [], delivery: otherDevice)
+        #expect(evOther.installed == .differentDevice(device: "Studio", host: .init(channel: .nightly, version: "0.0.0-nightly.20270101", build: "1650")))
+        #expect(evOther.compactLine.contains("installed other device Studio (nightly 0.0.0-nightly.20270101 #1650)"))
     }
 
     @Test func unknownStaysUnknownWithoutTrustedSources() throws {

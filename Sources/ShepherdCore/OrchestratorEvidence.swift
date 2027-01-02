@@ -34,6 +34,7 @@ public struct OrchestratorEvidenceDelivery: Equatable, Hashable, Sendable {
 
     public struct PublicationObservation: Equatable, Hashable, Sendable {
         public enum State: Equatable, Hashable, Sendable {
+            case notPublished
             case building(runID: String?)
             case failed(reason: String?)
             case published(version: String?, build: String?, tag: String?, draft: Bool)
@@ -41,13 +42,17 @@ public struct OrchestratorEvidenceDelivery: Equatable, Hashable, Sendable {
         }
 
         public var channel: OrchestratorReleaseChannel
-        /// Commit SHA this publication record is bound to, when known.
+        /// Optional PR head guard when the caller binds the observation to a specific PR head.
+        /// For squash merges, `mergeCommit` holds the actual base-branch merge commit SHA (never the PR head).
         public var commit: String?
+        /// Verified GitHub `mergeCommit.oid` proven contained in the release tag commit via repository ancestry.
+        public var mergeCommit: String?
         public var state: State
 
-        public init(channel: OrchestratorReleaseChannel, commit: String? = nil, state: State) {
+        public init(channel: OrchestratorReleaseChannel, commit: String? = nil, mergeCommit: String? = nil, state: State) {
             self.channel = channel
             self.commit = commit
+            self.mergeCommit = mergeCommit
             self.state = state
         }
     }
@@ -71,6 +76,20 @@ public struct OrchestratorEvidenceDelivery: Equatable, Hashable, Sendable {
     }
 
     public struct InstalledObservation: Equatable, Hashable, Sendable {
+        public enum DeviceScope: Equatable, Hashable, Sendable {
+            case thisHost(name: String? = nil)
+            case otherDevice(name: String)
+        }
+
+        public enum Containment: Equatable, Hashable, Sendable {
+            /// Trusted repository ancestry proved this host's exact release tag commit contains the merged commit.
+            case proven(tag: String?)
+            /// Trusted repository ancestry proved this host's exact release tag commit does not contain the merged commit.
+            case disproven(tag: String?)
+            /// Containment could not be proven (e.g. unknown release tag, diverged/unverified build, or lookup unavailable).
+            case unknown
+        }
+
         public var channel: OrchestratorReleaseChannel
         public var version: String?
         public var build: String?
@@ -78,14 +97,21 @@ public struct OrchestratorEvidenceDelivery: Equatable, Hashable, Sendable {
         public var diskBuild: String?
         /// Previously observed running build, when tracked (detects downgrade/rollback).
         public var previousBuild: String?
+        /// Which device this installed observation describes.
+        public var device: DeviceScope
+        /// Direct ancestry proof for this host's exact running release, when resolved.
+        public var containment: Containment?
 
         public init(channel: OrchestratorReleaseChannel, version: String? = nil, build: String? = nil,
-                    diskBuild: String? = nil, previousBuild: String? = nil) {
+                    diskBuild: String? = nil, previousBuild: String? = nil,
+                    device: DeviceScope = .thisHost(), containment: Containment? = nil) {
             self.channel = channel
             self.version = version
             self.build = build
             self.diskBuild = diskBuild
             self.previousBuild = previousBuild
+            self.device = device
+            self.containment = containment
         }
     }
 
@@ -198,6 +224,7 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
         case unknown(host: HostVersion?)
         case notInstalled(host: HostVersion?, expectedVersion: String?, expectedBuild: String?)
         case differentChannel(expected: OrchestratorReleaseChannel, host: HostVersion)
+        case differentDevice(device: String, host: HostVersion)
         case rolledBack(host: HostVersion, previousBuild: String?)
         case verified(host: HostVersion)
     }
@@ -500,6 +527,8 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
             }
         }
         switch obs.state {
+        case .notPublished:
+            return .notPublished
         case .building(let runID):
             return .building(channel: obs.channel, runID: nonEmpty(runID))
         case .failed(let reason):
@@ -562,14 +591,33 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
             return .available(channel: obs.channel, version: nonEmpty(version), build: nonEmpty(build))
         case .upToDate(let version, let build):
             // Up-to-date means the feed offers nothing newer than the running host.
-            // Only treat as available if we can verify the host's build is already >= the published build.
-            guard let pubInt = parseBuildNumber(publishedBuild) else { return .unknown }
-            let effectiveBuild = build ?? installed?.build
-            guard let hostInt = parseBuildNumber(effectiveBuild) else { return .unknown }
-            if hostInt >= pubInt {
-                return .available(channel: obs.channel, version: nonEmpty(version ?? installed?.version), build: nonEmpty(effectiveBuild))
+            // Never infer availability from increasing build numbers alone: require ancestry proof
+            // or an exact version/build match against the published release.
+            let effectiveVersion = nonEmpty(version ?? installed?.version)
+            let effectiveBuild = nonEmpty(build ?? installed?.build)
+            if case .proven = installed?.containment {
+                return .available(channel: obs.channel, version: effectiveVersion, build: effectiveBuild)
             }
-            return .notAvailable(reason: "feed does not yet offer #\(pubInt)")
+            if case .disproven = installed?.containment {
+                let expected = publishedBuild.map { "#\($0)" } ?? "published release"
+                return .notAvailable(reason: "feed does not yet offer \(expected)")
+            }
+            if case .published(let pubChannel, let pubVersion, let pubBuild, _) = publication,
+               pubChannel == obs.channel {
+                if let pubVersion, let effectiveVersion, pubVersion == effectiveVersion,
+                   pubBuild == nil || effectiveBuild == nil || pubBuild == effectiveBuild {
+                    return .available(channel: obs.channel, version: effectiveVersion, build: effectiveBuild)
+                }
+                if let pubInt = parseBuildNumber(pubBuild), let hostInt = parseBuildNumber(effectiveBuild) {
+                    if hostInt == pubInt, pubVersion == nil || effectiveVersion == nil || pubVersion == effectiveVersion {
+                        return .available(channel: obs.channel, version: effectiveVersion, build: effectiveBuild)
+                    }
+                    if hostInt < pubInt {
+                        return .notAvailable(reason: "feed does not yet offer #\(pubInt)")
+                    }
+                }
+            }
+            return .unknown
         }
     }
 
@@ -579,6 +627,11 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
     ) -> InstalledStatus {
         guard let obs = observation else { return .unknown(host: nil) }
         let host = HostVersion(channel: obs.channel, version: nonEmpty(obs.version), build: nonEmpty(obs.build))
+
+        // Distinguish a different device from this host.
+        if case .otherDevice(let name) = obs.device {
+            return .differentDevice(device: name, host: host)
+        }
 
         let targetChannel = expectedChannel ?? {
             if case .published(let channel, _, _, _) = publication { return channel }
@@ -607,21 +660,37 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
         case .differentChannel(let expected, _, _, _):
             return .differentChannel(expected: expected, host: host)
         case .unknown:
-            // Without a verified publication tying this commit to a build, never infer installed.
+            if case .disproven = obs.containment {
+                return .notInstalled(host: host, expectedVersion: nil, expectedBuild: nil)
+            }
+            // Without a verified publication tying this commit to a release, never infer installed.
             return .unknown(host: host)
-        case .published(_, let pubVersion, let pubBuild, _):
-            // Never infer installed from published: require verified build/version match.
-            if let pubInt = parseBuildNumber(pubBuild), let hostInt = parseBuildNumber(obs.build) {
-                if hostInt >= pubInt {
-                    return .verified(host: host)
-                }
+        case .published(let pubChannel, let pubVersion, let pubBuild, _):
+            // 1. Direct ancestry proof on the host's exact running release wins.
+            if case .proven = obs.containment {
+                return .verified(host: host)
+            }
+            if case .disproven = obs.containment {
                 return .notInstalled(host: host, expectedVersion: pubVersion, expectedBuild: pubBuild)
             }
-            if pubBuild == nil, let pubVersion = nonEmpty(pubVersion), let hostVersion = nonEmpty(obs.version) {
-                if hostVersion == pubVersion {
+            // 2. Exact release version + channel match (never infer from increasing build numbers or dates alone).
+            if obs.channel == pubChannel {
+                if let pubVersion = nonEmpty(pubVersion), let hostVersion = nonEmpty(obs.version),
+                   hostVersion == pubVersion,
+                   pubBuild == nil || host.build == nil || host.build == pubBuild {
                     return .verified(host: host)
                 }
-                return .notInstalled(host: host, expectedVersion: pubVersion, expectedBuild: nil)
+                if let pubInt = parseBuildNumber(pubBuild), let hostInt = parseBuildNumber(obs.build) {
+                    if hostInt == pubInt,
+                       pubVersion == nil || host.version == nil || host.version == pubVersion {
+                        return .verified(host: host)
+                    }
+                    if hostInt < pubInt {
+                        return .notInstalled(host: host, expectedVersion: pubVersion, expectedBuild: pubBuild)
+                    }
+                    // Strictly newer build without ancestry proof stays unknown.
+                    return .unknown(host: host)
+                }
             }
             return .unknown(host: host)
         }
@@ -776,11 +845,13 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
             return details.isEmpty ? "not installed" : "not installed (\(details.joined(separator: ", ")))"
         case .differentChannel(let expected, let host):
             return "different channel (expected \(expected.rawValue), host \(host.compactLabel))"
+        case .differentDevice(let device, let host):
+            return "other device \(device) (\(host.compactLabel))"
         case .rolledBack(let host, let previousBuild):
             let prev = previousBuild.map { ", was #\($0)" } ?? ""
             return "rolled back (host \(host.compactLabel)\(prev))"
         case .verified(let host):
-            return "verified (\(host.compactLabel))"
+            return "verified (this host \(host.compactLabel))"
         }
     }
 

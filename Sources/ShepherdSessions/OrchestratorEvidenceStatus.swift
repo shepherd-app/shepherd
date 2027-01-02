@@ -29,7 +29,9 @@ enum OrchestratorEvidenceStatus {
         runningVersion: String?,
         diskBuild: String?,
         previousBuild: String? = nil,
+        device: OrchestratorEvidenceDelivery.InstalledObservation.DeviceScope = .thisHost(),
         publication: OrchestratorEvidenceDelivery.PublicationObservation? = nil,
+        installedContainment: OrchestratorEvidenceDelivery.InstalledObservation.Containment? = nil,
         trackedRepoKey: String = OrchestratorEvidenceDelivery.shepherdRepoKey
     ) -> OrchestratorEvidenceDelivery {
         let repoKey = projectRepoKey(for: item, spaces: spaces)
@@ -48,7 +50,9 @@ enum OrchestratorEvidenceStatus {
                 version: effectiveVersion,
                 build: effectiveBuild,
                 diskBuild: nonEmpty(diskBuild),
-                previousBuild: nonEmpty(previousBuild)
+                previousBuild: nonEmpty(previousBuild),
+                device: device,
+                containment: installedContainment
             )
         } else {
             installed = nil
@@ -65,13 +69,97 @@ enum OrchestratorEvidenceStatus {
         )
     }
 
+    /// Full production assembly path (runs off main and server queues).
+    /// Queries trusted read-only GitHub release tags and repository ancestry ONLY on demand for merged
+    /// Shepherd changes targeting a release branch, bounded and cached via `OrchestratorPublicationLookup`.
+    static func assemble(
+        _ item: OrchestratorWork,
+        in lead: OrchestratorLead,
+        agents: [Agent],
+        spaces: [Space],
+        hostUpdate: HostUpdateStatus?,
+        edition: ShepherdEdition,
+        runningBuild: String?,
+        runningVersion: String?,
+        diskBuild: String?,
+        previousBuild: String? = nil,
+        device: OrchestratorEvidenceDelivery.InstalledObservation.DeviceScope = .thisHost(),
+        runner: ForgeService.Runner?,
+        lookup: OrchestratorPublicationLookup = .shared,
+        trackedRepoKey: String = OrchestratorEvidenceDelivery.shepherdRepoKey
+    ) async -> OrchestratorWorkEvidence {
+        guard item.kind == .change, !item.needsOutcomeValidation else {
+            return OrchestratorWorkEvidence.evaluate(item, in: lead, agents: agents)
+        }
+        let repoKey = projectRepoKey(for: item, spaces: spaces)
+        guard repoKey == trackedRepoKey.lowercased() else {
+            let delivery = OrchestratorEvidenceDelivery(projectRepoKey: repoKey, trackedRepoKey: trackedRepoKey)
+            return OrchestratorWorkEvidence.evaluate(item, in: lead, agents: agents, delivery: delivery)
+        }
+
+        let baseDelivery = delivery(
+            for: item,
+            spaces: spaces,
+            hostUpdate: hostUpdate,
+            edition: edition,
+            runningBuild: runningBuild,
+            runningVersion: runningVersion,
+            diskBuild: diskBuild,
+            previousBuild: previousBuild,
+            device: device,
+            trackedRepoKey: trackedRepoKey
+        )
+
+        var publication = baseDelivery.publication
+        var installedContainment = baseDelivery.installed?.containment
+
+        if item.state == .merged,
+           let pull = item.pullRequest,
+           pull.merged,
+           pull.number > 0,
+           let runner,
+           let repoKey,
+           repoKey.hasPrefix("github.com/") {
+            let baseBranch = nonEmpty(pull.baseRefName)
+            let expectedChannel = OrchestratorReleaseChannel(branch: baseBranch)
+            // Skip GitHub lookup for non-release branches (e.g. feature branches).
+            if baseBranch == nil || expectedChannel != nil {
+                let repo = String(repoKey.dropFirst("github.com/".count))
+                let isThisHost: Bool = {
+                    if case .thisHost = device { return true }
+                    return false
+                }()
+                let resolved = await lookup.resolve(
+                    repo: repo,
+                    prNumber: pull.number,
+                    expectedChannel: expectedChannel,
+                    installedChannel: isThisHost ? baseDelivery.installed?.channel : nil,
+                    installedVersion: isThisHost ? baseDelivery.installed?.version : nil,
+                    runner: runner
+                )
+                publication = resolved.publication
+                if isThisHost {
+                    installedContainment = resolved.installedContainment
+                }
+            }
+        }
+
+        var finalDelivery = baseDelivery
+        finalDelivery.publication = publication
+        if finalDelivery.installed != nil {
+            finalDelivery.installed?.containment = installedContainment
+        }
+        return OrchestratorWorkEvidence.evaluate(item, in: lead, agents: agents, delivery: finalDelivery)
+    }
+
     /// Evaluates compact per-work evidence on the host using only existing trusted sources.
     @MainActor
     static func evaluate(
         _ item: OrchestratorWork,
         in lead: OrchestratorLead,
         on server: SessionServer,
-        hostUpdate: (@Sendable () async -> HostUpdateStatus?)? = nil
+        hostUpdate: (@Sendable () async -> HostUpdateStatus?)? = nil,
+        lookup: OrchestratorPublicationLookup = .shared
     ) async -> OrchestratorWorkEvidence {
         let state = server.state
         guard item.kind == .change, !item.needsOutcomeValidation else {
@@ -94,17 +182,23 @@ enum OrchestratorEvidenceStatus {
         let runningVersion = info?["CFBundleShortVersionString"] as? String
         let bundleURL = Bundle.main.bundleURL
         let diskBuild = bundleURL.pathExtension == "app" ? BundleVersionWatch.version(of: bundleURL) : nil
+        let runner = server.pullRequestLinks?.workerRead
+        let runningBuild = server.hostBuild
+        let edition = ShepherdEdition.current
 
-        let delivery = self.delivery(
-            for: item,
+        return await assemble(
+            item,
+            in: lead,
+            agents: state.agents,
             spaces: state.spaces,
             hostUpdate: updateStatus,
-            edition: .current,
-            runningBuild: server.hostBuild,
+            edition: edition,
+            runningBuild: runningBuild,
             runningVersion: runningVersion,
-            diskBuild: diskBuild
+            diskBuild: diskBuild,
+            runner: runner,
+            lookup: lookup
         )
-        return OrchestratorWorkEvidence.evaluate(item, in: lead, agents: state.agents, delivery: delivery)
     }
 
     /// Non-destructive, bounded read of the connected app's `HostUpdateStatus`.
