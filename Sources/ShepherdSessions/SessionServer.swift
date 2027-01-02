@@ -1253,6 +1253,8 @@ public final class SessionServer: @unchecked Sendable {
     // Both the server queue and the main-actor desk close the same delivery gate before committing Stop.
     let orchestratorDeliveryFence = OrchestratorDeliveryFence()
     @MainActor var orchestratorDesk: OrchestratorDesk?
+    /// Server queue: filters routine worker completions and intermediate lead wakes out of phone pushes.
+    var orchestratorPushPolicy = OrchestratorNotificationPolicy()
     var consultations: [UUID: Consultation] = [:]
     var consultationReplyBound: TimeInterval = 30
 
@@ -3384,6 +3386,7 @@ public final class SessionServer: @unchecked Sendable {
                 updateSleepAssertion()
                 if !repair && !recovered { startIconScan() }
                 pushNotifications.load()
+                orchestratorPushPolicy.seed(store.state)
                 if !repair { changes.startSweepingIndexes() }
                 acceptOnQueue()
                 if !repair && !recovered { recoverCommittedProjectPublications() }
@@ -16779,6 +16782,10 @@ public final class SessionServer: @unchecked Sendable {
             pushNotifications.send(agentID: agentID, kind: .error, title: agent?.name, preview: goal.notificationLabel,
                                    subtitle: "Goal needs you", topic: .questions)
         } else {
+            if let agent = store.state.agents.first(where: { $0.id == agentID }) {
+                let messages = thread.history + thread.live.map(\.value)
+                guard orchestratorPushPolicy.shouldNotifyFinishedTurn(agent: agent, in: store.state, messages: messages) else { return }
+            }
             sendPush(agentID: agentID, kind: .done, preview: thread.pushFinalText)
         }
     }

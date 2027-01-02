@@ -6100,4 +6100,55 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.state == .inReview)
         #expect(s.thread(1) != nil && FileManager.default.fileExists(atPath: path), "nothing retired")
     }
+
+    @Test func concurrentWorkerUpdatesCoalesceIntoOneLeadWakeAndPreserveExactOnceAcrossRestart() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        // Keep the coalescing window generous enough that both concurrent worker completions land in one batch.
+        s.desk.wakeCoalesceDelay = .milliseconds(400)
+        try await s.dispatch(.init(title: "Alpha", brief: "Say hello", kind: .research),
+                             .init(title: "Beta", brief: "Say hello", kind: .research))
+        try await s.runs(1)
+        try await s.runs(2)
+        try await s.finishes(1)
+        try await s.finishes(2)
+        let coalesced = try await s.news("finished a turn")
+        #expect(coalesced.hasPrefix(OrchestratorText.reportOpening))
+        #expect(coalesced.contains("W1 “Alpha”") && coalesced.contains("W2 “Beta”"))
+        try await eventuallyOnMain("coalesced updates acknowledged") { s.record.updates.isEmpty }
+        let box = Unchecked(value: s.mail)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil,
+                "coalesced workers must not trigger a second wake")
+
+        // Across a restart, a pre-reserved update replays exact-once while a newer decision update
+        // is preserved and delivered separately without being lost.
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "Gamma", brief: "Say hello", kind: .research),
+                             .init(title: "Delta", brief: "stall", kind: .research))
+        try await s.runs(3)
+        try await s.runs(4)
+        try await s.finishes(3)
+        try await s.settled(3, .done)
+        let deltaThread = try #require(s.thread(4)?.id)
+        let leadID = s.lead
+        let op1 = UUID()
+        let now = Date()
+        try await s.updateHost {
+            try await s.h.server.commitStateOffQueue { state in
+                guard let i = state.agents.firstIndex(where: { $0.id == leadID }),
+                      var lead = state.agents[i].orchestrator else { return }
+                _ = OrchestratorWake.reserve(&lead, reconcile: false, newID: op1)
+                lead.needsPerson(deltaThread, "Pick target branch", tellLead: true, at: now)
+                state.agents[i].orchestrator = lead
+            }
+        }
+        try await s.mailStatus(.done)
+        let first = try await s.news("W3 “Gamma”")
+        #expect(first.contains("W3 “Gamma”") && !first.contains("Pick target branch"))
+        let second = try await s.news("Pick target branch")
+        #expect(second.contains("W4 “Delta” needs the person:") && second.contains("Pick target branch"))
+        try await eventuallyOnMain("both restart updates acknowledged") { s.record.updates.isEmpty }
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil,
+                "no duplicate wake after exact-once replay")
+    }
 }

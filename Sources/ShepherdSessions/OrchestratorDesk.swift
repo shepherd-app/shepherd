@@ -179,6 +179,12 @@ final class OrchestratorDesk {
     private var pumpAgain: Set<AgentID> = []
     private var closing: Set<AgentID> = []
     private var telling: Set<AgentID> = []
+    /// Fixed coalescing window for fresh unstamped wakes so concurrent worker completions
+    /// arrive in one lead turn instead of triggering back-to-back wakes.
+    var wakeCoalesceDelay: Duration = .milliseconds(250)
+    private var wakeCoalesceTasks: [AgentID: Task<Void, Never>] = [:]
+    private var wakeCoalesceReconcile: Set<AgentID> = []
+    private var restingLeads: Set<AgentID> = []
     var completionProcessed: (@MainActor (AgentID) -> Void)?
     /// Test seam for a harness that replies before delivery has returned to the desk.
     var reviewDelivered: (@MainActor (AgentID) async throws -> Void)?
@@ -228,7 +234,10 @@ final class OrchestratorDesk {
         }
     }
 
-    deinit { ticker?.cancel() }
+    deinit {
+        ticker?.cancel()
+        for task in wakeCoalesceTasks.values { task.cancel() }
+    }
 
     /// Threads the build before this one was watching. One still in its turn is watched from here; one whose turn ended while the
     /// builds changed over, or while the last one was asking GitHub about it, is heard now: nothing else would ever report it.
@@ -717,6 +726,7 @@ final class OrchestratorDesk {
 
     func stop(_ id: AgentID) async throws {
         deliveryFence.stop(id)
+        cancelCoalescedWake(id)
         if let hook = beforeStopCommit { await hook() }
         let threads: [AgentID]
         do {
@@ -732,6 +742,7 @@ final class OrchestratorDesk {
     }
 
     func finishStop(_ id: AgentID, threads: [AgentID]) async {
+        cancelCoalescedWake(id)
         pumping.remove(id)
         pumpGeneration[id] = nil
         pumpAgain.remove(id)
@@ -2270,20 +2281,54 @@ final class OrchestratorDesk {
         }
     }
 
+    private func cancelCoalescedWake(_ id: AgentID) {
+        wakeCoalesceTasks.removeValue(forKey: id)?.cancel()
+        wakeCoalesceReconcile.remove(id)
+    }
+
     /// Tells a resting lead everything new at once. A working one hears when its turn ends, so it is never interrupted by a result.
+    /// Fresh unstamped updates coalesce briefly so simultaneous worker completions land in a single lead turn;
+    /// already-reserved operations replay immediately to preserve exact-once delivery across restarts.
     func tell(_ id: AgentID, reconcile: Bool = false) {
+        let agents = server.state.agents
+        guard let agent = agents.first(where: { $0.id == id }), agent.canHearWork,
+              let current = agent.orchestrator, !current.stopped else { return }
+        let hasNews = !current.updates.isEmpty
+        let hasReminders = reconcile && !current.awaitingAttention.isEmpty
+        guard hasNews || hasReminders else { return }
+        let hasReservedOperation = current.updates.contains { $0.deliveryID != nil }
+            || (!hasNews && reconcile && current.awaitingAttention.contains { $0.reminderID != nil })
+        if hasReservedOperation || wakeCoalesceDelay <= .zero {
+            cancelCoalescedWake(id)
+            deliverWakeNow(id, reconcile: reconcile)
+            return
+        }
+        if reconcile { wakeCoalesceReconcile.insert(id) }
+        guard !telling.contains(id), wakeCoalesceTasks[id] == nil else { return }
+        let delay = wakeCoalesceDelay
+        wakeCoalesceTasks[id] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled, self.server.orchestratorDesk === self else { return }
+            self.wakeCoalesceTasks.removeValue(forKey: id)
+            let shouldReconcile = self.wakeCoalesceReconcile.remove(id) != nil
+            self.deliverWakeNow(id, reconcile: shouldReconcile)
+        }
+    }
+
+    private func deliverWakeNow(_ id: AgentID, reconcile: Bool) {
         let agents = server.state.agents
         guard let agent = agents.first(where: { $0.id == id }), agent.canHearWork,
               let current = agent.orchestrator, !current.stopped else { return }
         guard !current.updates.isEmpty || (reconcile && !current.awaitingAttention.isEmpty),
               telling.insert(id).inserted else { return }
+        wakeCoalesceReconcile.remove(id)
         Task {
             defer { telling.remove(id) }
             let operation = UUID()
             guard let wake = try? await change(id, { lead, _ in
                 OrchestratorWake.reserve(&lead, reconcile: reconcile, newID: operation)
             }), let latest = lead(id) else { return }
-            let text = wake.report?.text ?? OrchestratorText.reminder(wake.reminders, in: latest, agents: agents)
+            let text = wake.report?.text ?? OrchestratorText.reminder(wake.reminders, in: latest, agents: server.state.agents)
             guard await deliver(text, to: id, wake: wake).delivered else { return }
             // A failed connection never consumes the reminder. Never acknowledge a replacement row.
             await note(id) { lead, _ in
@@ -2305,9 +2350,11 @@ final class OrchestratorDesk {
 
     private func leadRested(_ id: AgentID) {
         guard let current = lead(id) else { return }
-        let hadNews = !current.updates.isEmpty || telling.contains(id)
+        let hadNews = !current.updates.isEmpty || telling.contains(id) || wakeCoalesceTasks[id] != nil
         if !current.stopped, hadNews { tell(id) }
+        guard restingLeads.insert(id).inserted else { return }
         Task {
+            defer { restingLeads.remove(id) }
             // The turn may have opened or merged some — the lead opens pull requests for workers without
             // `gh` auth — so watched workers with none recorded are asked too, now and not at the next
             // poll. The same eligibility the poll watches by, asked at once: a slow gh must not hold
@@ -2328,7 +2375,7 @@ final class OrchestratorDesk {
             guard let current = lead(id), !current.stopped, current.updates.isEmpty else { return }
             await reconcileRetirement(id)
             // Do not follow news with a second prompt before its turn has started.
-            if !hadNews { tell(id, reconcile: true) }
+            if !hadNews, !telling.contains(id), wakeCoalesceTasks[id] == nil { tell(id, reconcile: true) }
         }
     }
 

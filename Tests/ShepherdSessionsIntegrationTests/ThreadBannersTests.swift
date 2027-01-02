@@ -228,4 +228,74 @@ struct ThreadBannersTests {
         _ = try await s.pi.snapshot("the answered card") { $0.dialogs.isEmpty }
         try await eventually("out of Needs you") { s.pi.server.state.agents.first?.status != .blocked }
     }
+
+    @Test func orchestratorWorkerRoutineCompletionStaysQuietWhileFailureAndUserChatNotify() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, engine: .kestrel)
+        let posted = Locked<[AgentBanner]>([])
+        let banners = await MainActor.run {
+            let banners = ThreadBanners(server: pi.server, state: { pi.server.state }, sink: .init(
+                post: { banner in posted.withValue { $0.append(banner) } },
+                remove: { _ in }, isWatching: { _ in false }, notifyOnTurnFinished: { true }))
+            banners.observeServer()
+            return banners
+        }
+        let leadID = AgentID()
+        let workerID = pi.agent.id
+        let spaceID = pi.agent.spaceID
+        let now = Date()
+        let pane = LeafPane(cwd: "/", agentID: leadID)
+        let tab = Tab(spaceID: spaceID, order: 1, layout: .leaf(pane))
+        try await pi.server.commitStateOffQueue { state in
+            var lead = OrchestratorLead()
+            let w1 = try lead.add(.init(title: "Task", brief: "Do it", spaceID: spaceID), at: now)
+            _ = lead.claim(w1, thread: workerID, branch: "task", at: now)
+            _ = lead.started(w1, thread: workerID, model: nil)
+            var owner = Agent(id: leadID, name: "Lead", spaceID: spaceID, tabID: tab.id, paneID: pane.id)
+            owner.orchestrator = lead
+            state.tabs.append(tab)
+            state.agents.append(owner)
+            if let i = state.agents.firstIndex(where: { $0.id == workerID }) {
+                var starter = StartedBy(agentID: leadID, agentTitle: "Lead", at: 1000, depth: 1)
+                starter.orchestratorWork = w1
+                state.agents[i].startedBy = starter
+            }
+        }
+        // Routine worker turn delivered by the lead (agentMessage) stays quiet.
+        let ready = try await pi.ready()
+        let framed = AgentMessageFraming.framedMessage(from: "Lead", senderID: leadID.rawValue, "hello")
+        #expect(await pi.server.pushMessage(toAgent: workerID, text: framed.text, agentMessage: framed.agent))
+        let afterLead = try await pi.snapshot("the lead turn to settle") { !$0.running && $0.messages.count > ready.messages.count }
+        await MainActor.run {
+            var worker = pi.server.state.agents.first { $0.id == workerID }!
+            worker.status = .done
+            banners.status(worker, from: .working, failure: nil)
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(posted.current.isEmpty, "routine worker turn should not post a banner")
+
+        // Genuine failure on the worker ALWAYS posts.
+        await MainActor.run {
+            var failed = pi.server.state.agents.first { $0.id == workerID }!
+            failed.status = .done
+            banners.status(failed, from: .working, failure: TurnFailure(message: "Build crashed"))
+        }
+        try await eventually("genuine worker failure banner") {
+            posted.current.contains { $0.subtitle == "Turn failed" }
+        }
+
+        // Direct user chat in the worker thread ALWAYS posts.
+        _ = try await pi.send("Explain line 42", from: afterLead)
+        _ = try await pi.snapshot("the user turn to settle") { !$0.running && $0.messages.count > afterLead.messages.count }
+        await MainActor.run {
+            var worker = pi.server.state.agents.first { $0.id == workerID }!
+            worker.status = .done
+            banners.status(worker, from: .working, failure: nil)
+        }
+        try await eventually("direct user chat banner") {
+            posted.current.contains { $0.subtitle == "Turn finished" }
+        }
+        withExtendedLifetime(banners) {}
+    }
 }
