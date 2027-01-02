@@ -449,10 +449,12 @@ final class OrchestratorDesk {
                         server.reportFiles.async { done.resume(returning: store.first(work: item)) }
                     }
                 }
+                let evidence = await OrchestratorEvidenceStatus.evaluate(item, in: current, on: server)
                 // The live conversation can already contain a private follow-up.
                 let report = current.updates.last { $0.work == work && $0.kind == .finished }
                 return OrchestratorText.detail(item, in: current, agents: server.state.agents,
-                                               lastMessage: item.reviews == nil ? report?.text : nil, firstReport: firstReport)
+                                               lastMessage: item.reviews == nil ? report?.text : nil,
+                                               firstReport: firstReport, evidence: evidence)
             }
             return OrchestratorText.board(current, agents: server.state.agents, spaces: server.state.spaces.filter { !$0.hidden }, home: server.state.agents.first { $0.id == id }?.spaceID)
         case .dispatch(let drafts, let callID):
