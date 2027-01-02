@@ -126,6 +126,9 @@ private enum MissingStartupReceiptResolution: Sendable {
 final class OrchestratorDesk {
     /// Work without a sign of life for this long is mentioned to the lead, once.
     static let quietAfter: TimeInterval = 20 * 60
+    /// A worker actively running a tool (e.g. a quiet build, test suite, or PR check wait) is not
+    /// flagged at `quietAfter`; it only surfaces as stalled if completely silent past this bound.
+    static let toolQuietAfter: TimeInterval = 60 * 60
     /// A follow-up or continuation with no turn after this long is uncertain: the lead hears once.
     static let pendingAfter: TimeInterval = 10 * 60
     static let tickInterval: Duration = .seconds(60)
@@ -133,6 +136,67 @@ final class OrchestratorDesk {
     static let restartGrace: TimeInterval = 45
 
     static let saveAttempts = 10
+
+    /// Internal-only scheduling telemetry (in-memory, never persisted or shown in UI).
+    struct SchedulingMetrics: Equatable, Sendable {
+        var startedCount = 0
+        var totalQueuedToStartSeconds: TimeInterval = 0
+        var maxQueuedToStartSeconds: TimeInterval = 0
+        var unblockedStartCount = 0
+        var totalUnblockToStartSeconds: TimeInterval = 0
+        var maxUnblockToStartSeconds: TimeInterval = 0
+        var workerIdleCount = 0
+        var totalWorkerIdleSeconds: TimeInterval = 0
+        var maxWorkerIdleSeconds: TimeInterval = 0
+        var stallsSurfaced = 0
+        var activeToolWaitsSuppressed = 0
+    }
+
+    /// Adaptive retry delay when waiting for a newly started thread's extension or history to settle.
+    /// Starts fast (25 ms) so ready threads connect immediately, then backs off to the 500 ms cap.
+    nonisolated static func deliveryRetryDelay(attempt: Int) -> Duration {
+        let clamped = max(0, min(attempt, 5))
+        let ms = min(500, 25 << clamped)
+        return .milliseconds(ms)
+    }
+
+    /// Distinguishes quiet build/check waits from real worker stalls.
+    /// - Active tool/build/check waits (`hasRunningTools` or `hasActiveWait` on a live running session) are NOT
+    ///   flagged at `quietAfter` (20 min); they only surface if completely silent past `toolQuietAfter` (60 min).
+    /// - A live running session with NO running tools and NO active wait that is silent past `quietAfter` is a real
+    ///   stall for both ordinary workers and reviewers.
+    /// - A missing/dead/non-running session while work is `.working` and silent past `quietAfter` is a real stall.
+    nonisolated static func assessWorkerStall(
+        agentStatus: AgentStatus,
+        isReview: Bool,
+        wallElapsed: TimeInterval,
+        activity: OrchestratorWorkerActivity?,
+        quietAfter: TimeInterval = OrchestratorDesk.quietAfter,
+        toolQuietAfter: TimeInterval = OrchestratorDesk.toolQuietAfter
+    ) -> OrchestratorStallDecision {
+        if let activity {
+            let quiet = min(wallElapsed, activity.awakeSilence)
+            if activity.isActiveBuildOrCheckWait {
+                if quiet > toolQuietAfter {
+                    return .stalled(minutes: Int(quiet / 60))
+                }
+                if quiet > quietAfter {
+                    return .quietBuildOrCheckWait(minutes: Int(quiet / 60))
+                }
+                return .active
+            }
+            if !activity.sessionAlive || !activity.running {
+                return quiet > quietAfter ? .stalled(minutes: Int(quiet / 60)) : .active
+            }
+            return quiet > quietAfter ? .stalled(minutes: Int(quiet / 60)) : .active
+        }
+        if (agentStatus != .working || isReview), wallElapsed > quietAfter {
+            return .stalled(minutes: Int(wallElapsed / 60))
+        }
+        return .active
+    }
+
+    private(set) var schedulingMetrics = SchedulingMetrics()
 
     /// Held while work is on its way; the server lets go of this as it stops.
     let server: SessionServer
@@ -148,7 +212,7 @@ final class OrchestratorDesk {
     private var working: Set<AgentID> = []
     /// The newest completion accepted per worker. A newer turn can finish while an older completion is suspended.
     private var latestCompletion: [AgentID: OrchestratorTurnCompletionKey] = [:]
-    private var lastSeen: [AgentID: Date] = [:]
+    var lastSeen: [AgentID: Date] = [:]
     private let startedAt = Date()
     /// Told to go on after this host's start. Once each.
     private var continued: Set<AgentID> = []
@@ -177,6 +241,15 @@ final class OrchestratorDesk {
     private var pumping: Set<AgentID> = []
     private var pumpGeneration: [AgentID: UUID] = [:]
     private var pumpAgain: Set<AgentID> = []
+    /// Active `start(...)` slots per lead, keyed by work ID -> launch token.
+    /// Token-keyed so a stale start winding down after Stop+Resume never clears a newer slot.
+    private var startingWork: [AgentID: [Int: UUID]] = [:]
+    /// Work IDs deferred within the current pump pass (e.g. Fleet capacity wait or transient save failure)
+    /// so slot refill never spin-loops; cleared on the next external `pump` trigger.
+    private var deferredWork: [AgentID: Set<Int>] = [:]
+    /// Internal timestamps for queued→start and worker idle metrics (in-memory only).
+    private var unblockedAt: [AgentID: [Int: Date]] = [:]
+    private var workerBecameIdleAt: [AgentID: Date] = [:]
     private var closing: Set<AgentID> = []
     private var telling: Set<AgentID> = []
     /// Fixed coalescing window for fresh unstamped wakes so concurrent worker completions
@@ -190,6 +263,7 @@ final class OrchestratorDesk {
     /// Test seam for a harness that replies before delivery has returned to the desk.
     var reviewDelivered: (@MainActor (AgentID) async throws -> Void)?
     private var ticker: Task<Void, Never>?
+    private var continuationTimer: Task<Void, Never>?
     private var workerReads: [UUID: Task<Void, Never>] = [:]
     /// The last change asked for, settled or not.
     private var saving: Task<Void, Never>?
@@ -233,10 +307,18 @@ final class OrchestratorDesk {
                 try? await Task.sleep(for: Self.tickInterval)
             }
         }
+        if !interrupted.isEmpty {
+            continuationTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.restartGrace))
+                guard !Task.isCancelled else { return }
+                await self?.continueInterrupted()
+            }
+        }
     }
 
     deinit {
         ticker?.cancel()
+        continuationTimer?.cancel()
         for task in wakeCoalesceTasks.values { task.cancel() }
     }
 
@@ -749,6 +831,10 @@ final class OrchestratorDesk {
         pumping.remove(id)
         pumpGeneration[id] = nil
         pumpAgain.remove(id)
+        startingWork[id] = nil
+        deferredWork[id] = nil
+        unblockedAt[id] = nil
+        for thread in threads { workerBecameIdleAt[thread] = nil }
         approvals[id] = nil
         await server.cancelOrchestratorDeliveries(authorizedBy: id)
         for thread in threads { server.stopThread(thread) }
@@ -790,52 +876,135 @@ final class OrchestratorDesk {
 
     // MARK: Starting work
 
-    /// Starts what may start. One pass at a time per lead; a request during one runs another after it.
-    func pump(_ id: AgentID) {
-        guard pumping.insert(id).inserted else { pumpAgain.insert(id); return }
-        let generation = UUID()
-        pumpGeneration[id] = generation
-        Task {
-            await startWork(id)
-            guard pumpGeneration[id] == generation else { return }
-            pumping.remove(id)
-            pumpGeneration[id] = nil
-            if pumpAgain.remove(id) != nil { pump(id) }
-        }
+    private enum StartOutcome {
+        case progressed
+        case deferred
     }
 
-    /// Launches that run side by side: everything startable still starts, in waves, but no more than this many
+    /// Starts what may start immediately within `maxConcurrentStarts` slots per lead.
+    /// Newly ready or dispatched work fills any free slot right away without waiting for
+    /// slower in-flight launches in an earlier wave to finish.
+    func pump(_ id: AgentID) {
+        deferredWork[id] = nil
+        fillStartSlots(id)
+    }
+
+    /// Launches that run side by side: everything startable still starts promptly, but no more than this many
     /// thread/worktree creations run at once, so dispatching a dozen independent items doesn't stampede git worktree
     /// locks and hook sockets. Only launches are bounded — how many workers run is still the Orchestrator's to decide.
     static let maxConcurrentStarts = 4
 
-    private func startWork(_ id: AgentID) async {
-        let batch = approvals.removeValue(forKey: id)
-        guard !server.drainsForUpdate, let current = lead(id) else { return }
-        let next = current.startable
-        await withTaskGroup(of: Void.self) { group in
-            var inFlight = 0
-            for item in next {
-                if inFlight >= Self.maxConcurrentStarts {
-                    _ = await group.next()
-                    inFlight -= 1
-                }
-                let approval = batch?[item]
-                group.addTask { await self.start(item, for: id, approval: approval) }
-                inFlight += 1
+    private func fillStartSlots(_ id: AgentID) {
+        guard !server.drainsForUpdate, let current = lead(id), !current.stopped else { return }
+        let active = startingWork[id] ?? [:]
+        let available = Self.maxConcurrentStarts - active.count
+        guard available > 0 else {
+            pumpAgain.insert(id)
+            return
+        }
+        let deferred = deferredWork[id] ?? []
+        let candidates = current.startable.filter { active[$0.id] == nil && !deferred.contains($0.id) }.prefix(available)
+        guard !candidates.isEmpty else {
+            if active.isEmpty {
+                pumping.remove(id)
+                pumpGeneration[id] = nil
+                pumpAgain.remove(id)
+                pruneStaleApprovals(for: id, in: current)
+            }
+            return
+        }
+        pumping.insert(id)
+        let generation = pumpGeneration[id] ?? {
+            let next = UUID()
+            pumpGeneration[id] = next
+            return next
+        }()
+        for item in candidates {
+            let token = UUID()
+            startingWork[id, default: [:]][item.id] = token
+            let approval = takeApproval(for: item, lead: id)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let outcome = await self.start(item, for: id, approval: approval)
+                self.finishStartSlot(lead: id, workID: item.id, token: token, generation: generation, outcome: outcome)
             }
         }
     }
 
-    private func start(_ item: OrchestratorWork, for id: AgentID, approval: Approval?) async {
-        guard let sender = server.state.agents.first(where: { $0.id == id }), let current = sender.orchestrator else { return }
+    private func finishStartSlot(lead id: AgentID, workID: Int, token: UUID, generation: UUID, outcome: StartOutcome) {
+        if startingWork[id]?[workID] == token {
+            startingWork[id]?.removeValue(forKey: workID)
+            if startingWork[id]?.isEmpty == true { startingWork[id] = nil }
+        }
+        guard pumpGeneration[id] == generation else { return }
+        if outcome == .deferred {
+            deferredWork[id, default: []].insert(workID)
+        }
+        if startingWork[id] == nil {
+            pumping.remove(id)
+            pumpGeneration[id] = nil
+            let rerun = pumpAgain.remove(id) != nil
+            if rerun {
+                pump(id)
+                return
+            }
+            deferredWork[id] = nil
+            if let current = lead(id) { pruneStaleApprovals(for: id, in: current) }
+            return
+        }
+        if pumpAgain.remove(id) != nil {
+            deferredWork[id] = nil
+        }
+        fillStartSlots(id)
+    }
+
+    private func takeApproval(for item: OrchestratorWork, lead id: AgentID) -> Approval? {
+        guard var table = approvals[id] else { return nil }
+        let value = table.removeValue(forKey: item)
+        approvals[id] = table.isEmpty ? nil : table
+        return value
+    }
+
+    private func pruneStaleApprovals(for id: AgentID, in lead: OrchestratorLead) {
+        guard var table = approvals[id] else { return }
+        let ready = Set(lead.startable)
+        table = table.filter { ready.contains($0.key) }
+        approvals[id] = table.isEmpty ? nil : table
+    }
+
+    private func noteUnblockedDependents(for id: AgentID, before: OrchestratorLead?, after: OrchestratorLead?, at now: Date = Date()) {
+        guard let after, !after.stopped else { return }
+        let beforeStartable = Set(before?.startable.map(\.id) ?? [])
+        for item in after.startable where !item.after.isEmpty && !beforeStartable.contains(item.id) {
+            if unblockedAt[id]?[item.id] == nil {
+                unblockedAt[id, default: [:]][item.id] = now
+            }
+        }
+    }
+
+    private func recordClaimMetrics(item: OrchestratorWork, lead id: AgentID, at now: Date) {
+        let queuedSeconds = max(0, now.timeIntervalSince(item.createdAt))
+        schedulingMetrics.startedCount += 1
+        schedulingMetrics.totalQueuedToStartSeconds += queuedSeconds
+        schedulingMetrics.maxQueuedToStartSeconds = max(schedulingMetrics.maxQueuedToStartSeconds, queuedSeconds)
+        if let readyAt = unblockedAt[id]?.removeValue(forKey: item.id) {
+            let unblockSeconds = max(0, now.timeIntervalSince(readyAt))
+            schedulingMetrics.unblockedStartCount += 1
+            schedulingMetrics.totalUnblockToStartSeconds += unblockSeconds
+            schedulingMetrics.maxUnblockToStartSeconds = max(schedulingMetrics.maxUnblockToStartSeconds, unblockSeconds)
+            if unblockedAt[id]?.isEmpty == true { unblockedAt[id] = nil }
+        }
+    }
+
+    private func start(_ item: OrchestratorWork, for id: AgentID, approval: Approval?) async -> StartOutcome {
+        guard let sender = server.state.agents.first(where: { $0.id == id }), let current = sender.orchestrator else { return .progressed }
         let space = server.state.spaces.first { $0.id == item.spaceID }
         let defaults = hosting.defaults()
         let model = item.model ?? sender.model.map { sender.engine?.qualified($0) ?? $0 } ?? defaults.model
         let localDetail: String
         do {
             switch try await startOnFleet(item, parent: sender, lead: current, space: space, model: model, defaults: defaults) {
-            case .submitted: return
+            case .submitted: return .progressed
             case .local(let detail): localDetail = detail
             }
         } catch let wait as OrchestratorFlight.Deferred {
@@ -845,20 +1014,24 @@ final class OrchestratorDesk {
                     lead.work[index].detail = wait.reason
                 }
             }
-            return
+            return .deferred
         } catch {
             let reason = String(describing: error)
             await note(id) { lead, now in lead.refusePlacement(item.id, reason, at: now) }
             tell(id)
-            return
+            return .progressed
         }
         let thread = AgentID()
         let review = item.reviews.map { _ in ReviewDispatch(thread: thread, token: UUID()) }
-        let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
-        let repository = await Task.detached { space.flatMap(OrchestratorRepository.verified) }.value
-        let assignment: OrchestratorWork
+        let (branch, repository): (String?, OrchestratorRepository?) = await Task.detached {
+            let isRepo = space.map { GitWorktree.isRepo($0.path) } ?? false
+            let branch = isRepo ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil
+            let repository = space.flatMap(OrchestratorRepository.verified)
+            return (branch, repository)
+        }.value
+        let claimed: (work: OrchestratorWork, base: String?, requiredCommit: String?, snapshot: OrchestratorLead)
         do {
-            guard let claimed = try await change(id, checking: [space].compactMap { $0 }, { lead, now -> OrchestratorWork? in
+            guard let result = try await change(id, checking: [space].compactMap { $0 }, { lead, now -> (work: OrchestratorWork, base: String?, requiredCommit: String?, snapshot: OrchestratorLead)? in
                 guard lead[item.id] == item else { return nil }
                 if item.reviews != nil, item.requestedHost != "local" { _ = try OrchestratorRevision.required(for: item, in: lead) }
                 // Its project is gone: fail inside this same mutation, so no running
@@ -873,21 +1046,25 @@ final class OrchestratorDesk {
                     lead.couldNotStart(item.id, thread: thread, "W\(item.id) must start from \(need), but \(spaceName) is not a git checkout.", at: now)
                     return nil
                 }
-                guard lead.claim(item.id, thread: thread, branch: branch, repository: repository, detail: localDetail, reviewToken: review?.token, at: now) else { return nil }
-                return lead[item.id]
-            }) else { return }
-            assignment = claimed
+                guard lead.claim(item.id, thread: thread, branch: branch, repository: repository, detail: localDetail, reviewToken: review?.token, at: now),
+                      let claimedWork = lead[item.id] else { return nil }
+                return (claimedWork, lead.base(of: claimedWork), lead.requiredCommit(of: claimedWork), lead)
+            }) else { return .deferred }
+            claimed = result
         } catch {
             // Still waiting, so the next tick tries again.
             ShepherdLog.warning("orchestrator \(id): W\(item.id) could not be claimed: \(error)")
-            return
+            return .deferred
         }
-        lastSeen[thread] = Date()
+        let assignment = claimed.work
+        let claimTime = Date()
+        lastSeen[thread] = claimTime
+        recordClaimMetrics(item: item, lead: id, at: claimTime)
         do {
             guard let space else { throw OrchestratorRefusal("Its project was removed from Shepherd.") }
             guard let create = server.onRemoteCreateAgent else { throw OrchestratorRefusal("This Mac can't start threads right now.") }
-            let scope = Approval(item, in: current, cwd: space.path)
-            let prompt = OrchestratorText.brief(item, in: current)
+            let scope = Approval(item, in: claimed.snapshot, cwd: space.path)
+            let prompt = OrchestratorText.brief(item, in: claimed.snapshot)
             if item.speed == .fast {
                 guard let pinned = item.model else { throw OrchestratorRefusal("Fast requires a pinned model.") }
                 if approval == scope {
@@ -927,8 +1104,8 @@ final class OrchestratorDesk {
                 request.worktreeBase = head
                 request.worktreeFetchFirst = false
             } else if branch != nil {
-                request.worktreeBase = current.base(of: item)
-                request.requiredBaseCommit = current.requiredCommit(of: item)
+                request.worktreeBase = claimed.base
+                request.requiredBaseCommit = claimed.requiredCommit
             }
             let created = try await withCheckedThrowingContinuation { (done: CheckedContinuation<AgentID, Error>) in
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
@@ -952,16 +1129,16 @@ final class OrchestratorDesk {
                     let workerExists = server.state.agents.contains { $0.id == thread }
                     await reconcileMissingStartupReceipt(itemID: item.id, expected: assignment, thread: thread,
                                                          lead: id, workerExists: workerExists, reason: reason)
-                    return
+                    return .progressed
                 }
                 guard let supervision = await retainCreatedLaunchAfterAdmissionFailure(itemID: item.id, assignment: assignment,
                                                                                        thread: thread, lead: id, reason: reason) else {
                     stopCreatedLaunchIfUnowned(thread, by: id)
-                    return
+                    return .progressed
                 }
                 guard supervision.work.threadID == thread, lead(id)?.stopped != true else {
                     stopCreatedLaunchIfUnowned(thread, by: id)
-                    return
+                    return .progressed
                 }
                 if supervision.warningRecorded { tell(id) }
                 if supervision.observeReceipt {
@@ -970,7 +1147,7 @@ final class OrchestratorDesk {
                                                    thread: thread, lead: id, model: supervision.work.model ?? model)
                     }
                 }
-                return
+                return .progressed
             }
             let current: OrchestratorWork
             switch admission {
@@ -978,26 +1155,27 @@ final class OrchestratorDesk {
             case .progressed:
                 // A same-thread completion or approved fallback already owns the opening. Its observer
                 // must not replay the original receipt and start that completion a second time.
-                return
+                return .progressed
             case .revoked:
                 stopCreatedLaunchIfUnowned(thread, by: id)
-                return
+                return .progressed
             }
             guard current.threadID == thread else {
                 stopCreatedLaunchIfUnowned(thread, by: id)
-                return
+                return .progressed
             }
             guard let receipt else {
                 let workerExists = server.state.agents.contains { $0.id == thread }
                 await reconcileMissingStartupReceipt(itemID: item.id, expected: current, thread: thread,
                                                      lead: id, workerExists: workerExists,
                                                      reason: "No first-turn receipt was recorded. Delivery is uncertain; inspect the worker before retrying.")
-                return
+                return .progressed
             }
             Task { @MainActor [weak self] in
                 await self?.observeOpening(item: item, assignment: current, receipt: receipt,
                                            thread: thread, lead: id, model: current.model ?? model)
             }
+            return .progressed
         } catch {
             // A checkout the base check refused is the parent's doing, not this work's: hold it and invalidate the
             // stale evidence instead of failing it. Anything else failed on its own.
@@ -1017,6 +1195,7 @@ final class OrchestratorDesk {
                 await note(id) { lead, now in lead.couldNotStart(item.id, thread: thread, reason, at: now) }
             }
             tell(id)
+            return .progressed
         }
     }
 
@@ -1371,6 +1550,12 @@ final class OrchestratorDesk {
             cancelContinuation(agent)
             working.insert(agent)
             continued.insert(agent)
+            if let idleSince = workerBecameIdleAt.removeValue(forKey: agent) {
+                let idleSeconds = max(0, Date().timeIntervalSince(idleSince))
+                schedulingMetrics.workerIdleCount += 1
+                schedulingMetrics.totalWorkerIdleSeconds += idleSeconds
+                schedulingMetrics.maxWorkerIdleSeconds = max(schedulingMetrics.maxWorkerIdleSeconds, idleSeconds)
+            }
             guard let work = lead(id)?.work(of: agent), work.brief == nil, work.state != .working else { return }
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
         case .blocked:
@@ -1531,14 +1716,20 @@ final class OrchestratorDesk {
             let needsArchive = (text?.count ?? 0) > OrchestratorUpdate.textLimit
             guard let assignment = lead(id)?.work(of: agent),
                   assignment.state.isOpen || assignment.awaitingMergedTurn == true else { return }
-            // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
-            await server.pullRequestLinks?.automaticRefresh(agent)
-            guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
-            await noting?.value
-            guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
-            let proof = await verifyCommit(agent, lead: id)
+            // Overlap local git commit verification with GitHub PR refresh for changes;
+            // non-change work (e.g. research) never attaches a pull request so skip the gh lookup.
+            async let proofTask = verifyCommit(agent, lead: id)
+            if assignment.kind == .change {
+                // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
+                await server.pullRequestLinks?.automaticRefresh(agent)
+                guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
+                await noting?.value
+                guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
+            }
+            let proof = await proofTask
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
             let server = self.server
+            let leadBeforeCommit = lead(id)
             // Return only the assignment that actually accepted this exact completion. A
             // prior archive on the same thread never authorizes a later personal reply.
             guard let accepted = try? await changeState(id, { lead, state, now -> OrchestratorWork? in
@@ -1568,6 +1759,9 @@ final class OrchestratorDesk {
                 }
                 return accepted
             }) else { return }
+            workerBecameIdleAt[agent] = Date()
+            noteUnblockedDependents(for: id, before: leadBeforeCommit, after: lead(id))
+            if lead(id)?.stopped == false { pump(id) }
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
             if let text, needsArchive, let work = lead(id)?.work(of: agent),
                work.reviews == nil, let archive = accepted.reviewArchive, work.reviewArchive == archive,
@@ -2180,6 +2374,7 @@ final class OrchestratorDesk {
             issue = kept + String(reason.prefix(256))
         }
         let gone = !server.state.agents.contains { $0.id == agent }
+        if gone { workerBecameIdleAt[agent] = nil }
         guard gone || issue != work.retirementIssue else { return }
         let retainedPath = retained?.path
         await note(id) { lead, now in
@@ -2256,8 +2451,9 @@ final class OrchestratorDesk {
         if !runs { await server.startThreadPi(id, hosting: hosting) }
         // Its extensions connect a moment after it starts. Under the tools' own 30 seconds.
         let deadline = ContinuousClock.now + .seconds(25)
-        for _ in 0..<50 {
-            guard await stillWanted(), ContinuousClock.now < deadline,
+        var retryAttempt = 0
+        while ContinuousClock.now < deadline {
+            guard await stillWanted(),
                   let live = server.state.agents.first(where: { $0.id == id }) else { return .unavailable }
             if let refusal = SpawnSpeed.deliveryRefusal(to: live, requested: work?.speed, model: work?.model) {
                 return .refused(refusal)
@@ -2265,7 +2461,8 @@ final class OrchestratorDesk {
             if await server.pushMessage(toAgent: id, text: text, agentMessage: agentMessage, wake: wake, review: review,
                                         authorizedBy: ownerID, authorization: authorizeDispatch) { return .sent }
             guard await additionalAuthorizationHolds() else { return .unavailable }
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: Self.deliveryRetryDelay(attempt: retryAttempt))
+            retryAttempt += 1
         }
         return .unavailable
     }
@@ -2533,6 +2730,7 @@ final class OrchestratorDesk {
             interrupted[worker] = attempt
         }
         let deadline = ContinuousClock.now + .seconds(25)
+        var retryAttempt = 0
         repeat {
             guard wanted(attempt) else { cancelContinuation(worker); return }
             let expectedSession = attempt.session
@@ -2610,12 +2808,14 @@ final class OrchestratorDesk {
             }
             guard wanted(attempt) else { cancelContinuation(worker); return }
             if historyStillUnread {
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: Self.deliveryRetryDelay(attempt: retryAttempt))
+                retryAttempt += 1
                 continue
             }
             if historyWasUnread { continue }
             guard !live else { return }
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: Self.deliveryRetryDelay(attempt: retryAttempt))
+            retryAttempt += 1
         } while ContinuousClock.now < deadline
     }
 
@@ -2639,11 +2839,16 @@ final class OrchestratorDesk {
                 GitWorktree.branchContains(repo: repo, branch: branch, commit: head)
             }.value
             guard contains else { continue }
+            let before = lead(id)
             await note(id) { lead, _ in
                 // Revalidate after the await: same thread on the same branch, still unverified.
                 guard lead[item.id]?.threadID == thread, lead[item.id]?.branch == branch,
                       lead[item.id]?.verifiedCommit == nil else { return }
                 lead.commitVerified(thread, commit: head)
+            }
+            if lead(id)?[item.id]?.verifiedCommit != nil {
+                noteUnblockedDependents(for: id, before: before, after: lead(id))
+                pump(id)
             }
         }
         let rest = (lead(id)?.work ?? []).filter {
@@ -2794,6 +2999,7 @@ final class OrchestratorDesk {
         let agents = Dictionary(server.state.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for leadAgent in leads {
             guard let current = leadAgent.orchestrator else { continue }
+            if !current.startable.isEmpty { pump(leadAgent.id) }
             for item in current.work {
                 if let remote = item.placement?.remote {
                     if item.followsRemote || item.needsOutcomeValidation || item.state == .stopped || remote.result != nil {
@@ -2806,7 +3012,7 @@ final class OrchestratorDesk {
                     // A live launch still owns the reservation. After restart, a missing worker has no receipt
                     // proving the brief ran, so keep the checkout reference and ask before anyone retries it.
                     if item.brief != nil, item.state == .working || item.isPending {
-                        guard !pumping.contains(leadAgent.id) else { continue }
+                        guard startingWork[leadAgent.id]?[item.id] == nil else { continue }
                         do {
                             let changed = try await changeState(leadAgent.id) { lead, _, now in
                                 guard lead[item.id] == item else { return false }
@@ -2838,7 +3044,7 @@ final class OrchestratorDesk {
                         if item.state == .working { working.insert(thread) }
                         continue
                     }
-                    guard !current.stopped, !pumping.contains(leadAgent.id) else { continue }
+                    guard !current.stopped, startingWork[leadAgent.id]?[item.id] == nil else { continue }
                     let now = Date()
                     await note(leadAgent.id) { lead, _ in
                         guard lead[item.id] == item else { return }
@@ -2866,10 +3072,16 @@ final class OrchestratorDesk {
                       item.reviews == nil || current.isCurrentReviewer(item) else { continue }
                 if lastSeen[thread] == nil { lastSeen[thread] = Date() }
                 let elapsed = Date().timeIntervalSince(lastSeen[thread, default: Date()])
-                let silence = item.reviews == nil ? nil : await server.reviewerSilence(thread)
-                let quiet = min(elapsed, silence ?? elapsed)
-                if (agent.status != .working || item.reviews != nil), quiet > Self.quietAfter {
-                    await note(leadAgent.id) { lead, now in lead.quiet(thread, minutes: Int(quiet / 60), at: now) }
+                let activity = await server.workerActivity(thread)
+                switch Self.assessWorkerStall(agentStatus: agent.status, isReview: item.reviews != nil,
+                                              wallElapsed: elapsed, activity: activity) {
+                case .active:
+                    break
+                case .quietBuildOrCheckWait:
+                    schedulingMetrics.activeToolWaitsSuppressed += 1
+                case .stalled(let minutes):
+                    schedulingMetrics.stallsSurfaced += 1
+                    await note(leadAgent.id) { lead, now in lead.quiet(thread, minutes: minutes, at: now) }
                 }
             }
             await reconcileUnverified(leadAgent.id)
