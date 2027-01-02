@@ -14,7 +14,7 @@ struct ExtensionMessageTests {
             .finish(objective: 1, outcome: .done, note: "Merged in PR #12"),
             .objective(objective: nil, title: "Fix badge", goal: "Badge count matches unread", kind: .fix,
                        work: [1], attemptedSteps: ["Triaged"], addStep: nil, blockers: ["Needs PR"],
-                       nextAction: "Dispatch fix", reopen: nil),
+                       nextAction: "Dispatch fix", reopen: nil, callID: "obj-1"),
             .objective(objective: 1, addStep: "Dispatched W2", blockers: [], nextAction: "", reopen: true),
         ]
         for call in samples {

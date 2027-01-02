@@ -200,6 +200,248 @@ struct OrchestratorObjectiveTests {
         #expect(lead.objective(stoppedID) == nil)
     }
 
+    @Test func fixToResearchDowngradeIsRefused() throws {
+        var lead = OrchestratorLead()
+        let fixID = try lead.createObjective(title: "Fix bug", goal: "Fix the bug", kind: .fix, at: now)
+        let w = try lead.add(draft("Investigate", kind: .research, objectiveID: fixID), at: now)
+        try lead.settle(w, .done, note: "Found cause", at: now)
+
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.updateObjective(fixID, kind: .research, at: now)
+        }
+        #expect(lead.objective(fixID)?.kind == .fix)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.finishObjective(fixID, .done, note: "Tried to bypass", at: now)
+        }
+
+        // Upgrading research -> fix is allowed and enforces fix rules.
+        let researchID = try lead.createObjective(title: "Audit", goal: "Audit path", kind: .research, at: now)
+        try lead.updateObjective(researchID, kind: .fix, at: now)
+        #expect(lead.objective(researchID)?.kind == .fix)
+    }
+
+    @Test func retroactivelyLinkedAlreadyMergedWorkCannotCountAsDelivery() throws {
+        var lead = OrchestratorLead()
+        // W1 merges before O1 exists.
+        let w1 = try lead.add(draft("Unrelated prior fix", kind: .change), at: now)
+        let t1 = AgentID()
+        let c1 = lead.claim(w1, thread: t1, branch: "fix/prior", at: now)
+        #expect(c1)
+        _ = lead.started(w1, thread: t1, model: nil)
+        lead.pullRequestSeen(t1, .init(number: 50, url: "u50", merged: true, head: String(repeating: "e", count: 40)), at: now)
+        #expect(lead[w1]?.state == .merged)
+
+        // Retroactively linking W1 at creation or update cannot resolve a fix objective.
+        let o1 = try lead.createObjective(title: "New fix", goal: "Fix another bug", kind: .fix, workIDs: [w1], at: now)
+        #expect(lead.objective(o1)?.workIDs == [w1])
+        #expect(lead.objective(o1)?.mergedWorkIDs.isEmpty == true)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.finishObjective(o1, .done, note: "Claiming unrelated merge", at: now)
+        }
+
+        let w2 = try lead.add(draft("Prior research", kind: .research), at: now)
+        try lead.settle(w2, .done, note: "Old research", at: now)
+        let o2 = try lead.createObjective(title: "New research", goal: "Fresh research", kind: .research, at: now)
+        try lead.updateObjective(o2, linkWork: [w2], at: now)
+        #expect(lead.objective(o2)?.completedWorkIDs.isEmpty == true)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.finishObjective(o2, .done, note: "Claiming old research", at: now)
+        }
+
+        // Linking an OPEN work item that subsequently merges DOES earn delivery credit.
+        let w3 = try lead.add(draft("Live fix", kind: .change), at: now)
+        let t3 = AgentID()
+        let c3 = lead.claim(w3, thread: t3, branch: "fix/live", at: now)
+        #expect(c3)
+        _ = lead.started(w3, thread: t3, model: nil)
+        try lead.updateObjective(o1, linkWork: [w3], at: now)
+        lead.pullRequestSeen(t3, .init(number: 51, url: "u51", merged: true, head: String(repeating: "f", count: 40)), at: now)
+        try lead.finishObjective(o1, .done, note: "Delivered in PR #51", at: now)
+        #expect(lead.objective(o1)?.state == .done)
+        #expect(lead.objective(o1)?.mergedWorkIDs == [w3])
+    }
+
+    @Test func fleetObserveRemoteAndValidatedOutcomesRecordEvidenceAndRejectQuarantine() throws {
+        let hostID = UUID()
+        let parentHostID = UUID()
+        let head = String(repeating: "a", count: 40)
+        let commit = String(repeating: "1", count: 40)
+        let repo = OrchestratorRepository(key: "github.com/org/repo", path: "/tmp/repo")
+
+        func makeRemote(dispatch: UUID, attempt: UUID) -> OrchestratorRemote {
+            var remote = OrchestratorRemote(dispatchID: dispatch, hostID: hostID, name: "Studio", repoKey: repo.key, commit: commit)
+            remote.assignmentAttempt = attempt
+            return remote
+        }
+
+        func makeRecord(dispatch: UUID, attempt: UUID, work: Int, state: FleetDispatchState, resultText: String? = nil, branch: String? = "fleet/w", head: String? = nil) -> FleetDispatchRecord {
+            var record = FleetDispatchRecord(id: dispatch, parentHostID: parentHostID, parentHostName: "sender", targetHostID: hostID,
+                                             state: state, title: "Work", task: "Do it", repoKey: repo.key, commitSHA: commit,
+                                             branch: branch, model: "stub/m", thinking: "medium", remoteAgentID: AgentID(),
+                                             resultText: resultText, createdAt: 0)
+            record.orchestratorWork = work
+            record.assignmentAttempt = attempt
+            record.workerStarted = true
+            record.workerRevision = 1
+            if let branch { record.resultBranchFacts = .init(branch: branch, head: head) }
+            return record
+        }
+
+        // 1. observeRemote failure and cancellation record steps and rearm reminder.
+        var lead = OrchestratorLead()
+        let oid = try lead.createObjective(title: "Remote fix", goal: "Land via Fleet", kind: .fix, at: now)
+        let wFail = try lead.add(draft("Remote attempt 1", kind: .change, objectiveID: oid), at: now)
+        let d1 = UUID(), a1 = UUID()
+        let claimed1 = lead.claimRemote(wFail, remote: makeRemote(dispatch: d1, attempt: a1), model: "stub/m", thinking: .medium, repository: repo, at: now)
+        #expect(claimed1)
+        lead.objectives[0].reminded = true
+        var failedRecord = makeRecord(dispatch: d1, attempt: a1, work: wFail, state: .cancelled)
+        failedRecord.failureDetail = "Stopped remotely"
+        let obs1 = lead.observeRemote(wFail, dispatch: d1, record: failedRecord, at: now)
+        #expect(obs1)
+        #expect(lead.objective(oid)?.reminded == false)
+        #expect(lead.objective(oid)?.attemptedSteps.contains(where: { $0.contains("cancelled on Fleet") }) == true)
+        try lead.settle(wFail, .stopped, note: "Cancelled", at: now)
+
+        // 2. observeRemote done for research credits research objective; quarantine does not.
+        let rID = try lead.createObjective(title: "Remote research", goal: "Check logs", kind: .research, at: now)
+        let wRes = try lead.add(draft("Read logs", kind: .research, objectiveID: rID), at: now)
+        let d2 = UUID(), a2 = UUID()
+        let claimed2 = lead.claimRemote(wRes, remote: makeRemote(dispatch: d2, attempt: a2), model: "stub/m", thinking: .medium, repository: repo, at: now)
+        #expect(claimed2)
+        let doneRecord = makeRecord(dispatch: d2, attempt: a2, work: wRes, state: .done, resultText: "Found bottleneck", branch: "fleet/w", head: nil)
+        let obs2 = lead.observeRemote(wRes, dispatch: d2, record: doneRecord, at: now)
+        #expect(obs2)
+        #expect(lead.objective(rID)?.completedWorkIDs == [wRes])
+        try lead.finishObjective(rID, .done, note: "Research complete", at: now)
+        #expect(lead.objective(rID)?.state == .done)
+
+        // 3. Quarantined remote merge gets NO credit until validateOutcome confirms it; failed validation revokes/rearms.
+        let wChange = try lead.add(draft("Remote change", kind: .change, objectiveID: oid), at: now)
+        let d3 = UUID(), a3 = UUID()
+        let remoteAgent = AgentID()
+        var quarantined = makeRemote(dispatch: d3, attempt: a3)
+        quarantined.agentID = remoteAgent
+        quarantined.branch = "fleet/w"
+        quarantined.head = head
+        quarantined.result = "Opened PR #88"
+        quarantined.revision = 2
+        // verifiedLaunch is nil -> needsOutcomeValidation == true
+        let claimed3 = lead.claimRemote(wChange, remote: quarantined, model: "stub/m", thinking: .medium, repository: repo, at: now)
+        #expect(claimed3)
+        lead.work[lead.work.count - 1].placement = .fleet(quarantined)
+        lead.work[lead.work.count - 1].pullRequest = .init(number: 88, url: "u88", merged: true, head: head, checks: .passed, availability: .open)
+        lead.work[lead.work.count - 1].set(.merged, "", at: now)
+        #expect(lead[wChange]?.needsOutcomeValidation == true)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.finishObjective(oid, .done, note: "Quarantined merge", at: now)
+        }
+
+        // Failed validation transitions to failed, revokes credit, and rearms reminder.
+        var failedLead = lead
+        failedLead.objectives[0].reminded = true
+        failedLead.validateOutcome(try #require(failedLead[wChange]), record: nil, at: now)
+        #expect(failedLead[wChange]?.state == .failed)
+        #expect(failedLead.objective(oid)?.mergedWorkIDs.isEmpty == true)
+        #expect(failedLead.objective(oid)?.reminded == false)
+        #expect(failedLead.objective(oid)?.attemptedSteps.contains(where: { $0.contains("failed Fleet verification") }) == true)
+
+        // Successful validation credits verified merge and retains it across trim/clear.
+        var matchRecord = makeRecord(dispatch: d3, attempt: a3, work: wChange, state: .done, resultText: "Opened PR #88", branch: "fleet/w", head: head)
+        matchRecord.remoteAgentID = remoteAgent
+        matchRecord.workerRevision = 2
+        lead.validateOutcome(try #require(lead[wChange]), record: matchRecord, at: now)
+        #expect(lead[wChange]?.needsOutcomeValidation == false)
+        #expect(lead.objective(oid)?.mergedWorkIDs == [wChange])
+        lead.updates.removeAll()
+        _ = lead.clearPastWork(at: now)
+        #expect(lead[wChange] == nil, "Cleared settled work row")
+        #expect(lead.objective(oid)?.mergedWorkIDs == [wChange], "Verified Fleet evidence survives clear")
+        try lead.finishObjective(oid, .done, note: "Verified Fleet merge", at: now)
+        #expect(lead.objective(oid)?.state == .done)
+    }
+
+    @Test func stopAllDisarmsObjectiveRemindersAcrossPersonWroteRestartAndReauthorizesOnResume() throws {
+        var lead = OrchestratorLead()
+        let oid = try lead.createObjective(title: "Fix crash", goal: "Stop crash", kind: .fix, at: now)
+        let w1 = try lead.add(draft("Research", kind: .research, objectiveID: oid), at: now)
+        try lead.settle(w1, .done, note: "Found it", at: now)
+        lead.updates.removeAll()
+        #expect(lead.objectivesAwaitingAttention.map(\.id) == [oid])
+
+        // Stop All disarms the objective.
+        _ = lead.stop(at: now)
+        #expect(lead.objective(oid)?.stoppedByPerson == true)
+        #expect(lead.objective(oid)?.reminded == true)
+        #expect(lead.objectivesAwaitingAttention.isEmpty)
+
+        // Survives restart and unrelated personWrote (which only clears lead.stopped = false).
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        restored.stopped = false
+        #expect(restored.objectivesAwaitingAttention.isEmpty)
+
+        // Metadata-only update still keeps it disarmed.
+        try restored.updateObjective(oid, nextAction: "Wait", at: now)
+        #expect(restored.objectivesAwaitingAttention.isEmpty)
+
+        // Explicit person Resume re-authorizes reminders.
+        _ = restored.resume(at: now)
+        #expect(restored.objective(oid)?.stoppedByPerson == nil)
+        #expect(restored.objectivesAwaitingAttention.map(\.id) == [oid])
+    }
+
+    @Test func objectiveCreationIsIdempotentAcrossCallIDReplayAndRestart() throws {
+        var lead = OrchestratorLead()
+        let first = try lead.createObjective(title: "Fix login", goal: "Prevent sign-out", kind: .fix,
+                                             addStep: "Started triage", callID: "call-1", at: now)
+        let replay = try lead.createObjective(title: "Fix login", goal: "Prevent sign-out", kind: .fix,
+                                              addStep: "Started triage", callID: "call-1", at: now)
+        #expect(first == replay)
+        #expect(lead.objectives.count == 1)
+        #expect(lead.objective(first)?.attemptedSteps == ["Started triage"])
+
+        // Survives restart and remains idempotent even after the objective is cleared.
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        try restored.finishObjective(first, .stopped, note: "Done", at: now)
+        #expect(restored.clearPastWork(at: now) == 1)
+        #expect(restored.objectives.isEmpty)
+        let afterClear = try restored.createObjective(title: "Fix login", goal: "Prevent sign-out", kind: .fix,
+                                                      callID: "call-1", at: now)
+        #expect(afterClear == first)
+        #expect(restored.objectives.isEmpty)
+    }
+
+    @Test func clearPastWorkEnablesWhenOnlySettledObjectivesRemainAndPreservesPending() throws {
+        var lead = OrchestratorLead()
+        let settledID = try lead.createObjective(title: "Old", goal: "Stopped goal", kind: .fix, at: now)
+        try lead.finishObjective(settledID, .stopped, note: "No longer needed", at: now)
+
+        // No work rows at all, only a settled objective -> Clear Past Work must be enabled and count accurately.
+        #expect(lead.clearablePastWork.isEmpty)
+        #expect(lead.hasClearablePastWork)
+        #expect(lead.clearablePastCount == 1)
+        #expect(lead.clearPastWork(at: now) == 1)
+        #expect(!lead.hasClearablePastWork)
+        #expect(lead.clearPastWork(at: now) == 0)
+
+        // A settled objective whose linked work still has unheard news is preserved until heard.
+        let pendingID = try lead.createObjective(title: "With unheard", goal: "Check", kind: .research, at: now)
+        let w = try lead.add(draft("Read", kind: .research, objectiveID: pendingID), at: now)
+        let t = AgentID()
+        let claimed = lead.claim(w, thread: t, branch: nil, at: now)
+        #expect(claimed)
+        _ = lead.started(w, thread: t, model: nil)
+        lead.turnEnded(t, text: "Findings", pullRequest: nil, at: now)
+        try lead.finishObjective(pendingID, .done, note: "Done", at: now)
+        #expect(!lead.hasClearablePastWork, "Unheard news pins both work and its settled objective")
+        #expect(lead.clearPastWork(at: now) == 0)
+
+        lead.updates.removeAll()
+        #expect(lead.hasClearablePastWork)
+        #expect(lead.clearablePastCount == 2)
+        #expect(lead.clearPastWork(at: now) == 2)
+    }
+
     @Test func unresolvedObjectivesSurfaceOnceDeduplicateHonorStopAndAvoidLoops() throws {
         var lead = OrchestratorLead()
         let oid = try lead.createObjective(title: "Fix crash", goal: "Eliminate startup crash", kind: .fix, at: now)

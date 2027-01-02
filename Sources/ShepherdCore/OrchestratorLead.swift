@@ -31,6 +31,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// witness lets it distinguish a new lead from missing or rolled-back storage.
     package var dispatchReceipts: [String: Range<Int>]?
     package var dispatchWitness: String?
+    package var objectiveReceipts: [String: Int]?
 
     package static func receiptKey(_ id: String) -> String {
         FleetHash(of: Data(id.precomposedStringWithCanonicalMapping.utf8)).hex
@@ -46,7 +47,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case stopped, work, objectives, fallbackModels, updates, clearedThreads, resolvedThrough, nextNumber, nextObjectiveNumber, dispatchReceipts, dispatchWitness }
+    private enum CodingKeys: String, CodingKey { case stopped, work, objectives, fallbackModels, updates, clearedThreads, resolvedThrough, nextNumber, nextObjectiveNumber, dispatchReceipts, dispatchWitness, objectiveReceipts }
     private enum LegacyKeys: String, CodingKey { case dispatchCalls }
 
     public init(from decoder: any Decoder) throws {
@@ -77,6 +78,13 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .nextObjectiveNumber, in: c, debugDescription: "Invalid objective number")
         }
         nextObjectiveNumber = max(savedObjective ?? 1, highestObjective + 1)
+        objectiveReceipts = try c.decodeIfPresent([String: Int].self, forKey: .objectiveReceipts)
+        for (key, oid) in objectiveReceipts ?? [:] {
+            guard FleetHash(hex: key) != nil, oid > 0, oid < Int.max - 1, savedObjective == nil || oid < nextObjectiveNumber else {
+                throw DecodingError.dataCorruptedError(forKey: .objectiveReceipts, in: c, debugDescription: "Invalid objective receipt")
+            }
+            nextObjectiveNumber = max(nextObjectiveNumber, oid + 1)
+        }
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
         clearedThreads = try c.decodeIfPresent(Set<AgentID>.self, forKey: .clearedThreads) ?? []
         resolvedThrough = try c.decodeIfPresent([Int: Date].self, forKey: .resolvedThrough) ?? [:]
@@ -771,17 +779,18 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// cards stay quiet even when their thread was already deleted. Returns how many rows went.
     @discardableResult
     public mutating func clearPastWork(at now: Date = Date()) -> Int {
-        _ = clearSettledObjectives()
-        let gone = Set(clearablePastWork.map(\.id))
-        guard !gone.isEmpty else { return 0 }
-        for id in gone {
+        let goneWork = Set(clearablePastWork.map(\.id))
+        let goneObjectives = Set(clearablePastObjectives.map(\.id))
+        guard !goneWork.isEmpty || !goneObjectives.isEmpty else { return 0 }
+        for id in goneWork {
             if let thread = self[id]?.threadID { clearedThreads.insert(thread) }
             resolvedThrough[id] = now
         }
         pruneResolvedThrough()
-        work.removeAll { gone.contains($0.id) }
-        for index in work.indices { work[index].after.removeAll { gone.contains($0) } }
-        return gone.count
+        work.removeAll { goneWork.contains($0.id) }
+        for index in work.indices { work[index].after.removeAll { goneWork.contains($0) } }
+        objectives.removeAll { goneObjectives.contains($0.id) }
+        return goneWork.count + goneObjectives.count
     }
 
     /// Its thread was closed or deleted. The row stays; unfinished work is stopped, since nobody is doing it.
@@ -800,7 +809,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Stops everything: waiting work never starts. Returns the threads to stop.
     public mutating func stop(bound: Set<AgentID> = [], at now: Date) -> [AgentID] {
         stopped = true
-        clearObjectiveReminderIDs()
+        disarmObjectivesForStop()
         let completed = Set(work.filter { $0.state == .done || $0.state == .merged }.map(\.id))
         updates.removeAll { $0.kind != .finished || !completed.contains($0.work) }
         var threads: [AgentID] = []
@@ -830,6 +839,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// up again: only it can tell each thread what still holds.
     public mutating func resume(at now: Date) -> [OrchestratorWork] {
         stopped = false
+        resumeObjectivesAfterStop()
         for index in work.indices where requeuesOnResume(work[index]) {
             work[index].wait(at: now)
         }

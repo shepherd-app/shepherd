@@ -15,7 +15,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
     /// Create or update a persistent objective.
     case objective(objective: Int? = nil, title: String? = nil, goal: String? = nil, kind: OrchestratorObjective.Kind? = nil,
                    work: [Int]? = nil, attemptedSteps: [String]? = nil, addStep: String? = nil,
-                   blockers: [String]? = nil, nextAction: String? = nil, reopen: Bool? = nil)
+                   blockers: [String]? = nil, nextAction: String? = nil, reopen: Bool? = nil, callID: String? = nil)
     case review(work: Int, head: String, action: OrchestratorReviewMark.Action, evidence: String, proof: OrchestratorReviewMark.Proof? = nil, waitingOn: Int? = nil)
     case setFallbacks(models: [String])
 

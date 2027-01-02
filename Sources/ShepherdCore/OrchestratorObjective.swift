@@ -36,9 +36,9 @@ public struct OrchestratorObjective: Identifiable, Codable, Hashable, Sendable {
     public var state: State
     /// Linked work numbers (W IDs), preserved even after settled rows trim out of `OrchestratorLead.work`.
     public var workIDs: [Int]
-    /// Linked change work numbers confirmed merged by GitHub, preserved across trim and restart.
+    /// Linked change work numbers confirmed merged by GitHub while linked, preserved across trim and restart.
     public var mergedWorkIDs: [Int]
-    /// Linked work numbers completed without merge (e.g. research), preserved across trim and restart.
+    /// Linked non-change work numbers confirmed completed while linked, preserved across trim and restart.
     public var completedWorkIDs: [Int]
     /// Attempted steps taken toward this objective, oldest first, capped at `maxSteps`.
     public var attemptedSteps: [String]
@@ -54,6 +54,9 @@ public struct OrchestratorObjective: Identifiable, Codable, Hashable, Sendable {
     }
     /// Durable operation ID of an in-flight objective reminder for restart deduplication.
     public var reminderID: UUID?
+    /// Set by Stop All: keeps reminders disarmed across unrelated person messages and restarts
+    /// until explicit authorized resumption (Resume, new linked work, or reopen).
+    public var stoppedByPerson: Bool?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -72,6 +75,7 @@ public struct OrchestratorObjective: Identifiable, Codable, Hashable, Sendable {
         note: String? = nil,
         reminded: Bool = false,
         reminderID: UUID? = nil,
+        stoppedByPerson: Bool? = nil,
         createdAt: Date,
         updatedAt: Date
     ) {
@@ -89,13 +93,14 @@ public struct OrchestratorObjective: Identifiable, Codable, Hashable, Sendable {
         self.note = note
         self.reminded = reminded
         self.reminderID = reminderID
+        self.stoppedByPerson = stoppedByPerson
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, goal, kind, state, workIDs, mergedWorkIDs, completedWorkIDs
-        case attemptedSteps, blockers, nextAction, note, reminded, reminderID, createdAt, updatedAt
+        case attemptedSteps, blockers, nextAction, note, reminded, reminderID, stoppedByPerson, createdAt, updatedAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -115,6 +120,7 @@ public struct OrchestratorObjective: Identifiable, Codable, Hashable, Sendable {
         note = try c.decodeIfPresent(String.self, forKey: .note)
         reminded = try c.decodeIfPresent(Bool.self, forKey: .reminded) ?? false
         reminderID = try c.decodeIfPresent(UUID.self, forKey: .reminderID)
+        stoppedByPerson = try c.decodeIfPresent(Bool.self, forKey: .stoppedByPerson)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
@@ -154,13 +160,15 @@ extension OrchestratorWork {
         kind == .change && state == .merged && !needsOutcomeValidation && pullRequest?.merged == true
     }
 
+    /// Confirmed completion on a non-change assignment, never quarantined.
     var isCompletedNonChange: Bool {
-        kind != .change && state == .done
+        kind != .change && state == .done && !needsOutcomeValidation
     }
 }
 
 extension OrchestratorLead {
     public static let settledObjectiveLimit = 40
+    static let objectiveReceiptLimit = 256
 
     public func objective(_ id: Int) -> OrchestratorObjective? {
         objectives.first { $0.id == id }
@@ -171,6 +179,10 @@ extension OrchestratorLead {
     }
 
     /// Creates a new persistent objective and optionally links existing work items to it.
+    /// Idempotent when `callID` is supplied: a retry with the same `callID` returns the prior
+    /// objective number without duplicating the objective or re-applying steps.
+    /// Retroactively linking already-merged or already-done work groups it for history only
+    /// and never credits delivery toward resolving the new objective.
     @discardableResult
     public mutating func createObjective(
         title: String,
@@ -178,10 +190,23 @@ extension OrchestratorLead {
         kind: OrchestratorObjective.Kind = .fix,
         workIDs: [Int] = [],
         attemptedSteps: [String] = [],
+        addStep: String? = nil,
         blockers: [String] = [],
         nextAction: String? = nil,
+        callID: String? = nil,
         at now: Date
     ) throws(OrchestratorRefusal) -> Int {
+        if let callID {
+            guard !callID.isEmpty, callID.utf8.count <= 1024 else {
+                throw OrchestratorRefusal("Invalid objective receipt.")
+            }
+            if let prior = objectiveReceipts?[Self.receiptKey(callID)] {
+                guard prior > 0, prior < nextObjectiveNumber else {
+                    throw OrchestratorRefusal("Invalid objective receipt.")
+                }
+                return prior
+            }
+        }
         let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(OrchestratorObjective.maxTitleLength))
         let cleanGoal = String(goal.trimmingCharacters(in: .whitespacesAndNewlines).prefix(OrchestratorObjective.maxGoalLength))
         guard !cleanTitle.isEmpty, !cleanGoal.isEmpty else {
@@ -194,40 +219,50 @@ extension OrchestratorLead {
         let id = nextObjectiveNumber
         nextObjectiveNumber += 1
 
-        var merged: [Int] = []
-        var completed: [Int] = []
         for wid in orderedWork {
             if let idx = work.firstIndex(where: { $0.id == wid }) {
                 work[idx].objectiveID = id
-                if work[idx].isVerifiedMergedChange { merged.append(wid) }
-                if work[idx].isCompletedNonChange { completed.append(wid) }
             }
         }
         let cleanNext = nextAction.map(OrchestratorObjective.normalizeItem).flatMap { $0.isEmpty ? nil : $0 }
-        let objective = OrchestratorObjective(
+        var objective = OrchestratorObjective(
             id: id,
             title: cleanTitle,
             goal: cleanGoal,
             kind: kind,
             state: .open,
             workIDs: orderedWork,
-            mergedWorkIDs: merged,
-            completedWorkIDs: completed,
+            mergedWorkIDs: [],
+            completedWorkIDs: [],
             attemptedSteps: OrchestratorObjective.normalizeList(attemptedSteps, limit: OrchestratorObjective.maxSteps),
             blockers: OrchestratorObjective.normalizeList(blockers, limit: OrchestratorObjective.maxBlockers),
             nextAction: cleanNext,
             note: nil,
             reminded: false,
             reminderID: nil,
+            stoppedByPerson: nil,
             createdAt: now,
             updatedAt: now
         )
+        if let addStep {
+            objective.appendStep(addStep)
+        }
         objectives.append(objective)
+        if let callID {
+            var receipts = objectiveReceipts ?? [:]
+            receipts[Self.receiptKey(callID)] = id
+            if receipts.count > Self.objectiveReceiptLimit {
+                let keep = Set(receipts.sorted { $0.value > $1.value }.prefix(Self.objectiveReceiptLimit).map(\.key))
+                receipts = receipts.filter { keep.contains($0.key) }
+            }
+            objectiveReceipts = receipts
+        }
         return id
     }
 
     /// Updates an existing objective's tracked goal, steps, blockers, next action, or linked work.
-    /// Metadata-only edits do not re-arm a consumed reminder, preventing reminder loops.
+    /// Downgrading a `.fix` objective to `.research` is refused so merge proof cannot be bypassed.
+    /// Metadata-only edits do not re-arm a consumed reminder or lift a Stop All disarm.
     public mutating func updateObjective(
         _ id: Int,
         title: String? = nil,
@@ -247,31 +282,36 @@ extension OrchestratorLead {
         guard objectives[index].state.isOpen else {
             throw OrchestratorRefusal("O\(id) is already \(objectives[index].state.rawValue). Create a new objective for new work.")
         }
-        if reopen, objectives[index].state == .needsYou {
-            objectives[index].state = .open
-            objectives[index].note = nil
+        if let kind, objectives[index].kind == .fix, kind == .research {
+            throw OrchestratorRefusal("Cannot change fix objective O\(id) to research. Finish O\(id) as stopped or needs_you, or create a separate research objective.")
+        }
+        if reopen {
+            if objectives[index].state == .needsYou {
+                objectives[index].state = .open
+                objectives[index].note = nil
+            }
+            objectives[index].stoppedByPerson = nil
             objectives[index].reminded = false
         }
 
         if let linkWork, !linkWork.isEmpty {
             let valid = try validatedWorkLinks(linkWork, forObjective: id)
-            var linkedAnyNew = false
+            var linkedAnyOpen = false
             for wid in valid {
                 if let wIdx = work.firstIndex(where: { $0.id == wid }) {
                     work[wIdx].objectiveID = id
                     if !objectives[index].workIDs.contains(wid) {
                         objectives[index].workIDs.append(wid)
-                        linkedAnyNew = true
-                    }
-                    if work[wIdx].isVerifiedMergedChange, !objectives[index].mergedWorkIDs.contains(wid) {
-                        objectives[index].mergedWorkIDs.append(wid)
-                    }
-                    if work[wIdx].isCompletedNonChange, !objectives[index].completedWorkIDs.contains(wid) {
-                        objectives[index].completedWorkIDs.append(wid)
+                        if work[wIdx].state.isOpen { linkedAnyOpen = true }
                     }
                 }
             }
-            if linkedAnyNew { objectives[index].reminded = false }
+            // Only linking active/open work authorizes fresh follow-through; retroactively linking
+            // already-settled work never earns delivery credit or lifts a Stop All disarm.
+            if linkedAnyOpen {
+                objectives[index].stoppedByPerson = nil
+                objectives[index].reminded = false
+            }
         }
 
         if let title {
@@ -304,8 +344,9 @@ extension OrchestratorLead {
     }
 
     /// Settles an objective as `done`, `stopped`, or `needs_you`.
-    /// A `.fix` objective cannot be marked `.done` without a verified merged change and no open linked work:
-    /// a finished research thread or a closed unmerged pull request alone cannot resolve a fix objective.
+    /// A `.fix` objective cannot be marked `.done` without a verified merged change delivered while
+    /// linked to this objective and with no open linked work: a finished research thread, closed
+    /// unmerged pull request, quarantined Fleet result, or retroactively linked old merge cannot resolve it.
     public mutating func finishObjective(
         _ id: Int,
         _ outcome: OrchestratorObjective.State,
@@ -338,15 +379,13 @@ extension OrchestratorLead {
             }
             switch obj.kind {
             case .fix:
-                let hasMergedFix = !obj.mergedWorkIDs.isEmpty || linked.contains(where: \.isVerifiedMergedChange)
-                guard hasMergedFix else {
-                    throw OrchestratorRefusal("O\(id) is a fix objective and cannot be marked done without a merged change. A finished research thread or closed pull request does not resolve a fix. Dispatch a fix, or finish O\(id) as stopped or needs_you.")
+                guard !obj.mergedWorkIDs.isEmpty else {
+                    throw OrchestratorRefusal("O\(id) is a fix objective and cannot be marked done without a merged change delivered for this objective. A finished research thread, closed pull request, or unrelated prior merge does not resolve a fix. Dispatch a fix, or finish O\(id) as stopped or needs_you.")
                 }
             case .research:
                 let hasCompleted = !obj.completedWorkIDs.isEmpty || !obj.mergedWorkIDs.isEmpty
-                    || linked.contains { $0.state == .done || $0.isVerifiedMergedChange }
                 guard hasCompleted else {
-                    throw OrchestratorRefusal("O\(id) has no completed work yet. Finish a research thread first, or finish O\(id) as stopped or needs_you.")
+                    throw OrchestratorRefusal("O\(id) has no completed work delivered for this objective yet. Finish a research thread first, or finish O\(id) as stopped or needs_you.")
                 }
             }
         }
@@ -354,6 +393,7 @@ extension OrchestratorLead {
         objectives[index].note = cleanNote
         objectives[index].reminded = false
         objectives[index].reminderID = nil
+        objectives[index].stoppedByPerson = nil
         if outcome == .done {
             objectives[index].blockers = []
             objectives[index].nextAction = nil
@@ -380,6 +420,7 @@ extension OrchestratorLead {
         if !objectives[index].workIDs.contains(workID) {
             objectives[index].workIDs.append(workID)
         }
+        objectives[index].stoppedByPerson = nil
         objectives[index].reminded = false
         objectives[index].updatedAt = now
     }
@@ -389,12 +430,17 @@ extension OrchestratorLead {
         step: String? = nil,
         merged: Bool = false,
         completedNonChange: Bool = false,
+        revokeDeliveryCredit: Bool = false,
         rearmReminder: Bool = false,
         at now: Date
     ) {
         guard let oid = self[workID]?.objectiveID, let index = objectiveIndex(oid) else { return }
         if !objectives[index].workIDs.contains(workID) {
             objectives[index].workIDs.append(workID)
+        }
+        if revokeDeliveryCredit {
+            objectives[index].mergedWorkIDs.removeAll { $0 == workID }
+            objectives[index].completedWorkIDs.removeAll { $0 == workID }
         }
         if merged, !objectives[index].mergedWorkIDs.contains(workID) {
             objectives[index].mergedWorkIDs.append(workID)
@@ -405,35 +451,65 @@ extension OrchestratorLead {
         if let step {
             objectives[index].appendStep(step)
         }
-        if rearmReminder && objectives[index].state == .open {
+        if rearmReminder && objectives[index].state == .open && objectives[index].stoppedByPerson != true {
             objectives[index].reminded = false
         }
         objectives[index].updatedAt = now
     }
 
-    mutating func clearObjectiveReminderIDs() {
+    /// Stop All disarms every open objective across unrelated person messages, restarts, and stale ACKs
+    /// until explicit authorized resumption (`resume`, new linked work, or `reopen`).
+    mutating func disarmObjectivesForStop() {
         for i in objectives.indices {
             objectives[i].reminderID = nil
+            if objectives[i].state.isOpen {
+                objectives[i].reminded = true
+                objectives[i].stoppedByPerson = true
+            }
+        }
+    }
+
+    /// Explicit person Resume re-authorizes open objectives stopped by Stop All.
+    mutating func resumeObjectivesAfterStop() {
+        for i in objectives.indices where objectives[i].stoppedByPerson == true {
+            objectives[i].stoppedByPerson = nil
+            if objectives[i].state == .open {
+                objectives[i].reminded = false
+            }
         }
     }
 
     mutating func trimObjectives() {
-        let openWorkObjectives = Set(work.filter(\.state.isOpen).compactMap(\.objectiveID))
-        let settled = objectives.filter { !$0.state.isOpen && !openWorkObjectives.contains($0.id) }
+        let protected = protectedObjectiveIDs()
+        let settled = objectives.filter { !$0.state.isOpen && !protected.contains($0.id) }
         guard settled.count > Self.settledObjectiveLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledObjectiveLimit).map(\.id))
         objectives.removeAll { old.contains($0.id) }
     }
 
-    @discardableResult
-    mutating func clearSettledObjectives() -> Int {
-        let openWorkObjectives = Set(work.filter {
+    /// Settled objectives (`done` or `stopped`) with no pending/open/unheard/review-protected/parked work.
+    public var clearablePastObjectives: [OrchestratorObjective] {
+        let protected = protectedObjectiveIDs()
+        return objectives.filter { !$0.state.isOpen && !protected.contains($0.id) }
+    }
+
+    /// Total clearable history across settled work rows and settled objectives.
+    public var clearablePastCount: Int {
+        clearablePastWork.count + clearablePastObjectives.count
+    }
+
+    /// True when Clear Past Work has at least one settled work row or settled objective to drop.
+    public var hasClearablePastWork: Bool {
+        !clearablePastWork.isEmpty || !clearablePastObjectives.isEmpty
+    }
+
+    private func protectedObjectiveIDs() -> Set<Int> {
+        let unheard = Set(updates.map(\.work))
+        return Set(work.filter {
             $0.state.isOpen || ($0.state == .stopped && $0.detail == Self.stoppedByPerson)
+                || unheard.contains($0.id) || $0.reviewProtected || $0.reviewOperations?.isEmpty == false
+                || $0.needsOutcomeValidation
         }.compactMap(\.objectiveID))
-        let gone = Set(objectives.filter { !$0.state.isOpen && !openWorkObjectives.contains($0.id) }.map(\.id))
-        guard !gone.isEmpty else { return 0 }
-        objectives.removeAll { gone.contains($0.id) }
-        return gone.count
     }
 
     // MARK: Unresolved objective follow-through
@@ -479,7 +555,7 @@ extension OrchestratorLead {
         guard !stopped, updates.isEmpty else { return [] }
         return objectives.indices.filter {
             let obj = objectives[$0]
-            return obj.state == .open && !obj.reminded && !hasActiveWork(for: obj)
+            return obj.state == .open && !obj.reminded && obj.stoppedByPerson != true && !hasActiveWork(for: obj)
         }
     }
 

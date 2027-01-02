@@ -132,7 +132,7 @@ test('objective tooling sends compatible shapes for create, group dispatch, stat
   await tools.get('orchestrator_status').execute('c3', { objective: 1 });
   await tools.get('orchestrator_finish').execute('c4', { objective: 1, outcome: 'done', note: 'Merged in PR #5' });
   assert.deepEqual(calls.map(call => call.request), [
-    { objective: create },
+    { objective: { ...create, callID: 'c1' } },
     { dispatch: { objective: 1, work: [{ title: 'Patch', brief: 'Fix it', objective: 1 }], callID: 'c2' } },
     { status: { objective: 1 } },
     { finish: { objective: 1, outcome: 'done', note: 'Merged in PR #5' } },

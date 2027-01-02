@@ -206,7 +206,7 @@ private struct SidebarItemView: View, Equatable {
                     .contextMenu {
                         if let orchestrator = vm.orchestrator(lead) {
                             Button("Clear Past Work") { vm.clearOrchestratorPastWork(lead) }
-                                .disabled(orchestrator.clearablePastWork.isEmpty)
+                                .disabled(!orchestrator.hasClearablePastWork)
                         }
                     }
             case .row(let row):

@@ -243,6 +243,18 @@ extension OrchestratorLead {
         if let record, remote.matchesOutcome(record, work: item) {
             remote.verifiedLaunch = .init(work[i])
             if let pending, let text = remote.result { updates[pending].text = text }
+            work[i].placement = .fleet(remote)
+            if work[i].isVerifiedMergedChange {
+                let prNumber = work[i].pullRequest?.number ?? 0
+                recordObjectiveWorkEvent(workID: item.id, step: "W\(item.id) verified merged on Fleet (PR #\(prNumber))",
+                                         merged: true, rearmReminder: true, at: now)
+            } else if work[i].isCompletedNonChange {
+                recordObjectiveWorkEvent(workID: item.id, step: "W\(item.id) (\(work[i].kind.rawValue)) verified finished on Fleet",
+                                         completedNonChange: true, rearmReminder: true, at: now)
+            } else {
+                recordObjectiveWorkEvent(workID: item.id, step: "W\(item.id) (\(work[i].kind.rawValue)) verified on Fleet",
+                                         rearmReminder: true, at: now)
+            }
         } else {
             remote.result = nil
             remote.head = nil
@@ -251,8 +263,10 @@ extension OrchestratorLead {
             work[i].set(.failed, reason, at: now)
             work[i].reminded = pending == nil
             if pending != nil { tell(item.id, .failed, reason, at: now) }
+            work[i].placement = .fleet(remote)
+            recordObjectiveWorkEvent(workID: item.id, step: "W\(item.id) failed Fleet verification: \(reason)",
+                                     revokeDeliveryCredit: true, rearmReminder: true, at: now)
         }
-        work[i].placement = .fleet(remote)
     }
 
     /// State, receipt and lead news commit together. A replay after a save or restart cannot recreate
@@ -289,11 +303,20 @@ extension OrchestratorLead {
             remote.head = record.resultBranchFacts?.head
             remote.verifiedLaunch = .init(work[i])
             remote.result = String(text.suffix(OrchestratorUpdate.textLimit))
+            work[i].placement = .fleet(remote)
             work[i].set(work[i].kind == .change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
+            recordObjectiveWorkEvent(workID: id,
+                                     step: "W\(id) (\(work[i].kind.rawValue)) finished on Fleet: \(OrchestratorWork.firstLine(text))",
+                                     completedNonChange: work[i].isCompletedNonChange, rearmReminder: true, at: now)
             tell(id, .finished, text, at: now)
         case .failed, .cancelled:
             let reason = [record.failure ?? record.state.rawValue, record.failureDetail].compactMap { $0 }.joined(separator: ": ")
+            work[i].placement = .fleet(remote)
             work[i].set(.failed, OrchestratorWork.firstLine(reason), at: now)
+            let verb = record.state == .cancelled ? "cancelled" : "failed"
+            recordObjectiveWorkEvent(workID: id,
+                                     step: "W\(id) \(verb) on Fleet: \(OrchestratorWork.firstLine(reason))",
+                                     rearmReminder: true, at: now)
             tell(id, .failed, reason, at: now)
         case .heldRestart:
             remote.uncertain = true
