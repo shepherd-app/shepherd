@@ -27,6 +27,38 @@ struct OrchestratorEvidenceStatusTests {
         func advance(by seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
     }
 
+    private final class ContinuationLatch<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: CheckedContinuation<T, Never>?
+        private var pendingValue: T?
+
+        func wait() async -> T {
+            await withCheckedContinuation { continuation in
+                let immediate: T? = lock.withLock {
+                    if let pendingValue {
+                        self.pendingValue = nil
+                        return pendingValue
+                    }
+                    waiting = continuation
+                    return nil
+                }
+                if let immediate { continuation.resume(returning: immediate) }
+            }
+        }
+
+        func release(_ value: T) {
+            let cont: CheckedContinuation<T, Never>? = lock.withLock {
+                if let waiting {
+                    self.waiting = nil
+                    return waiting
+                }
+                pendingValue = value
+                return nil
+            }
+            cont?.resume(returning: value)
+        }
+    }
+
     private func makeSpace(repoKey: String?) -> Space {
         var space = Space(name: "Project", path: "/tmp/project")
         space.repoKey = repoKey
@@ -36,7 +68,7 @@ struct OrchestratorEvidenceStatusTests {
     private func makeMergedWork(
         space: Space,
         prNumber: Int = 100,
-        baseRefName: String = "nightly",
+        baseRefName: String? = "nightly",
         repoKey: String? = nil
     ) throws -> (OrchestratorLead, OrchestratorWork) {
         var lead = OrchestratorLead()
@@ -60,11 +92,13 @@ struct OrchestratorEvidenceStatusTests {
 
     private func graphQLJSON(
         prNumber: Int = 100,
-        baseRefName: String = "nightly",
+        baseRefName: String? = "nightly",
         mergeCommit: String? = nil,
+        hasNextPage: Bool = false,
         releases: [(tag: String, draft: Bool, commit: String, assets: [String], annotated: Bool)]
     ) -> String {
         let mergeJSON = mergeCommit.map { "{\"oid\":\"\($0)\"}" } ?? "null"
+        let baseJSON = baseRefName.map { "\"\($0)\"" } ?? "null"
         let releaseNodes = releases.map { r in
             let target = r.annotated
                 ? "{\"__typename\":\"Tag\",\"target\":{\"oid\":\"\(r.commit)\"}}"
@@ -75,7 +109,7 @@ struct OrchestratorEvidenceStatusTests {
             """
         }.joined(separator: ",")
         return """
-        {"data":{"repository":{"nameWithOwner":"shepherd-app/shepherd","pullRequest":{"number":\(prNumber),"state":"MERGED","baseRefName":"\(baseRefName)","mergeCommit":\(mergeJSON)},"releases":{"nodes":[\(releaseNodes)]}}}}
+        {"data":{"repository":{"nameWithOwner":"shepherd-app/shepherd","pullRequest":{"number":\(prNumber),"state":"MERGED","baseRefName":\(baseJSON),"mergeCommit":\(mergeJSON)},"releases":{"pageInfo":{"hasNextPage":\(hasNextPage ? "true" : "false")},"nodes":[\(releaseNodes)]}}}}
         """
     }
 
@@ -134,7 +168,6 @@ struct OrchestratorEvidenceStatusTests {
         let log = CallLog()
         let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2))
 
-        // Draft release and RC tag must be ignored; annotated valid non-draft nightly tag is resolved.
         let snapshot = graphQLJSON(
             prNumber: 1647,
             baseRefName: "nightly",
@@ -147,11 +180,9 @@ struct OrchestratorEvidenceStatusTests {
         )
         let runner: ForgeService.Runner = { command in
             log.record(command)
-            if command.arguments.contains("graphql") {
-                return .json(snapshot)
-            }
+            if command.arguments.contains("graphql") { return .json(snapshot) }
             if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
-                return .json(#"{"status":"ahead","behind_by":0}"#)
+                return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
             }
             return ForgeOutput(errors: "unexpected command", status: 1)
         }
@@ -169,7 +200,6 @@ struct OrchestratorEvidenceStatusTests {
         #expect(ev.publication == .published(channel: .nightly, version: "0.0.0-nightly.202701020100", build: nil, tag: "nightly-202701020100"))
         #expect(ev.availability == .available(channel: .nightly, version: "0.0.0-nightly.202701020100", build: "1650"))
         #expect(ev.installed == .verified(host: .init(channel: .nightly, version: "0.0.0-nightly.202701020100", build: "1650")))
-        // Must compare using mergeCommitSHA, never prHeadSHA.
         #expect(log.commands.contains { $0.arguments.contains("repos/shepherd-app/shepherd/compare/\(mergeCommitSHA)...\(releaseNewSHA)") })
         #expect(!log.commands.contains { $0.arguments.joined(separator: " ").contains(prHeadSHA) })
     }
@@ -191,10 +221,10 @@ struct OrchestratorEvidenceStatusTests {
         let runner: ForgeService.Runner = { command in
             if command.arguments.contains("graphql") { return .json(snapshot) }
             if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseOldSHA)") {
-                return .json(#"{"status":"behind","behind_by":4}"#)
+                return .json(#"{"status":"behind","ahead_by":0,"behind_by":4}"#)
             }
             if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
-                return .json(#"{"status":"identical","behind_by":0}"#)
+                return .json(#"{"status":"identical","ahead_by":0,"behind_by":0}"#)
             }
             return ForgeOutput(status: 1)
         }
@@ -222,7 +252,6 @@ struct OrchestratorEvidenceStatusTests {
         let (lead, item) = try makeMergedWork(space: space, prNumber: 1649)
         let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2))
 
-        // Published release is 202701020100, but host runs a *newer* version 202701020500 that is NOT in verified releases.
         let snapshot = graphQLJSON(
             prNumber: 1649,
             baseRefName: "nightly",
@@ -234,7 +263,7 @@ struct OrchestratorEvidenceStatusTests {
         let runner: ForgeService.Runner = { command in
             if command.arguments.contains("graphql") { return .json(snapshot) }
             if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
-                return .json(#"{"status":"ahead","behind_by":0}"#)
+                return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
             }
             return ForgeOutput(status: 1)
         }
@@ -250,7 +279,6 @@ struct OrchestratorEvidenceStatusTests {
         )
 
         #expect(ev.publication == .published(channel: .nightly, version: "0.0.0-nightly.202701020100", build: nil, tag: "nightly-202701020100"))
-        // Never infer containment from newer version/build/date alone!
         #expect(ev.installed == .unknown(host: .init(channel: .nightly, version: "0.0.0-nightly.202701020500", build: "1660")))
         #expect(ev.availability == .unknown)
     }
@@ -271,12 +299,11 @@ struct OrchestratorEvidenceStatusTests {
         let runner: ForgeService.Runner = { command in
             if command.arguments.contains("graphql") { return .json(snapshot) }
             if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
-                return .json(#"{"status":"ahead","behind_by":0}"#)
+                return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
             }
             return ForgeOutput(status: 1)
         }
 
-        // 1. Disk bundle rolled back below running build
         let evRollback = await OrchestratorEvidenceStatus.assemble(
             item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
             runningBuild: "1650", runningVersion: "0.0.0-nightly.202701020100", diskBuild: "1643",
@@ -287,7 +314,6 @@ struct OrchestratorEvidenceStatusTests {
             previousBuild: "1650"
         ))
 
-        // 2. Different device is distinguished from this host
         let evOther = await OrchestratorEvidenceStatus.assemble(
             item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
             runningBuild: "1650", runningVersion: "0.0.0-nightly.202701020100", diskBuild: "1650",
@@ -330,8 +356,6 @@ struct OrchestratorEvidenceStatusTests {
         let log = CallLog()
         let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2), clock: { clock.now })
 
-        // First response: only old release exists (not published yet).
-        // Second response (after TTL): new release exists and contains mergeCommit.
         final class Flag: @unchecked Sendable {
             private let lock = NSLock()
             private var value = false
@@ -346,18 +370,17 @@ struct OrchestratorEvidenceStatusTests {
                 let releases: [(String, Bool, String, [String], Bool)] = isPublished
                     ? [("nightly-202701020100", false, self.releaseNewSHA, ["Shepherd-Nightly.dmg"], false)]
                     : [("nightly-202701011800", false, self.releaseOldSHA, ["Shepherd-Nightly.dmg"], false)]
-                return .json(self.graphQLJSON(prNumber: 1651, mergeCommit: self.mergeCommitSHA, releases: releases))
+                return .json(self.graphQLJSON(prNumber: 1651, mergeCommit: self.mergeCommitSHA, hasNextPage: false, releases: releases))
             }
             if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseOldSHA)") {
-                return .json(#"{"status":"behind","behind_by":2}"#)
+                return .json(#"{"status":"behind","ahead_by":0,"behind_by":2}"#)
             }
             if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
-                return .json(#"{"status":"ahead","behind_by":0}"#)
+                return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
             }
             return ForgeOutput(status: 1)
         }
 
-        // First call fetches GraphQL + compare.
         let ev1 = await OrchestratorEvidenceStatus.assemble(
             item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
             runningBuild: "1643", runningVersion: "0.0.0-nightly.202701011800", diskBuild: "1643",
@@ -367,7 +390,6 @@ struct OrchestratorEvidenceStatusTests {
         let callsAfterFirst = log.commands.count
         #expect(callsAfterFirst == 2)
 
-        // Within TTL (30s): cache hit, zero extra commands.
         clock.advance(by: 30)
         _ = await OrchestratorEvidenceStatus.assemble(
             item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
@@ -376,7 +398,6 @@ struct OrchestratorEvidenceStatusTests {
         )
         #expect(log.commands.count == callsAfterFirst)
 
-        // After TTL expires (stale): refetches and sees the newly published release.
         publishNew.set(true)
         clock.advance(by: 31)
         let ev2 = await OrchestratorEvidenceStatus.assemble(
@@ -388,37 +409,421 @@ struct OrchestratorEvidenceStatusTests {
         #expect(ev2.installed == .verified(host: .init(channel: .nightly, version: "0.0.0-nightly.202701020100", build: "1650")))
     }
 
-    @Test func productionAssemblyTimeoutIsBoundedPreservesUnknownAndDoesNotPoisonCache() async throws {
+    // MARK: - F1: Real caller deadlines with noncooperative continuations, no follow-on/cache pollution, bounded in-flight, skip irrelevant relay
+
+    @Test func f1NoncooperativeRunnerHitsRealDeadlineWithNoFollowOnOrCachePollution() async throws {
         let space = makeSpace(repoKey: shepherdRepo)
         let (lead, item) = try makeMergedWork(space: space, prNumber: 1652)
-        let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .milliseconds(80))
+        let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .milliseconds(60), maxInFlight: 2)
+        let latch = ContinuationLatch<ForgeOutput>()
+        let log = CallLog()
 
-        let slowRunner: ForgeService.Runner = { _ in
-            try? await Task.sleep(for: .seconds(5))
-            return ForgeOutput(status: -2)
+        let noncooperativeRunner: ForgeService.Runner = { command in
+            log.record(command)
+            if command.arguments.contains("graphql") {
+                return await latch.wait()
+            }
+            return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
         }
+
+        let started = ContinuousClock.now
         let evTimedOut = await OrchestratorEvidenceStatus.assemble(
             item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
             runningBuild: "1650", runningVersion: "0.0.0-nightly.202701020100", diskBuild: "1650",
-            runner: slowRunner, lookup: lookup
+            runner: noncooperativeRunner, lookup: lookup
         )
+        let elapsed = ContinuousClock.now - started
+        #expect(elapsed < .milliseconds(500), "real caller deadline must not wait for uncancellable continuation")
         #expect(evTimedOut.publication == .unknown)
         #expect(evTimedOut.installed == .unknown(host: .init(channel: .nightly, version: "0.0.0-nightly.202701020100", build: "1650")))
 
-        // Subsequent healthy call succeeds (timeout did not poison cache).
-        let fastSnapshot = graphQLJSON(
+        // Release the stuck GraphQL continuation AFTER timeout: must issue ZERO follow-on compare calls and NOT pollute cache.
+        let lateSnapshot = graphQLJSON(
             prNumber: 1652,
             mergeCommit: mergeCommitSHA,
-            releases: [(tag: "nightly-202701020100", draft: false, commit: mergeCommitSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false)]
+            releases: [(tag: "nightly-202701020100", draft: false, commit: releaseNewSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false)]
         )
-        let fastRunner: ForgeService.Runner = { _ in .json(fastSnapshot) }
+        latch.release(.json(lateSnapshot))
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(log.commands.count == 1, "must not issue follow-on compare after deadline expired")
+
+        // Subsequent healthy call must fetch fresh (not poisoned) and succeed.
+        let fastLog = CallLog()
+        let fastRunner: ForgeService.Runner = { command in
+            fastLog.record(command)
+            if command.arguments.contains("graphql") { return .json(lateSnapshot) }
+            return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
+        }
         let evRecovered = await OrchestratorEvidenceStatus.assemble(
             item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
             runningBuild: "1650", runningVersion: "0.0.0-nightly.202701020100", diskBuild: "1650",
             runner: fastRunner, lookup: lookup
         )
+        #expect(fastLog.commands.count == 2, "late timed-out snapshot must not have polluted cache")
         #expect(evRecovered.publication == .published(channel: .nightly, version: "0.0.0-nightly.202701020100", build: nil, tag: "nightly-202701020100"))
         #expect(evRecovered.installed == .verified(host: .init(channel: .nightly, version: "0.0.0-nightly.202701020100", build: "1650")))
+    }
+
+    @Test func f1BoundedInFlightCapsStuckLookupsAndRelaysAndSkipsIrrelevantWork() async throws {
+        // 1. Cap stuck lookup in-flight slots
+        let space = makeSpace(repoKey: shepherdRepo)
+        let (lead, item) = try makeMergedWork(space: space, prNumber: 1653)
+        let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .milliseconds(40), maxInFlight: 1)
+        let latch = ContinuationLatch<ForgeOutput>()
+        let calls = CallLog()
+        let stuckRunner: ForgeService.Runner = { command in
+            calls.record(command)
+            return await latch.wait()
+        }
+        _ = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
+            runningBuild: "1650", runningVersion: "0.0.0-nightly.202701020100", diskBuild: "1650",
+            runner: stuckRunner, lookup: lookup
+        )
+        #expect(calls.commands.count == 1)
+        // Second call while slot 1 is still stuck must return immediately without spawning another runner call.
+        let started = ContinuousClock.now
+        let evCapped = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
+            runningBuild: "1650", runningVersion: "0.0.0-nightly.202701020100", diskBuild: "1650",
+            runner: stuckRunner, lookup: lookup
+        )
+        #expect(ContinuousClock.now - started < .milliseconds(100))
+        #expect(evCapped.publication == .unknown)
+        #expect(calls.commands.count == 1, "in-flight cap must prevent unbounded outstanding work")
+        latch.release(ForgeOutput(status: 1))
+
+        // 2. Bounded noncooperative relay
+        let relaySlot = OrchestratorEvidenceStatus.RelaySlot(maxInFlight: 1)
+        let relayLatch = ContinuationLatch<HostUpdateStatus?>()
+        let relayStarted = ContinuousClock.now
+        let r1 = await OrchestratorEvidenceStatus.readBoundedRelay(timeout: .milliseconds(40), slot: relaySlot) {
+            await relayLatch.wait()
+        }
+        #expect(ContinuousClock.now - relayStarted < .milliseconds(300))
+        #expect(r1 == nil)
+        let r2 = await OrchestratorEvidenceStatus.readBoundedRelay(timeout: .milliseconds(40), slot: relaySlot) {
+            Issue.record("must not start second relay while slot is held")
+            return nil
+        }
+        #expect(r2 == nil)
+        relayLatch.release(nil)
+
+        // 3. Skip irrelevant relay for unmerged / feature branch / unrelated / research work
+        var unmergedLead = OrchestratorLead()
+        let t1 = AgentID()
+        let wUnmerged = try unmergedLead.add(.init(title: "Open", brief: "Do", spaceID: space.id), at: now)
+        _ = unmergedLead.claim(wUnmerged, thread: t1, branch: "feat/x", at: now)
+        _ = unmergedLead.started(wUnmerged, thread: t1, model: nil)
+        unmergedLead.turnEnded(t1, text: "PR", pullRequest: .init(
+            number: 5, url: "https://github.com/shepherd-app/shepherd/pull/5",
+            merged: false, head: prHeadSHA, checks: .passed, availability: .open, baseRefName: "nightly"), at: now)
+        #expect(!OrchestratorEvidenceStatus.needsDeliveryLookup(for: try #require(unmergedLead[wUnmerged]), spaces: [space]))
+
+        let (_, featureItem) = try makeMergedWork(space: space, prNumber: 6, baseRefName: "feat/parent")
+        #expect(!OrchestratorEvidenceStatus.needsDeliveryLookup(for: featureItem, spaces: [space]))
+    }
+
+    // MARK: - F2: Exact offered release eligibility and ancestry required before available
+
+    @Test func f2AvailabilityRequiresExactOfferedReleaseEligibilityAndAncestry() async throws {
+        let space = makeSpace(repoKey: shepherdRepo)
+        let (lead, item) = try makeMergedWork(space: space, prNumber: 1654)
+
+        // 1. Unknown publication cannot prove availability even when Sparkle offers an update.
+        let updateOffer = HostUpdateStatus(
+            version: "0.0.0-nightly.202701011800", build: "1643", channel: "nightly",
+            phase: .available, offeredVersion: "0.0.0-nightly.202701020100", canInstall: true
+        )
+        let evUnknownPub = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: updateOffer, edition: .nightly,
+            runningBuild: "1643", runningVersion: "0.0.0-nightly.202701011800", diskBuild: "1643",
+            runner: nil
+        )
+        #expect(evUnknownPub.publication == .unknown)
+        #expect(evUnknownPub.availability == .unknown)
+
+        // 2. Offered release is older and proven NOT to contain mergeCommit -> notAvailable.
+        let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2))
+        let snapshot = graphQLJSON(
+            prNumber: 1654,
+            mergeCommit: mergeCommitSHA,
+            releases: [
+                (tag: "nightly-202701020100", draft: false, commit: releaseNewSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false),
+                (tag: "nightly-202701011800", draft: false, commit: releaseOldSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false),
+            ]
+        )
+        let runner: ForgeService.Runner = { command in
+            if command.arguments.contains("graphql") { return .json(snapshot) }
+            if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseOldSHA)") {
+                return .json(#"{"status":"behind","ahead_by":0,"behind_by":3}"#)
+            }
+            if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
+                return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
+            }
+            return ForgeOutput(status: 1)
+        }
+        let olderOffer = HostUpdateStatus(
+            version: "0.0.0-nightly.202701011200", build: "1640", channel: "nightly",
+            phase: .available, offeredVersion: "0.0.0-nightly.202701011800", canInstall: true
+        )
+        let evOlderOffer = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: olderOffer, edition: .nightly,
+            runningBuild: "1640", runningVersion: "0.0.0-nightly.202701011200", diskBuild: "1640",
+            runner: runner, lookup: lookup
+        )
+        #expect(evOlderOffer.publication == .published(channel: .nightly, version: "0.0.0-nightly.202701020100", build: nil, tag: "nightly-202701020100"))
+        #expect(evOlderOffer.availability == .notAvailable(reason: "offered release does not contain change"))
+
+        // 3. Unrelated/unproven offered version not in verified releases -> unknown.
+        let unrelatedOffer = HostUpdateStatus(
+            version: "0.0.0-nightly.202701011200", build: "1640", channel: "nightly",
+            phase: .available, offeredVersion: "0.0.0-nightly.202701029999", canInstall: true
+        )
+        let evUnrelatedOffer = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: unrelatedOffer, edition: .nightly,
+            runningBuild: "1640", runningVersion: "0.0.0-nightly.202701011200", diskBuild: "1640",
+            runner: runner, lookup: lookup
+        )
+        #expect(evUnrelatedOffer.availability == .unknown)
+    }
+
+    // MARK: - F3: Appcast eligibility (`shepherd-appcast.json`), maintenance ordering/rollback, and missing coverage
+
+    @Test func f3AppcastPolicyIneligibleExcludesReleaseEvenWithDMG() async throws {
+        let space = makeSpace(repoKey: shepherdRepo)
+        let (lead, item) = try makeMergedWork(space: space, prNumber: 1655)
+        let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2))
+
+        let snapshot = graphQLJSON(
+            prNumber: 1655,
+            mergeCommit: mergeCommitSHA,
+            hasNextPage: false,
+            releases: [
+                (tag: "nightly-202701020100", draft: false, commit: releaseNewSHA,
+                 assets: ["Shepherd-Nightly.dmg", "shepherd-appcast.json"], annotated: false),
+            ]
+        )
+        let runner: ForgeService.Runner = { command in
+            if command.arguments.contains("graphql") { return .json(snapshot) }
+            if command.arguments.contains("repos/shepherd-app/shepherd/releases/tags/nightly-202701020100") {
+                return .json(#"{"tag_name":"nightly-202701020100","draft":false,"assets":[{"id":777,"name":"shepherd-appcast.json"}]}"#)
+            }
+            if command.arguments.contains("repos/shepherd-app/shepherd/releases/assets/777") {
+                return .json(#"{"version":1,"tag":"nightly-202701020100","eligible":false}"#)
+            }
+            if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
+                return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
+            }
+            return ForgeOutput(status: 1)
+        }
+
+        let update = HostUpdateStatus(
+            version: "0.0.0-nightly.202701011800", build: "1643", channel: "nightly",
+            phase: .available, offeredVersion: "0.0.0-nightly.202701020100", canInstall: true
+        )
+        let ev = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: update, edition: .nightly,
+            runningBuild: "1643", runningVersion: "0.0.0-nightly.202701011800", diskBuild: "1643",
+            runner: runner, lookup: lookup
+        )
+        // DMG alone is insufficient when shepherd-appcast.json marks eligible: false.
+        #expect(ev.publication == .unknown)
+        #expect(ev.availability == .unknown)
+    }
+
+    @Test func f3MaintenanceOrderingRollbackAndMissingCoverageDoNotClaimNotPublished() async throws {
+        let space = makeSpace(repoKey: shepherdRepo)
+        let (lead, item) = try makeMergedWork(space: space, prNumber: 1656)
+
+        // 1. Newer release by creation does NOT contain mergeCommit, earlier release DOES -> rolledBack (never notPublished).
+        let lookupRollback = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2))
+        let rollbackSnapshot = graphQLJSON(
+            prNumber: 1656,
+            mergeCommit: mergeCommitSHA,
+            hasNextPage: false,
+            releases: [
+                (tag: "nightly-202701020200", draft: false, commit: releaseOldSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false),
+                (tag: "nightly-202701020100", draft: false, commit: releaseNewSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false),
+            ]
+        )
+        let rollbackRunner: ForgeService.Runner = { command in
+            if command.arguments.contains("graphql") { return .json(rollbackSnapshot) }
+            if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseOldSHA)") {
+                return .json(#"{"status":"behind","ahead_by":0,"behind_by":2}"#)
+            }
+            if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
+                return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
+            }
+            return ForgeOutput(status: 1)
+        }
+        let evRollback = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
+            runningBuild: "1650", runningVersion: "0.0.0-nightly.202701020100", diskBuild: "1650",
+            runner: rollbackRunner, lookup: lookupRollback
+        )
+        #expect(evRollback.publication == .rolledBack(
+            channel: .nightly, version: "0.0.0-nightly.202701020100", build: nil,
+            reason: "absent from newer nightly-202701020200"
+        ))
+
+        // 2. Truncated release list (hasNextPage == true) with no match -> unknown (never claim notPublished).
+        let lookupTruncated = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2))
+        let truncatedSnapshot = graphQLJSON(
+            prNumber: 1656,
+            mergeCommit: mergeCommitSHA,
+            hasNextPage: true,
+            releases: [
+                (tag: "nightly-202701020200", draft: false, commit: releaseOldSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false),
+            ]
+        )
+        let truncatedRunner: ForgeService.Runner = { command in
+            if command.arguments.contains("graphql") { return .json(truncatedSnapshot) }
+            return .json(#"{"status":"behind","ahead_by":0,"behind_by":2}"#)
+        }
+        let evTruncated = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
+            runningBuild: "1643", runningVersion: "0.0.0-nightly.202701011800", diskBuild: "1643",
+            runner: truncatedRunner, lookup: lookupTruncated
+        )
+        #expect(evTruncated.publication == .unknown)
+    }
+
+    // MARK: - F4: nil stored base + fetched feature branch never match any channel
+
+    @Test func f4NilStoredBaseWithFetchedFeatureBranchNeverMatchesAnyChannel() async throws {
+        let space = makeSpace(repoKey: shepherdRepo)
+        let (lead, item) = try makeMergedWork(space: space, prNumber: 1657, baseRefName: nil)
+        let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2))
+        let log = CallLog()
+
+        let snapshot = graphQLJSON(
+            prNumber: 1657,
+            baseRefName: "feat/sub-branch",
+            mergeCommit: mergeCommitSHA,
+            releases: [
+                (tag: "nightly-202701020100", draft: false, commit: mergeCommitSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false),
+            ]
+        )
+        let runner: ForgeService.Runner = { command in
+            log.record(command)
+            if command.arguments.contains("graphql") { return .json(snapshot) }
+            Issue.record("must not compare releases for a fetched feature branch")
+            return ForgeOutput(status: 1)
+        }
+        let ev = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .nightly,
+            runningBuild: "1650", runningVersion: "0.0.0-nightly.202701020100", diskBuild: "1650",
+            runner: runner, lookup: lookup
+        )
+        #expect(log.commands.count == 1)
+        #expect(ev.publication == .notApplicable(.nonReleaseBranch("feat/sub-branch")))
+        #expect(ev.availability == .notApplicable(.nonReleaseBranch("feat/sub-branch")))
+        #expect(ev.installed == .notApplicable(.nonReleaseBranch("feat/sub-branch")))
+    }
+
+    // MARK: - F5: Separate running host from GUI/disk/feed (handoff, tagged stable GUI closed, beta carrying stable)
+
+    @Test func f5SeparatesRunningHostFromNewerGUIDuringHandoff() async throws {
+        let space = makeSpace(repoKey: shepherdRepo)
+        let (lead, item) = try makeMergedWork(space: space, prNumber: 1658)
+        let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2))
+
+        let snapshot = graphQLJSON(
+            prNumber: 1658,
+            mergeCommit: mergeCommitSHA,
+            releases: [
+                (tag: "nightly-202701020100", draft: false, commit: releaseNewSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false),
+                (tag: "nightly-202701011800", draft: false, commit: releaseOldSHA, assets: ["Shepherd-Nightly.dmg"], annotated: false),
+            ]
+        )
+        let runner: ForgeService.Runner = { command in
+            if command.arguments.contains("graphql") { return .json(snapshot) }
+            if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseOldSHA)") {
+                return .json(#"{"status":"behind","ahead_by":0,"behind_by":3}"#)
+            }
+            if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
+                return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
+            }
+            return ForgeOutput(status: 1)
+        }
+
+        // GUI is already on newer 202701020100 (#1650) during handoff, while actual running host is still on 202701011800 (#1643).
+        let newerGUI = HostUpdateStatus(
+            version: "0.0.0-nightly.202701020100", build: "1650", channel: "nightly",
+            phase: .upToDate, canInstall: false
+        )
+        let ev = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: newerGUI, edition: .nightly,
+            runningBuild: "1643", runningVersion: "0.0.0-nightly.202701011800", diskBuild: "1650",
+            runner: runner, lookup: lookup
+        )
+        #expect(ev.publication == .published(channel: .nightly, version: "0.0.0-nightly.202701020100", build: nil, tag: "nightly-202701020100"))
+        #expect(ev.installed == .notInstalled(
+            host: .init(channel: .nightly, version: "0.0.0-nightly.202701011800", build: "1643"),
+            expectedVersion: "0.0.0-nightly.202701020100", expectedBuild: nil
+        ))
+        // GUI's upToDate for #1650 must not claim availability for mismatched running host #1643.
+        #expect(ev.availability == .unknown)
+    }
+
+    @Test func f5TaggedStableWithGUIClosedAndBetaFeedCarryingStable() async throws {
+        let space = makeSpace(repoKey: shepherdRepo)
+        let (lead, item) = try makeMergedWork(space: space, prNumber: 1659, baseRefName: "master")
+        let lookup = OrchestratorPublicationLookup(ttl: 60, timeout: .seconds(2))
+
+        let snapshot = graphQLJSON(
+            prNumber: 1659,
+            baseRefName: "master",
+            mergeCommit: mergeCommitSHA,
+            releases: [
+                (tag: "v1.4.2", draft: false, commit: releaseNewSHA, assets: ["Shepherd.dmg"], annotated: false),
+            ]
+        )
+        let runner: ForgeService.Runner = { command in
+            if command.arguments.contains("graphql") { return .json(snapshot) }
+            if command.arguments.contains("repos/shepherd-app/shepherd/compare/\(self.mergeCommitSHA)...\(self.releaseNewSHA)") {
+                return .json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)
+            }
+            return ForgeOutput(status: 1)
+        }
+
+        // 1. Tagged stable binary with GUI closed (hostUpdate == nil)
+        let evClosedGUI = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: nil, edition: .main,
+            runningBuild: "1650", runningVersion: "1.4.2", diskBuild: "1650",
+            runner: runner, lookup: lookup
+        )
+        #expect(evClosedGUI.publication == .published(channel: .stable, version: "1.4.2", build: nil, tag: "v1.4.2"))
+        #expect(evClosedGUI.availability == .unknown)
+        #expect(evClosedGUI.installed == .verified(host: .init(channel: .stable, version: "1.4.2", build: "1650")))
+
+        // 2. Beta feed carrying stable release v1.4.2 (beta is a superset of beta + stable)
+        let betaOffer = HostUpdateStatus(
+            version: "1.4.2-beta.1", build: "1648", channel: "beta",
+            phase: .available, offeredVersion: "1.4.2", canInstall: true
+        )
+        let evBetaFeed = await OrchestratorEvidenceStatus.assemble(
+            item, in: lead, agents: [], spaces: [space], hostUpdate: betaOffer, edition: .main,
+            runningBuild: "1648", runningVersion: "1.4.2-beta.1", diskBuild: "1648",
+            runner: runner, lookup: lookup
+        )
+        #expect(evBetaFeed.availability == .available(channel: .beta, version: "1.4.2", build: nil))
+        #expect(evBetaFeed.installed == .unknown(host: .init(channel: .beta, version: "1.4.2-beta.1", build: "1648")))
+    }
+
+    // MARK: - F6: Missing behind_by or partial compare data cannot prove containment
+
+    @Test func f6PartialCompareDataCannotProveContainment() {
+        #expect(OrchestratorPublicationLookup.parseCompare(.json(#"{"status":"ahead"}"#)) == .unknown)
+        #expect(OrchestratorPublicationLookup.parseCompare(.json(#"{"status":"ahead","ahead_by":2}"#)) == .unknown)
+        #expect(OrchestratorPublicationLookup.parseCompare(.json(#"{"status":"identical"}"#)) == .unknown)
+        #expect(OrchestratorPublicationLookup.parseCompare(.json(#"{"status":"identical","ahead_by":1,"behind_by":0}"#)) == .unknown)
+        #expect(OrchestratorPublicationLookup.parseCompare(.json(#"{"status":"ahead","ahead_by":0,"behind_by":0}"#)) == .unknown)
+        #expect(OrchestratorPublicationLookup.parseCompare(.json(#"{"status":"ahead","ahead_by":1,"behind_by":0}"#)) == .contained)
+        #expect(OrchestratorPublicationLookup.parseCompare(.json(#"{"status":"identical","ahead_by":0,"behind_by":0}"#)) == .contained)
+        #expect(OrchestratorPublicationLookup.parseCompare(.json(#"{"status":"behind","ahead_by":0,"behind_by":2}"#)) == .notContained)
+        #expect(OrchestratorPublicationLookup.parseCompare(.json(#"{"status":"diverged","ahead_by":1,"behind_by":1}"#)) == .notContained)
     }
 
     @Test func devBinaryWithoutBuildOrChannelKeepsInstalledUnknown() throws {

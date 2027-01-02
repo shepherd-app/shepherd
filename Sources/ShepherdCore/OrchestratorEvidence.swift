@@ -25,6 +25,17 @@ public enum OrchestratorReleaseChannel: String, Codable, Hashable, Sendable {
         default: return nil
         }
     }
+
+    /// Whether a host or feed riding `self` can receive or run a release from `releaseChannel`.
+    /// Per `docs/releases.md`, Beta is a superset carrying both beta and stable; Nightly is isolated.
+    public func accepts(_ releaseChannel: OrchestratorReleaseChannel) -> Bool {
+        switch (self, releaseChannel) {
+        case (.nightly, .nightly), (.stable, .stable), (.beta, .beta), (.beta, .stable):
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 /// Trusted delivery observations gathered by the host from existing sources.
@@ -68,10 +79,14 @@ public struct OrchestratorEvidenceDelivery: Equatable, Hashable, Sendable {
 
         public var channel: OrchestratorReleaseChannel
         public var state: State
+        /// Direct appcast-eligibility + ancestry proof for the offered release, when resolved.
+        public var containment: InstalledObservation.Containment?
 
-        public init(channel: OrchestratorReleaseChannel, state: State) {
+        public init(channel: OrchestratorReleaseChannel, state: State,
+                    containment: InstalledObservation.Containment? = nil) {
             self.channel = channel
             self.state = state
+            self.containment = containment
         }
     }
 
@@ -119,15 +134,19 @@ public struct OrchestratorEvidenceDelivery: Equatable, Hashable, Sendable {
     public var projectRepoKey: String?
     /// Canonical repository key that owns the host's publication/availability/installed pipeline.
     public var trackedRepoKey: String
+    /// Base branch observed from a trusted PR lookup when the stored PR lacked `baseRefName`.
+    public var resolvedBaseBranch: String?
     public var publication: PublicationObservation?
     public var availability: AvailabilityObservation?
     public var installed: InstalledObservation?
 
     public init(projectRepoKey: String? = nil, trackedRepoKey: String = Self.shepherdRepoKey,
+                resolvedBaseBranch: String? = nil,
                 publication: PublicationObservation? = nil, availability: AvailabilityObservation? = nil,
                 installed: InstalledObservation? = nil) {
         self.projectRepoKey = projectRepoKey
         self.trackedRepoKey = trackedRepoKey
+        self.resolvedBaseBranch = resolvedBaseBranch
         self.publication = publication
         self.availability = availability
         self.installed = installed
@@ -486,13 +505,14 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
             return (.unknown, .unknown, .unknown(host: hostSummary))
         case .unmerged, .closedUnmerged:
             return (.notPublished, .notAvailable(reason: "not merged"), .notInstalled(host: hostSummary, expectedVersion: nil, expectedBuild: nil))
-        case .confirmed(_, let mergedHead, let baseBranch):
+        case .confirmed(_, let mergedHead, let storedBaseBranch):
+            let effectiveBaseBranch = storedBaseBranch ?? nonEmpty(delivery?.resolvedBaseBranch)
             let expectedChannel: OrchestratorReleaseChannel?
-            if let baseBranch {
-                if let mapped = OrchestratorReleaseChannel(branch: baseBranch) {
+            if let effectiveBaseBranch {
+                if let mapped = OrchestratorReleaseChannel(branch: effectiveBaseBranch) {
                     expectedChannel = mapped
                 } else {
-                    let reason = NotApplicableReason.nonReleaseBranch(baseBranch)
+                    let reason = NotApplicableReason.nonReleaseBranch(effectiveBaseBranch)
                     return (.notApplicable(reason), .notApplicable(reason), .notApplicable(reason))
                 }
             } else {
@@ -568,14 +588,9 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
             if case .published(let channel, _, _, _) = publication { return channel }
             return nil
         }()
-        if let targetChannel, obs.channel != targetChannel {
+        if let targetChannel, !obs.channel.accepts(targetChannel) {
             return .differentChannel(expected: targetChannel, observed: obs.channel)
         }
-
-        let publishedBuild: String? = {
-            if case .published(_, _, let build, _) = publication { return build }
-            return nil
-        }()
 
         switch obs.state {
         case .rolledBack(let version, let build):
@@ -585,36 +600,62 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
         case .unavailable(let reason):
             return .notAvailable(reason: nonEmpty(reason))
         case .available(let version, let build):
-            if let pubInt = parseBuildNumber(publishedBuild), let offeredInt = parseBuildNumber(build), offeredInt < pubInt {
+            // Unknown publication can never prove availability.
+            guard case .published(let pubChannel, let pubVersion, let pubBuild, _) = publication,
+                  obs.channel.accepts(pubChannel) else {
+                return .unknown
+            }
+            let offeredVersion = nonEmpty(version)
+            let offeredBuild = nonEmpty(build)
+            // Direct appcast-eligibility + ancestry proof for the exact offered release wins.
+            if let containment = obs.containment {
+                switch containment {
+                case .proven:
+                    return .available(channel: obs.channel, version: offeredVersion, build: offeredBuild)
+                case .disproven:
+                    return .notAvailable(reason: "offered release does not contain change")
+                case .unknown:
+                    return .unknown
+                }
+            }
+            // Without explicit ancestry proof, require an exact version/build match against the proven release.
+            if let pubInt = parseBuildNumber(pubBuild), let offeredInt = parseBuildNumber(offeredBuild), offeredInt < pubInt {
                 return .notAvailable(reason: "feed offers #\(offeredInt), need #\(pubInt)")
             }
-            return .available(channel: obs.channel, version: nonEmpty(version), build: nonEmpty(build))
+            let versionMatches = pubVersion != nil && offeredVersion != nil && pubVersion == offeredVersion
+            let buildMatches = pubBuild != nil && offeredBuild != nil && pubBuild == offeredBuild
+            let versionConflicts = pubVersion != nil && offeredVersion != nil && pubVersion != offeredVersion
+            let buildConflicts = pubBuild != nil && offeredBuild != nil && pubBuild != offeredBuild
+            if (versionMatches || buildMatches) && !versionConflicts && !buildConflicts {
+                return .available(channel: obs.channel, version: offeredVersion, build: offeredBuild)
+            }
+            return .unknown
         case .upToDate(let version, let build):
             // Up-to-date means the feed offers nothing newer than the running host.
-            // Never infer availability from increasing build numbers alone: require ancestry proof
-            // or an exact version/build match against the published release.
+            // Never infer availability from unknown publication or increasing build numbers alone.
+            guard case .published(let pubChannel, let pubVersion, let pubBuild, _) = publication,
+                  obs.channel.accepts(pubChannel) else {
+                return .unknown
+            }
             let effectiveVersion = nonEmpty(version ?? installed?.version)
             let effectiveBuild = nonEmpty(build ?? installed?.build)
             if case .proven = installed?.containment {
                 return .available(channel: obs.channel, version: effectiveVersion, build: effectiveBuild)
             }
             if case .disproven = installed?.containment {
-                let expected = publishedBuild.map { "#\($0)" } ?? "published release"
+                let expected = pubBuild.map { "#\($0)" } ?? pubVersion ?? "published release"
                 return .notAvailable(reason: "feed does not yet offer \(expected)")
             }
-            if case .published(let pubChannel, let pubVersion, let pubBuild, _) = publication,
-               pubChannel == obs.channel {
-                if let pubVersion, let effectiveVersion, pubVersion == effectiveVersion,
-                   pubBuild == nil || effectiveBuild == nil || pubBuild == effectiveBuild {
+            if let pubVersion, let effectiveVersion, pubVersion == effectiveVersion,
+               pubBuild == nil || effectiveBuild == nil || pubBuild == effectiveBuild {
+                return .available(channel: obs.channel, version: effectiveVersion, build: effectiveBuild)
+            }
+            if let pubInt = parseBuildNumber(pubBuild), let hostInt = parseBuildNumber(effectiveBuild) {
+                if hostInt == pubInt, pubVersion == nil || effectiveVersion == nil || pubVersion == effectiveVersion {
                     return .available(channel: obs.channel, version: effectiveVersion, build: effectiveBuild)
                 }
-                if let pubInt = parseBuildNumber(pubBuild), let hostInt = parseBuildNumber(effectiveBuild) {
-                    if hostInt == pubInt, pubVersion == nil || effectiveVersion == nil || pubVersion == effectiveVersion {
-                        return .available(channel: obs.channel, version: effectiveVersion, build: effectiveBuild)
-                    }
-                    if hostInt < pubInt {
-                        return .notAvailable(reason: "feed does not yet offer #\(pubInt)")
-                    }
+                if hostInt < pubInt {
+                    return .notAvailable(reason: "feed does not yet offer #\(pubInt)")
                 }
             }
             return .unknown
@@ -637,7 +678,7 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
             if case .published(let channel, _, _, _) = publication { return channel }
             return nil
         }()
-        if let targetChannel, obs.channel != targetChannel {
+        if let targetChannel, !obs.channel.accepts(targetChannel) {
             return .differentChannel(expected: targetChannel, host: host)
         }
 
@@ -673,8 +714,8 @@ public struct OrchestratorWorkEvidence: Equatable, Hashable, Sendable {
             if case .disproven = obs.containment {
                 return .notInstalled(host: host, expectedVersion: pubVersion, expectedBuild: pubBuild)
             }
-            // 2. Exact release version + channel match (never infer from increasing build numbers or dates alone).
-            if obs.channel == pubChannel {
+            // 2. Exact release version + compatible channel match (never infer from increasing build numbers or dates alone).
+            if obs.channel.accepts(pubChannel) {
                 if let pubVersion = nonEmpty(pubVersion), let hostVersion = nonEmpty(obs.version),
                    hostVersion == pubVersion,
                    pubBuild == nil || host.build == nil || host.build == pubBuild {

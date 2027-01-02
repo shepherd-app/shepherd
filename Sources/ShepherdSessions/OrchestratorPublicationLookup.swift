@@ -2,16 +2,76 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
+/// Shared lock-protected deadline flag checked before every follow-on request or cache write
+/// so timed-out noncooperative operations never issue extra calls or pollute caches.
+final class OrchestratorDeadlineFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var expired = false
+
+    var isExpired: Bool { lock.withLock { expired } }
+    func expire() { lock.withLock { expired = true } }
+}
+
+private final class OrchestratorDeadlineGate<V: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+    private var continuation: CheckedContinuation<V?, Never>?
+
+    init(_ continuation: CheckedContinuation<V?, Never>) {
+        self.continuation = continuation
+    }
+
+    func finish(_ value: V?) {
+        let target: CheckedContinuation<V?, Never>? = lock.withLock {
+            guard !resumed else { return nil }
+            resumed = true
+            let c = continuation
+            continuation = nil
+            return c
+        }
+        target?.resume(returning: value)
+    }
+}
+
+/// Races an async operation against a real wall-clock deadline without waiting for uncancellable
+/// continuations (unlike `withTaskGroup`, which blocks until every child finishes).
+func raceWithRealDeadline<T: Sendable>(
+    _ duration: Duration,
+    operation: @escaping @Sendable (OrchestratorDeadlineFlag) async -> T
+) async -> T? {
+    let flag = OrchestratorDeadlineFlag()
+    return await withCheckedContinuation { continuation in
+        let gate = OrchestratorDeadlineGate<T>(continuation)
+        let timer = Task.detached(priority: .userInitiated) {
+            try? await Task.sleep(for: duration)
+            flag.expire()
+            gate.finish(nil)
+        }
+        Task.detached(priority: .userInitiated) {
+            let result = await operation(flag)
+            timer.cancel()
+            if flag.isExpired {
+                gate.finish(nil)
+            } else {
+                gate.finish(result)
+            }
+        }
+    }
+}
+
 /// Read-only, bounded, cached trusted publication and ancestry resolver for merged Shepherd PRs.
-/// Uses the existing authorized `ForgeService.Runner` (`gh api graphql` and `gh api repos/.../compare/...`),
-/// runs off main and server queues, never uses PR head as the squash merge SHA, and never infers
-/// containment from increasing build numbers or release dates.
+/// Uses the existing authorized `ForgeService.Runner` (`gh api graphql` and `gh api repos/.../...`),
+/// runs off main and server queues, enforces real caller deadlines, respects `scripts/release.py`
+/// appcast eligibility (`shepherd-appcast.json`), never uses PR head as the squash merge SHA, and
+/// never infers containment from increasing build numbers, release dates, or partial compare data.
 actor OrchestratorPublicationLookup {
     static let shared = OrchestratorPublicationLookup()
 
     struct Resolved: Equatable, Sendable {
+        var resolvedBaseBranch: String?
         var publication: OrchestratorEvidenceDelivery.PublicationObservation?
         var installedContainment: OrchestratorEvidenceDelivery.InstalledObservation.Containment?
+        var offeredContainment: OrchestratorEvidenceDelivery.InstalledObservation.Containment?
     }
 
     struct ReleaseTag: Equatable, Sendable {
@@ -20,17 +80,25 @@ actor OrchestratorPublicationLookup {
         let version: String
         let expectedAsset: String
         let commitOID: String
+        let hasAppcastPolicy: Bool
     }
 
     struct Snapshot: Equatable, Sendable {
         let mergeCommit: String
         let baseRefName: String?
         let releases: [ReleaseTag]
+        let hasNextPage: Bool
     }
 
     enum AncestryResult: Equatable, Sendable {
         case contained
         case notContained
+        case unknown
+    }
+
+    enum EligibilityResult: Equatable, Sendable {
+        case eligible
+        case ineligible
         case unknown
     }
 
@@ -45,18 +113,46 @@ actor OrchestratorPublicationLookup {
         let releaseCommit: String
     }
 
+    private struct EligibilityKey: Hashable {
+        let repo: String
+        let tagName: String
+    }
+
     private let ttl: TimeInterval
     private let timeout: Duration
+    private let maxInFlight: Int
     private let clock: @Sendable () -> Date
+    private var inFlightCount = 0
     private var snapshotCache: [SnapshotKey: (at: Date, snapshot: Snapshot)] = [:]
     private var ancestryCache: [AncestryKey: Bool] = [:]
+    private var eligibilityCache: [EligibilityKey: (at: Date, eligible: Bool)] = [:]
     private static let maxSnapshots = 64
     private static let maxAncestries = 256
+    private static let maxEligibilities = 128
+    private static let maxCandidateChecks = 3
 
-    init(ttl: TimeInterval = ForgeService.ttl, timeout: Duration = .seconds(6), clock: @escaping @Sendable () -> Date = { Date() }) {
+    init(
+        ttl: TimeInterval = ForgeService.ttl,
+        timeout: Duration = .seconds(6),
+        maxInFlight: Int = 4,
+        clock: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.ttl = ttl
         self.timeout = timeout
+        self.maxInFlight = max(1, maxInFlight)
         self.clock = clock
+    }
+
+    var currentInFlightCount: Int { inFlightCount }
+
+    private func tryAcquireSlot() -> Bool {
+        guard inFlightCount < maxInFlight else { return false }
+        inFlightCount += 1
+        return true
+    }
+
+    private func releaseSlot() {
+        inFlightCount = max(0, inFlightCount - 1)
     }
 
     /// Parses a Shepherd release tag according to `scripts/release.py` rules.
@@ -85,133 +181,231 @@ actor OrchestratorPublicationLookup {
         return parts.allSatisfy { !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }
     }
 
-    /// Resolves trusted publication and exact host-version containment for a merged PR, bounded by `timeout`.
-    /// Never throws; unavailable or timed-out lookups return empty results so unknown stays unknown.
-    func resolve(
+    /// Resolves trusted publication and exact host/offered-version containment for a merged PR.
+    /// Enforces a real caller deadline even if `runner` blocks on an uncancellable continuation,
+    /// caps concurrent in-flight work, and prevents follow-on requests or cache writes after timeout.
+    nonisolated func resolve(
         repo: String,
         prNumber: Int,
-        expectedChannel: OrchestratorReleaseChannel?,
+        storedBaseBranch: String?,
         installedChannel: OrchestratorReleaseChannel?,
         installedVersion: String?,
+        offeredChannel: OrchestratorReleaseChannel? = nil,
+        offeredVersion: String? = nil,
         runner: @escaping ForgeService.Runner
     ) async -> Resolved {
         guard ForgeItemRef.isValidRepo(repo), prNumber > 0 else { return Resolved() }
-        let timeoutDuration = timeout
-        return await withTaskGroup(of: Resolved?.self) { group in
-            group.addTask {
-                await self.resolveUnbounded(
-                    repo: repo,
-                    prNumber: prNumber,
-                    expectedChannel: expectedChannel,
-                    installedChannel: installedChannel,
-                    installedVersion: installedVersion,
-                    runner: runner
-                )
-            }
-            group.addTask {
-                try? await Task.sleep(for: timeoutDuration)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? Resolved()
+        guard await tryAcquireSlot() else { return Resolved() }
+        let timeoutDuration = await timeout
+        let result = await raceWithRealDeadline(timeoutDuration) { flag in
+            defer { Task { await self.releaseSlot() } }
+            return await self.resolveBounded(
+                repo: repo,
+                prNumber: prNumber,
+                storedBaseBranch: storedBaseBranch,
+                installedChannel: installedChannel,
+                installedVersion: installedVersion,
+                offeredChannel: offeredChannel,
+                offeredVersion: offeredVersion,
+                runner: runner,
+                deadline: flag
+            )
         }
+        return result ?? Resolved()
     }
 
-    private func resolveUnbounded(
+    private func resolveBounded(
         repo: String,
         prNumber: Int,
-        expectedChannel: OrchestratorReleaseChannel?,
+        storedBaseBranch: String?,
         installedChannel: OrchestratorReleaseChannel?,
         installedVersion: String?,
-        runner: @escaping ForgeService.Runner
+        offeredChannel: OrchestratorReleaseChannel?,
+        offeredVersion: String?,
+        runner: @escaping ForgeService.Runner,
+        deadline: OrchestratorDeadlineFlag
     ) async -> Resolved {
-        guard let snapshot = await fetchSnapshot(repo: repo, prNumber: prNumber, runner: runner) else {
+        guard !deadline.isExpired else { return Resolved() }
+        guard let snapshot = await fetchSnapshot(repo: repo, prNumber: prNumber, runner: runner, deadline: deadline) else {
             return Resolved()
         }
+        guard !deadline.isExpired else { return Resolved() }
 
-        let targetChannel = expectedChannel ?? OrchestratorReleaseChannel(branch: snapshot.baseRefName)
-        let matchingReleases = snapshot.releases.filter { release in
-            guard let targetChannel else { return true }
-            return release.channel == targetChannel
+        // F4: If stored base was nil and fetched base is a non-release/feature branch, never match any channel.
+        let effectiveBase = Self.nonEmpty(storedBaseBranch) ?? snapshot.baseRefName
+        guard let effectiveBase else {
+            return Resolved()
+        }
+        guard let targetChannel = OrchestratorReleaseChannel(branch: effectiveBase) else {
+            return Resolved(resolvedBaseBranch: effectiveBase)
         }
 
-        var checkedContainment: [String: AncestryResult] = [:]
+        let matchingReleases = snapshot.releases.filter { $0.channel == targetChannel }
+        var checkedAncestry: [String: AncestryResult] = [:]
+        var checkedEligibility: [String: EligibilityResult] = [:]
 
-        // 1. Check the host's exact running (channel, version) release if it exists among published non-draft releases.
+        func eligibility(of release: ReleaseTag) async -> EligibilityResult {
+            if let existing = checkedEligibility[release.tagName] { return existing }
+            let result = await verifyAppcastEligibility(repo: repo, release: release, runner: runner, deadline: deadline)
+            checkedEligibility[release.tagName] = result
+            return result
+        }
+
+        func ancestry(of release: ReleaseTag) async -> AncestryResult {
+            if let existing = checkedAncestry[release.tagName] { return existing }
+            let result = await checkAncestry(repo: repo, mergeCommit: snapshot.mergeCommit,
+                                             releaseCommit: release.commitOID, runner: runner, deadline: deadline)
+            checkedAncestry[release.tagName] = result
+            return result
+        }
+
+        // 1. Check the host's exact running (channel, version) release if compatible with targetChannel.
         var installedContainment: OrchestratorEvidenceDelivery.InstalledObservation.Containment?
         var hostMatchedRelease: ReleaseTag?
-        if let installedChannel, let installedVersion = Self.nonEmpty(installedVersion) {
-            let compatible = targetChannel == nil
-                || installedChannel == targetChannel
-                || (installedChannel == .beta && targetChannel == .stable)
-            if compatible {
-                if let exact = snapshot.releases.first(where: { $0.channel == installedChannel && $0.version == installedVersion }) {
-                    hostMatchedRelease = exact
-                    let result = await checkAncestry(repo: repo, mergeCommit: snapshot.mergeCommit,
-                                                     releaseCommit: exact.commitOID, runner: runner)
-                    checkedContainment[exact.tagName] = result
-                    switch result {
-                    case .contained: installedContainment = .proven(tag: exact.tagName)
-                    case .notContained: installedContainment = .disproven(tag: exact.tagName)
-                    case .unknown: installedContainment = .unknown
-                    }
-                } else {
-                    // Running version is not a verified published non-draft release in the snapshot:
-                    // never infer containment from newer version numbers or dates alone.
-                    installedContainment = .unknown
+        if let installedChannel, installedChannel.accepts(targetChannel),
+           let installedVersion = Self.nonEmpty(installedVersion) {
+            if let exact = snapshot.releases.first(where: { installedChannel.accepts($0.channel) && $0.version == installedVersion }) {
+                hostMatchedRelease = exact
+                let anc = await ancestry(of: exact)
+                guard !deadline.isExpired else { return Resolved() }
+                switch anc {
+                case .contained: installedContainment = .proven(tag: exact.tagName)
+                case .notContained: installedContainment = .disproven(tag: exact.tagName)
+                case .unknown: installedContainment = .unknown
                 }
+            } else {
+                installedContainment = .unknown
             }
         }
 
-        // 2. Determine publication status on the target channel using ancestry proof against mergeCommit.
-        // If the host's exact release on the target channel already proved containment, reuse it without an extra API call.
-        if let hostMatchedRelease,
-           checkedContainment[hostMatchedRelease.tagName] == .contained,
-           targetChannel == nil || hostMatchedRelease.channel == targetChannel {
-            let pub = OrchestratorEvidenceDelivery.PublicationObservation(
-                channel: hostMatchedRelease.channel,
+        // 2. Check the exact offered release (F2) for appcast eligibility AND ancestry containment.
+        var offeredContainment: OrchestratorEvidenceDelivery.InstalledObservation.Containment?
+        if let offeredChannel, offeredChannel.accepts(targetChannel),
+           let offeredVersion = Self.nonEmpty(offeredVersion) {
+            if let exactOffer = snapshot.releases.first(where: { offeredChannel.accepts($0.channel) && $0.version == offeredVersion }) {
+                let elig = await eligibility(of: exactOffer)
+                guard !deadline.isExpired else { return Resolved() }
+                switch elig {
+                case .eligible:
+                    let anc = await ancestry(of: exactOffer)
+                    guard !deadline.isExpired else { return Resolved() }
+                    switch anc {
+                    case .contained: offeredContainment = .proven(tag: exactOffer.tagName)
+                    case .notContained: offeredContainment = .disproven(tag: exactOffer.tagName)
+                    case .unknown: offeredContainment = .unknown
+                    }
+                case .ineligible:
+                    offeredContainment = .disproven(tag: exactOffer.tagName)
+                case .unknown:
+                    offeredContainment = .unknown
+                }
+            } else {
+                offeredContainment = .unknown
+            }
+        }
+
+        // 3. Determine publication on targetChannel respecting appcast eligibility, maintenance ordering, rollback, and coverage (F3).
+        var newestEligible: (release: ReleaseTag, ancestry: AncestryResult)?
+        var firstContainedEligible: ReleaseTag?
+        var anyInconclusive = false
+        var eligibleCountChecked = 0
+        var totalMatchingVisited = 0
+
+        for release in matchingReleases.prefix(Self.maxCandidateChecks) {
+            guard !deadline.isExpired else { return Resolved() }
+            totalMatchingVisited += 1
+            let elig = await eligibility(of: release)
+            guard !deadline.isExpired else { return Resolved() }
+            switch elig {
+            case .ineligible:
+                continue
+            case .unknown:
+                anyInconclusive = true
+                continue
+            case .eligible:
+                eligibleCountChecked += 1
+                let anc = await ancestry(of: release)
+                guard !deadline.isExpired else { return Resolved() }
+                if newestEligible == nil {
+                    newestEligible = (release, anc)
+                }
+                switch anc {
+                case .contained:
+                    if firstContainedEligible == nil { firstContainedEligible = release }
+                case .notContained:
+                    break
+                case .unknown:
+                    anyInconclusive = true
+                }
+                // Stop early if the newest eligible release itself contains mergeCommit.
+                if newestEligible?.ancestry == .contained { break }
+            }
+        }
+
+        let publication: OrchestratorEvidenceDelivery.PublicationObservation?
+        if let newest = newestEligible, newest.ancestry == .contained {
+            publication = .init(
+                channel: newest.release.channel,
                 mergeCommit: snapshot.mergeCommit,
-                state: .published(version: hostMatchedRelease.version, build: nil, tag: hostMatchedRelease.tagName, draft: false)
+                state: .published(version: newest.release.version, build: nil, tag: newest.release.tagName, draft: false)
             )
-            return Resolved(publication: pub, installedContainment: installedContainment)
-        }
-
-        guard let newest = matchingReleases.first else {
-            return Resolved(publication: nil, installedContainment: installedContainment)
-        }
-
-        let newestResult: AncestryResult
-        if let already = checkedContainment[newest.tagName] {
-            newestResult = already
-        } else {
-            newestResult = await checkAncestry(repo: repo, mergeCommit: snapshot.mergeCommit,
-                                               releaseCommit: newest.commitOID, runner: runner)
-        }
-
-        switch newestResult {
-        case .contained:
-            let pub = OrchestratorEvidenceDelivery.PublicationObservation(
-                channel: newest.channel,
+        } else if let earlier = firstContainedEligible, let newest = newestEligible, newest.ancestry == .notContained {
+            // An earlier eligible release contained the commit, but a newer eligible release on the same channel does not (rollback / maintenance branch ordering).
+            publication = .init(
+                channel: earlier.channel,
                 mergeCommit: snapshot.mergeCommit,
-                state: .published(version: newest.version, build: nil, tag: newest.tagName, draft: false)
+                state: .rolledBack(version: earlier.version, build: nil, reason: "absent from newer \(newest.release.tagName)")
             )
-            return Resolved(publication: pub, installedContainment: installedContainment)
-        case .notContained:
-            let pub = OrchestratorEvidenceDelivery.PublicationObservation(
-                channel: newest.channel,
+        } else if let hostMatchedRelease,
+                  hostMatchedRelease.channel == targetChannel,
+                  checkedAncestry[hostMatchedRelease.tagName] == .contained,
+                  await eligibility(of: hostMatchedRelease) == .eligible {
+            guard !deadline.isExpired else { return Resolved() }
+            if let newest = newestEligible, newest.ancestry == .notContained {
+                publication = .init(
+                    channel: hostMatchedRelease.channel,
+                    mergeCommit: snapshot.mergeCommit,
+                    state: .rolledBack(version: hostMatchedRelease.version, build: nil, reason: "absent from newer \(newest.release.tagName)")
+                )
+            } else {
+                publication = .init(
+                    channel: hostMatchedRelease.channel,
+                    mergeCommit: snapshot.mergeCommit,
+                    state: .published(version: hostMatchedRelease.version, build: nil, tag: hostMatchedRelease.tagName, draft: false)
+                )
+            }
+        } else if !snapshot.hasNextPage,
+                  !anyInconclusive,
+                  totalMatchingVisited == matchingReleases.count,
+                  eligibleCountChecked > 0 {
+            // Complete non-truncated release list, every eligible release checked and proven not to contain mergeCommit.
+            publication = .init(
+                channel: targetChannel,
                 mergeCommit: snapshot.mergeCommit,
                 state: .notPublished
             )
-            return Resolved(publication: pub, installedContainment: installedContainment)
-        case .unknown:
-            return Resolved(publication: nil, installedContainment: installedContainment)
+        } else {
+            // Missing coverage, truncated release window, or inconclusive checks: prefer unknown.
+            publication = nil
         }
+
+        return Resolved(
+            resolvedBaseBranch: effectiveBase,
+            publication: publication,
+            installedContainment: installedContainment,
+            offeredContainment: offeredContainment
+        )
     }
 
     // MARK: - GraphQL snapshot (PR mergeCommit + recent non-draft releases)
 
-    private func fetchSnapshot(repo: String, prNumber: Int, runner: @escaping ForgeService.Runner) async -> Snapshot? {
+    private func fetchSnapshot(
+        repo: String,
+        prNumber: Int,
+        runner: @escaping ForgeService.Runner,
+        deadline: OrchestratorDeadlineFlag
+    ) async -> Snapshot? {
+        guard !deadline.isExpired else { return nil }
         let key = SnapshotKey(repo: repo.lowercased(), prNumber: prNumber)
         let now = clock()
         if let cached = snapshotCache[key], now.timeIntervalSince(cached.at) < ttl {
@@ -223,6 +417,7 @@ actor OrchestratorPublicationLookup {
         guard parts.count == 2 else { return nil }
         let command = Self.snapshotCommand(owner: parts[0], name: parts[1], prNumber: prNumber)
         let output = await runner(command)
+        guard !deadline.isExpired else { return nil }
         guard let snapshot = Self.parseSnapshot(output, expectedRepo: repo, expectedNumber: prNumber) else {
             return nil
         }
@@ -246,6 +441,7 @@ actor OrchestratorPublicationLookup {
               mergeCommit { oid }
             }
             releases(first:12, orderBy:{field:CREATED_AT, direction:DESC}) {
+              pageInfo { hasNextPage }
               nodes {
                 tagName
                 isDraft
@@ -290,7 +486,11 @@ actor OrchestratorPublicationLookup {
             var mergeCommit: Commit?
         }
         struct Commit: Decodable { var oid: String }
-        struct Releases: Decodable { var nodes: [ReleaseNode] }
+        struct PageInfo: Decodable { var hasNextPage: Bool? }
+        struct Releases: Decodable {
+            var pageInfo: PageInfo?
+            var nodes: [ReleaseNode]
+        }
         struct ReleaseNode: Decodable {
             var tagName: String
             var isDraft: Bool
@@ -334,28 +534,134 @@ actor OrchestratorPublicationLookup {
                 channel: parsed.channel,
                 version: parsed.version,
                 expectedAsset: parsed.expectedAsset,
-                commitOID: commitOID
+                commitOID: commitOID,
+                hasAppcastPolicy: assetNames.contains("shepherd-appcast.json")
             )
         }
 
-        return Snapshot(mergeCommit: mergeCommit, baseRefName: nonEmpty(pr.baseRefName), releases: releases)
+        // If pageInfo is absent, conservatively treat coverage as incomplete (hasNextPage = true).
+        let hasNextPage = repo.releases?.pageInfo?.hasNextPage ?? true
+        return Snapshot(mergeCommit: mergeCommit, baseRefName: nonEmpty(pr.baseRefName),
+                        releases: releases, hasNextPage: hasNextPage)
     }
 
-    // MARK: - Trusted repository ancestry via GitHub compare API
+    // MARK: - Appcast eligibility (`shepherd-appcast.json` per `scripts/release.py`)
+
+    private func verifyAppcastEligibility(
+        repo: String,
+        release: ReleaseTag,
+        runner: @escaping ForgeService.Runner,
+        deadline: OrchestratorDeadlineFlag
+    ) async -> EligibilityResult {
+        // Unmarked historical release without `shepherd-appcast.json`: eligible when DMG is present.
+        guard release.hasAppcastPolicy else { return .eligible }
+        guard !deadline.isExpired else { return .unknown }
+
+        let key = EligibilityKey(repo: repo.lowercased(), tagName: release.tagName)
+        let now = clock()
+        if let cached = eligibilityCache[key], now.timeIntervalSince(cached.at) < ttl {
+            return cached.eligible ? .eligible : .ineligible
+        }
+        eligibilityCache.removeValue(forKey: key)
+
+        let tagOutput = await runner(Self.releaseByTagCommand(repo: repo, tag: release.tagName))
+        guard !deadline.isExpired else { return .unknown }
+        guard let assetID = Self.parsePolicyAssetID(tagOutput, expectedTag: release.tagName) else {
+            return .unknown
+        }
+
+        let policyOutput = await runner(Self.releaseAssetCommand(repo: repo, assetID: assetID))
+        guard !deadline.isExpired else { return .unknown }
+        let result = Self.parseAppcastPolicy(policyOutput, expectedTag: release.tagName)
+        switch result {
+        case .eligible:
+            storeEligibility(key, at: now, eligible: true)
+        case .ineligible:
+            storeEligibility(key, at: now, eligible: false)
+        case .unknown:
+            break
+        }
+        return result
+    }
+
+    private func storeEligibility(_ key: EligibilityKey, at now: Date, eligible: Bool) {
+        if eligibilityCache.count >= Self.maxEligibilities,
+           let oldest = eligibilityCache.min(by: { $0.value.at < $1.value.at })?.key {
+            eligibilityCache.removeValue(forKey: oldest)
+        }
+        eligibilityCache[key] = (now, eligible)
+    }
+
+    static func releaseByTagCommand(repo: String, tag: String) -> ForgeCommand {
+        ForgeCommand(["gh", "api", "--hostname", "github.com", "repos/\(repo)/releases/tags/\(tag)"])
+    }
+
+    static func releaseAssetCommand(repo: String, assetID: Int) -> ForgeCommand {
+        ForgeCommand([
+            "gh", "api", "--hostname", "github.com",
+            "-H", "Accept: application/octet-stream",
+            "repos/\(repo)/releases/assets/\(assetID)",
+        ])
+    }
+
+    private struct RESTRelease: Decodable {
+        var tag_name: String?
+        var draft: Bool?
+        struct Asset: Decodable {
+            var id: Int?
+            var name: String?
+        }
+        var assets: [Asset]?
+    }
+
+    static func parsePolicyAssetID(_ output: ForgeOutput, expectedTag: String) -> Int? {
+        guard output.status == 0,
+              let release = try? JSONDecoder().decode(RESTRelease.self, from: output.output),
+              release.draft == false,
+              release.tag_name == expectedTag,
+              let asset = release.assets?.first(where: { $0.name == "shepherd-appcast.json" }),
+              let id = asset.id, id > 0 else {
+            return nil
+        }
+        return id
+    }
+
+    private struct AppcastPolicy: Decodable {
+        var version: Int?
+        var tag: String?
+        var eligible: Bool?
+    }
+
+    /// Validates `shepherd-appcast.json` matching `scripts/release.py` (`version == 1`, exact `tag`, boolean `eligible`).
+    static func parseAppcastPolicy(_ output: ForgeOutput, expectedTag: String) -> EligibilityResult {
+        guard output.status == 0,
+              let policy = try? JSONDecoder().decode(AppcastPolicy.self, from: output.output),
+              policy.version == 1,
+              policy.tag == expectedTag,
+              let eligible = policy.eligible else {
+            return .unknown
+        }
+        return eligible ? .eligible : .ineligible
+    }
+
+    // MARK: - Trusted repository ancestry via GitHub compare API (F6)
 
     private func checkAncestry(
         repo: String,
         mergeCommit: String,
         releaseCommit: String,
-        runner: @escaping ForgeService.Runner
+        runner: @escaping ForgeService.Runner,
+        deadline: OrchestratorDeadlineFlag
     ) async -> AncestryResult {
         if mergeCommit == releaseCommit { return .contained }
+        guard !deadline.isExpired else { return .unknown }
         let key = AncestryKey(repo: repo.lowercased(), mergeCommit: mergeCommit, releaseCommit: releaseCommit)
         if let cached = ancestryCache[key] {
             return cached ? .contained : .notContained
         }
         let command = Self.compareCommand(repo: repo, base: mergeCommit, head: releaseCommit)
         let output = await runner(command)
+        guard !deadline.isExpired else { return .unknown }
         let result = Self.parseCompare(output)
         switch result {
         case .contained:
@@ -383,19 +689,24 @@ actor OrchestratorPublicationLookup {
     }
 
     private struct CompareAnswer: Decodable {
-        var status: String
+        var status: String?
+        var ahead_by: Int?
         var behind_by: Int?
     }
 
+    /// Strict compare parser (F6): missing `behind_by`, missing `ahead_by`, or partial/contradictory data
+    /// can never prove containment and stays `.unknown`.
     static func parseCompare(_ output: ForgeOutput) -> AncestryResult {
         guard output.status == 0,
-              let answer = try? JSONDecoder().decode(CompareAnswer.self, from: output.output) else {
+              let answer = try? JSONDecoder().decode(CompareAnswer.self, from: output.output),
+              let status = answer.status?.lowercased(),
+              let behind = answer.behind_by,
+              let ahead = answer.ahead_by,
+              behind >= 0, ahead >= 0 else {
             return .unknown
         }
-        let status = answer.status.lowercased()
-        let behind = answer.behind_by ?? 0
-        if status == "identical" { return .contained }
-        if status == "ahead" && behind == 0 { return .contained }
+        if status == "identical" && behind == 0 && ahead == 0 { return .contained }
+        if status == "ahead" && behind == 0 && ahead > 0 { return .contained }
         if status == "behind" || status == "diverged" || behind > 0 { return .notContained }
         return .unknown
     }
