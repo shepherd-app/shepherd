@@ -493,9 +493,16 @@ struct FleetCredentialsSyncTests {
         secA.set(service: claudeSvcA, account: "unknown", #"{"claudeAiOauth":{"accessToken":"sk-ant-a1","refreshToken":"sk-ant-r1"}}"#)
         secA.set(service: "gemini", account: "antigravity-unified", "go-keyring-base64:ZmFrZS1hZ3ktMQ==")
         a.server.settingsChanged(.harnessAccounts)
-        try await eventually("Mac mini to receive Claude subscription and Antigravity sign-in") {
-            secB.get(service: claudeSvcB, account: "unknown")?.contains("sk-ant-r1") == true
+        try await eventually("Mac mini to receive Claude intent and Antigravity sign-in") {
+            try await b.read().sync?.notice == FleetClaudeIssue.signIn.rawValue
                 && secB.get(service: "gemini", account: "antigravity-unified") == "go-keyring-base64:ZmFrZS1hZ3ktMQ=="
+        }
+
+        #expect(secB.get(service: claudeSvcB, account: "unknown") == nil)
+        secB.set(service: claudeSvcB, account: "unknown", secA.get(service: claudeSvcA, account: "unknown"))
+        b.server.settingsChanged(.harnessAccounts)
+        try await eventually("local sign-in resolves the pending action") {
+            try await b.read().sync?.notice != FleetClaudeIssue.signIn.rawValue
         }
 
         // Rotation caught immediately at launch fence without waiting for settingsChanged.
@@ -503,11 +510,17 @@ struct FleetCredentialsSyncTests {
         await b.server.fleetCredentialFence()
         #expect(secB.get(service: "gemini", account: "antigravity-unified") == "go-keyring-base64:ZmFrZS1hZ3ktMg==")
 
-        // Sign-out clears peer Keychain entry.
-        secA.set(service: claudeSvcA, account: "unknown", nil)
-        a.server.settingsChanged(.harnessAccounts)
-        try await eventually("Mac mini to clear Claude subscription") {
-            secB.get(service: claudeSvcB, account: "unknown") == nil
+        // A successful logout requests local confirmation on the peer.
+        let support = a.server.pi.home.deletingLastPathComponent()
+        let entry = try #require(FleetSecurityKeychainEntry.defaults(supportDirectory: support).first { $0.service == claudeSvcA })
+        try FleetClaudeAuth(entry: entry, keychain: secA,
+                            exclusions: support.appendingPathComponent("fleet/credentials-excluded.json")).logout {
+            secA.set(service: claudeSvcA, account: "unknown", nil)
         }
+        a.server.settingsChanged(.harnessAccounts)
+        try await eventually("Mac mini to report the pending sign-out") {
+            try await b.read().sync?.notice == FleetClaudeIssue.signOut.rawValue
+        }
+        #expect(secB.get(service: claudeSvcB, account: "unknown") != nil)
     }
 }
