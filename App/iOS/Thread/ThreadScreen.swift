@@ -442,6 +442,26 @@ extension Binding {
     }
 }
 
+/// iPhone Duo open: the side pane takes half of a full-width thread, and as it gives it back iOS 27's lazy stack can leave a
+/// reader who scrolled up past every row it placed, drawing nothing. Their turn is put back once the width has settled
+/// (`ThreadTailGuard` repairs a following view only).
+private struct TurnKeptThroughPane: ViewModifier {
+    let proxy: ScrollViewProxy
+    let presentation: ComposerPresentation
+    @Environment(MobileNavigator.self) private var navigator
+    @Environment(\.threadDetailActive) private var active
+
+    func body(content: Content) -> some View {
+        content.onChange(of: navigator.sidePane.isOpen) { _, open in
+            guard !open, navigator.hingeClosed == false, active, !presentation.follows, let turn = presentation.visibleTurn else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: MobileLayout.tailHoldWait)
+                if !presentation.follows { proxy.scrollTo(turn, anchor: .top) }
+            }
+        }
+    }
+}
+
 /// The scrolling turns. It lists the store's stable rows (`listRows`: the streaming reply as a shell), so a streamed chunk
 /// redraws only the live row's own view, which reads the reply (`LiveTurnRow`) — as on the Mac. The context sheet's Largest
 /// and Show summary bring an entry into view here.
@@ -612,6 +632,7 @@ struct ThreadTranscript: View {
                 }
                 loadVisibleHistory()
             }
+            .modifier(TurnKeptThroughPane(proxy: proxy, presentation: presentation))
             // A reused view (the design pane's chat has no identity of its own) shows another thread, which mounts as a new transcript does.
             .onChange(of: ref) { _, _ in
                 tailPin.reset()

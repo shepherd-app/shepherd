@@ -1,16 +1,23 @@
 import Foundation
 import UIKit
+import SwiftUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
 // The open iPhone Duo's thread on a branch behind its base, the sidebar hidden: it has the whole width, and the side pane's button
 // floats the details card. Run posed (`run-simulator.sh -f open`); on an iPad the same screens show the docked card.
-// `-open` presses the button and `-shut` presses it twice, checking the thread kept its scroll view and draft.
+// `-open` presses the button and `-shut` presses it twice, checking the thread kept its scroll view and draft. `-long` is a
+// thread that scrolls and `-sidebar` keeps the sidebar (half open, `-f book`, the thread's narrow half); `DetailsInspectorFlows`
+// taps through both.
 extension FixtureCatalog {
     static var duoInspector: [FixtureScreen] {
         let ref = FixtureData.ref(FixtureData.preview)
-        return [false, true].flatMap { changed in
+        let tapped = [("long", NavigationSplitViewVisibility.detailOnly), ("sidebar", .all)].map { name, columns in
+            FixtureScreen(name: "duo-inspector-\(name)", hosts: DuoInspectorFixture.hosts(changed: true, over: DuoInspectorFixture.long()),
+                          routes: [.thread(ref)], prepare: { app in app.navigator.padColumns = columns })
+        }
+        return tapped + [false, true].flatMap { changed in
             [0, 1, 2].map { presses in
                 let name = "duo-inspector\(changed ? "-changes" : "")\(["", "-open", "-shut"][presses])"
                 return FixtureScreen(name: name, hosts: DuoInspectorFixture.hosts(changed: changed), routes: [.thread(ref)],
@@ -25,8 +32,16 @@ extension FixtureCatalog {
 enum DuoInspectorFixture {
     static let draft = "Also check the empty state"
 
-    nonisolated static func hosts(changed: Bool) -> [FixtureHostData] {
-        var hosts = FixtureData.hosts()
+    /// The long thread, on a host that also answers for the Changes the card opens.
+    static func long() -> [FixtureHostData] {
+        var hosts = TailFixture.hosts()
+        let (thread, changes) = (hosts[0].reply, ReviewFixture.hosts()[0].reply)
+        hosts[0].reply = { request in changes?(request) ?? thread?(request) }
+        return hosts
+    }
+
+    static func hosts(changed: Bool, over base: [FixtureHostData] = FixtureData.hosts()) -> [FixtureHostData] {
+        var hosts = base
         if let index = hosts[0].state.agents.firstIndex(where: { $0.id == FixtureData.preview }) {
             hosts[0].state.agents[index].worktreeBranch = nil
             hosts[0].state.agents[index].worktreeBase = "origin/nightly"
