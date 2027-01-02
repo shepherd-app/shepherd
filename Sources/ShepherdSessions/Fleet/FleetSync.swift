@@ -536,8 +536,10 @@ final class FleetSync: @unchecked Sendable {
     /// Reads this Mac's sign-ins now: a rewrite pi made that the watcher's debounce hasn't reached is an op at once.
     private func scanCredentials() {
         guard started, !stopped else { return }
+        let previous = materializer.claudeIssue
         let emitted = materializer.scan(name: name(), credentialsOnly: true)
         if !emitted.isEmpty { pumpAll() }
+        if previous != materializer.claudeIssue { onChange?() }
     }
 
     /// Before pi starts: an OAuth refresh token rotates, so a pi started with a token another Mac has already
@@ -712,7 +714,9 @@ final class FleetSync: @unchecked Sendable {
         }
         let now = clock().timeIntervalSince1970 * 1000
         let text = notice.flatMap { now - $0.at < Self.noticeLifetime * 1000 ? $0.text : nil }
-        return FleetSyncStatus(peers: rows, notice: text)
+        // Peer states describe transport. Local actions stay visible until
+        // resolved and never age out with the first-sync replacement notice.
+        return FleetSyncStatus(peers: rows, notice: materializer.claudeIssue?.rawValue ?? text)
     }
 
     /// Tests: what each session's `.inSync` answer reads, for a timed-out wait to print.

@@ -170,7 +170,8 @@ final class FleetSettingsModel {
     /// Why the fleet couldn't be read, while there is nothing to show.
     var readProblem: String?
     /// The one said under the Macs.
-    var shownProblem: String? { problem ?? readProblem }
+    private var claudeIssue: FleetClaudeIssue?
+    var shownProblem: String? { problem ?? readProblem ?? claudeIssue?.rawValue }
     /// The phones, iPads and Mac apps paired as clients, as Settings lists them.
     var deviceRows: [FleetDeviceRow] = []
     /// The code this Mac shows while its Add a device screen is open.
@@ -226,7 +227,8 @@ final class FleetSettingsModel {
             rows = result.snapshot.enabled ? FleetMacRow.rows(of: result.snapshot) : []
             let devices = FleetDeviceRow.rows(of: result.snapshot)
             if devices != deviceRows { deviceRows = devices }
-            syncLine = result.snapshot.sync.flatMap(FleetSyncPresentation.line)
+            claudeIssue = result.snapshot.sync?.notice.flatMap(FleetClaudeIssue.init(rawValue:))
+            syncLine = claudeIssue == nil ? result.snapshot.sync.flatMap(FleetSyncPresentation.line) : nil
         }
         loaded = result.snapshot.enabled
         onSnapshot?(result.snapshot)

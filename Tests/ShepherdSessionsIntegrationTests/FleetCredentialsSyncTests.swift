@@ -362,16 +362,6 @@ struct FleetCredentialsSyncTests {
         private struct Key: Hashable { let service: String; let account: String }
         private let items = Locked<[Key: String]>([:])
         func read(service: String, account: String) throws -> String? { items.current[Key(service: service, account: account)] }
-        func canChangeClaude(expecting: [String: String]) -> Bool { true }
-        func changeClaude(_ value: String?, service: String, account: String, expecting: [String: String]) throws -> Bool {
-            items.withValue { storage in
-                let present = storage.filter { $0.key.service == service }
-                guard present.count == expecting.count,
-                      present.allSatisfy({ expecting[$0.key.account] == $0.value }) else { return false }
-                storage[Key(service: service, account: account)] = value
-                return true
-            }
-        }
         func write(_ value: String?, service: String, account: String) throws { items.withValue { $0[Key(service: service, account: account)] = value } }
         func get(service: String, account: String) -> String? { items.current[Key(service: service, account: account)] }
         func set(service: String, account: String, _ value: String?) { items.withValue { $0[Key(service: service, account: account)] = value } }
@@ -503,9 +493,16 @@ struct FleetCredentialsSyncTests {
         secA.set(service: claudeSvcA, account: "unknown", #"{"claudeAiOauth":{"accessToken":"sk-ant-a1","refreshToken":"sk-ant-r1"}}"#)
         secA.set(service: "gemini", account: "antigravity-unified", "go-keyring-base64:ZmFrZS1hZ3ktMQ==")
         a.server.settingsChanged(.harnessAccounts)
-        try await eventually("Mac mini to receive Claude subscription and Antigravity sign-in") {
-            secB.get(service: claudeSvcB, account: "unknown")?.contains("sk-ant-r1") == true
+        try await eventually("Mac mini to receive Claude intent and Antigravity sign-in") {
+            try await b.read().sync?.notice == FleetClaudeIssue.signIn.rawValue
                 && secB.get(service: "gemini", account: "antigravity-unified") == "go-keyring-base64:ZmFrZS1hZ3ktMQ=="
+        }
+
+        #expect(secB.get(service: claudeSvcB, account: "unknown") == nil)
+        secB.set(service: claudeSvcB, account: "unknown", secA.get(service: claudeSvcA, account: "unknown"))
+        b.server.settingsChanged(.harnessAccounts)
+        try await eventually("local sign-in resolves the pending action") {
+            try await b.read().sync?.notice != FleetClaudeIssue.signIn.rawValue
         }
 
         // Rotation caught immediately at launch fence without waiting for settingsChanged.
@@ -513,7 +510,7 @@ struct FleetCredentialsSyncTests {
         await b.server.fleetCredentialFence()
         #expect(secB.get(service: "gemini", account: "antigravity-unified") == "go-keyring-base64:ZmFrZS1hZ3ktMg==")
 
-        // Only a successful logout of the observed subscription clears the peer.
+        // A successful logout requests local confirmation on the peer.
         let support = a.server.pi.home.deletingLastPathComponent()
         let entry = try #require(FleetSecurityKeychainEntry.defaults(supportDirectory: support).first { $0.service == claudeSvcA })
         try FleetClaudeAuth(entry: entry, keychain: secA,
@@ -521,8 +518,9 @@ struct FleetCredentialsSyncTests {
             secA.set(service: claudeSvcA, account: "unknown", nil)
         }
         a.server.settingsChanged(.harnessAccounts)
-        try await eventually("Mac mini to clear Claude subscription") {
-            secB.get(service: claudeSvcB, account: "unknown") == nil
+        try await eventually("Mac mini to report the pending sign-out") {
+            try await b.read().sync?.notice == FleetClaudeIssue.signOut.rawValue
         }
+        #expect(secB.get(service: claudeSvcB, account: "unknown") != nil)
     }
 }

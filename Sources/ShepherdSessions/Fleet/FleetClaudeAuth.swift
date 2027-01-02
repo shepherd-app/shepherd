@@ -2,6 +2,16 @@ import Darwin
 import Foundation
 import ShepherdProtocol
 
+/// Local Fleet status only. Fixed messages never interpolate Keychain data,
+/// peer names, account identifiers, provider errors or operation contents.
+package enum FleetClaudeIssue: String {
+    case signIn = "Claude sign-in pending. Open Settings ▸ Claude Code on this Mac and sign in to your subscription."
+    case signOut = "Claude sign-out pending. Open Settings ▸ Claude Code on this Mac and sign out of your subscription."
+    case conflict = "Claude sign-ins differ. In Settings ▸ Claude Code on this Mac, sign out and sign back in with the subscription you want to use."
+    case unavailable = "Claude sync paused. Unlock this Mac’s Keychain and check your subscription in Settings ▸ Claude Code."
+    case legacy = "Claude sync pending. Update Shepherd on the other Mac, then check your subscription in Settings ▸ Claude Code on this Mac."
+}
+
 /// Claude refreshes can race on disconnected Macs. As for Muse, keep one head
 /// per origin and durable ends in the existing Mac-only credential namespace.
 /// A later Fleet clock says nothing about which OAuth pair is newer.
@@ -9,10 +19,7 @@ struct FleetClaudeAuth {
     let entry: FleetSecurityKeychainEntry
     let keychain: any FleetSecurityKeychain
     let exclusions: URL
-    var offer: HarnessOffer?
-    var onWrite: (@Sendable (FleetSecurityKeychainEntry) -> Void)?
 
-    // Leave room for a 48 KiB value and its JSON envelope under the inline cap.
     private static let maxAncestors = 192
     private static let head = FleetUnit.harnessAuth("claude/subscription/v2/head/")
     private static let end = FleetUnit.harnessAuth("claude/subscription/v2/end/")
@@ -44,20 +51,16 @@ struct FleetClaudeAuth {
             id = FleetSyncProtocol.hash(pair)
             expiry = oauth.expiresAt
         }
-
-        // Expiry can veto a regression. It cannot order independent branches.
-        func advances(_ previous: Credential) -> Bool {
-            guard let expiry, let old = previous.expiry else { return false }
-            return expiry > old
-        }
     }
 
+    // A Mac can recognize a matching local session and retire its predecessors
+    // without ever sharing the tokens. No CLI operation can condition a change
+    // on both slots and an independent logout, even on a seemingly empty Mac.
     private struct Head: Codable {
-        let raw: String
+        let generation: String
         let ancestors: [String]
-        // A signed-out Mac may accept a new login that follows its end,
-        // never a previously disconnected sibling.
         let afterLogout: String?
+        let acknowledged: [String]?
     }
 
     private struct End: Codable {
@@ -73,6 +76,10 @@ struct FleetClaudeAuth {
         var ended = Set<String>()
         var previousEnd: [String: String] = [:]
         var covered: [String: Set<String>] = [:]
+
+        var live: [String: Head] {
+            heads.filter { !retired.contains($0.key) && ended.isDisjoint(with: $0.value.ancestors) }
+        }
 
         func follows(_ blocked: String, from latest: String?) -> Bool {
             var cursor = latest
@@ -90,11 +97,12 @@ struct FleetClaudeAuth {
                 let data = Data(text.utf8)
                 if unit == head + op.mac.uuidString,
                    let value = try? JSONDecoder().decode(Head.self, from: data),
-                   let id = Credential(value.raw)?.id, !value.ancestors.contains(id),
+                   FleetSyncProtocol.isHash(value.generation), !value.ancestors.contains(value.generation),
+                   (value.acknowledged ?? []).allSatisfy(FleetSyncProtocol.isHash),
                    value.ancestors.count <= maxAncestors,
                    value.afterLogout.map(FleetSyncProtocol.isHash) ?? true,
                    value.ancestors.allSatisfy(FleetSyncProtocol.isHash) {
-                    heads[id] = value
+                    heads[value.generation] = value
                     retired.formUnion(value.ancestors)
                 } else if unit.hasPrefix(end) {
                     let logout = try? JSONDecoder().decode(End.self, from: data)
@@ -121,9 +129,11 @@ struct FleetClaudeAuth {
         var previousEnd: String?
         var expiry: Int64?
         var shadow: String?
-        // Before conditional mutation, persist the anticipated receipt alongside
-        // the old one. Resolve an interrupted commit only by exact slot hashes.
-        var prepared: Data?
+        // A locally completed sign-in can satisfy earlier requests even
+        // when Claude issues a different pair on each Mac.
+        var requested: [String]?
+        var acknowledged: [String]?
+        var localLogout: Bool?
         var blocked: String?
         var ancestors: [String] = []
     }
@@ -149,14 +159,7 @@ struct FleetClaudeAuth {
 
     private func state() throws -> State {
         guard let data = try bytes(receipt) else { return State() }
-        var current = try JSONDecoder().decode(State.self, from: data)
-        if let prepared = current.prepared {
-            let target = try JSONDecoder().decode(State.self, from: prepared)
-            if hashes(try read()) == target.slots { current = target }
-            current.prepared = nil
-            try save(current)
-        }
-        return current
+        return try JSONDecoder().decode(State.self, from: data)
     }
 
     private func save(_ value: State) throws {
@@ -203,18 +206,31 @@ struct FleetClaudeAuth {
     }
 
     func logout(command: () throws -> Void) throws {
-        guard FileManager.default.fileExists(atPath: receipt.path), allowed else { return try command() }
+        guard FileManager.default.fileExists(atPath: directory.path), allowed else { return try command() }
         try locked {
-            guard var local = try? state(), let id = local.current, let before = try? read(),
-                  active(before)?.id == id, hashes(before) == local.slots, allowed else { return try command() }
-            let account = before[entry.account] == nil ? entry.fallbackAccounts.first { before[$0] != nil } : entry.account
+            guard var local = try? state(), allowed else { return try command() }
+            let before = try? read()
             try command()
-            guard allowed, let account, let after = try? read(), after[account] == nil,
-                  after.allSatisfy({ before[$0.key] == $0.value }) else { return }
-            local.pending = local.ancestors + [id]
-            local.previousEnd = local.blocked
-            local.shadow = active(after)?.id
-            local.blocked = id
+            guard allowed, let after = try? read() else { return }
+            // Before the first scan, or on an unobserved rotation, protect
+            // this Mac's decision locally without ending any peer generation.
+            if let before, let account = ([entry.account] + entry.fallbackAccounts).first(where: { before[$0] != nil }) {
+                guard after[account] == nil, after.allSatisfy({ before[$0.key] == $0.value }) else { return }
+                if let id = local.current, active(before)?.id == id, hashes(before) == local.slots {
+                    local.pending = local.ancestors + [id]
+                    local.previousEnd = local.blocked
+                }
+                local.blocked = active(before)?.id
+                local.expiry = active(before)?.expiry
+            } else {
+                guard after.isEmpty else { return }
+            }
+            local.localLogout = true
+            local.requested = nil
+            local.acknowledged = nil
+            if let before, before[entry.account] != nil {
+                local.shadow = entry.fallbackAccounts.compactMap { before[$0].flatMap(Credential.init)?.id }.first
+            }
             local.current = nil
             local.ancestors = []
             local.slots = hashes(after)
@@ -231,9 +247,11 @@ struct FleetClaudeAuth {
                 if let ids = local.pending, let id = ids.last {
                     let end = End(generations: ids, afterLogout: local.previousEnd)
                     let text = String(decoding: try JSONEncoder().encode(end), as: UTF8.self)
-                    guard allowed, let op = store.appendLocal(unit: Self.end + id, change: .value(text),
-                                                               seed: false, name: name) else { return }
-                    emitted.append(op)
+                    if store.winner(of: Self.end + id) == nil {
+                        guard allowed, let op = store.appendLocal(unit: Self.end + id, change: .value(text),
+                                                                  seed: false, name: name) else { return }
+                        emitted.append(op)
+                    }
                     local.pending = nil
                     local.previousEnd = nil
                     try save(local)
@@ -243,7 +261,7 @@ struct FleetClaudeAuth {
                 let history = History(store)
                 if slots[entry.account] == nil {
                     guard local.slots[entry.account] == nil, token.id != local.shadow else { return }
-                    if local.current == nil, local.blocked == nil {
+                    if local.current == nil, local.blocked == nil, local.localLogout != true {
                         // Without a receipt we can't tell a previously shadowed
                         // account from a new one once this store has seen Claude.
                         guard history.heads.isEmpty, history.ended.isEmpty else { return }
@@ -269,27 +287,38 @@ struct FleetClaudeAuth {
                 }
                 guard !history.retired.contains(token.id) else { return }
                 var ancestors: [String] = []
-                if let previous = local.current {
+                if let previous = local.current, history.heads[token.id] == nil {
                     // A remote rotation can replace the only head containing
                     // our predecessor. Keep independent local rotations siblings.
-                    let prior = local.expiry ?? history.heads[previous].flatMap { Credential($0.raw)?.expiry }
-                    guard !history.ended.contains(previous), let prior, let expiry = token.expiry,
+                    guard !history.ended.contains(previous), let prior = local.expiry, let expiry = token.expiry,
                           expiry > prior else { return }
                     ancestors = Array((local.ancestors + [previous]).suffix(Self.maxAncestors))
                 }
                 guard try read() == slots, allowed else { return }
-                if let existing = history.heads[token.id] {
+                if local.current == nil {
+                    let requests = local.localLogout == true ? Array(history.live.keys) : local.requested
+                    local.acknowledged = requests?.filter { $0 != token.id }.sorted()
+                }
+                let own = Self.head + store.mac.uuidString
+                let existing = history.heads[token.id]
+                if let existing {
                     ancestors = existing.ancestors
                     local.blocked = existing.afterLogout
-                } else {
-                    let value = Head(raw: token.raw, ancestors: ancestors, afterLogout: local.blocked)
+                }
+                // If this Mac previously advertised a different branch, retire
+                // that advertisement when the person adopts a known session.
+                if existing == nil || (local.current != nil && store.winner(of: own) != nil) {
+                    let value = existing ?? Head(generation: token.id, ancestors: ancestors, afterLogout: local.blocked,
+                                                 acknowledged: local.acknowledged)
                     let data = try JSONEncoder().encode(value)
                     guard data.count <= FleetSyncProtocol.maxInlineValueBytes,
-                          let op = store.appendLocal(unit: Self.head + store.mac.uuidString,
+                          let op = store.appendLocal(unit: own,
                               change: .value(String(decoding: data, as: UTF8.self)), seed: false, name: name) else { return }
                     emitted.append(op)
                 }
                 local.current = token.id
+                local.requested = nil
+                local.localLogout = nil
                 local.expiry = token.expiry
                 local.slots = hashes(slots)
                 local.ancestors = ancestors
@@ -299,76 +328,48 @@ struct FleetClaudeAuth {
         return emitted
     }
 
-    func apply(store: FleetStore, legacy: String?) throws {
-        try locked {
-            guard allowed, var local = try? state(), local.pending == nil else { return }
-            // Upgrade with an absent but previously seen primary is also an
-            // ambiguous read. Wait for a valid observation before installing.
-            if local.current == nil, local.blocked == nil, let legacy, legacy != "-" { return }
-            let history = History(store)
-            guard !history.heads.isEmpty || !history.ended.isEmpty else { return }
-            guard var slots = try? read(), hashes(slots) == local.slots else { return }
-            var writing = false
-            defer { if writing { onWrite?(entry) } }
-            func replace(_ account: String, with value: String?, target: State) throws -> Bool {
-                guard keychain.canChangeClaude(expecting: slots) else { return false }
-                var next = target
-                var updated = slots
-                updated[account] = value
-                next.slots = hashes(updated)
-                var journal = local
-                journal.prepared = try JSONEncoder().encode(next)
-                try save(journal)
-                guard allowed, try read() == slots, allowed else { throw CocoaError(.fileWriteUnknown) }
-                if !writing {
-                    offer?.invalidate(entry.engine)
-                    writing = true
-                }
-                guard try keychain.changeClaude(value, service: entry.service, account: account, expecting: slots)
-                else {
-                    try save(local)
-                    return false
-                }
-                try save(next)
-                slots = updated
-                local = next
-                return true
-            }
-
-            let ending = local.current ?? local.blocked
-            if let id = ending, history.ended.contains(id), !slots.isEmpty {
-                if local.current != nil, active(slots)?.id != id { return }
-                for account in entry.fallbackAccounts + [entry.account] where slots[account] != nil {
-                    var target = local
-                    target.blocked = id
-                    if account != entry.account { target.shadow = slots[account].flatMap { Credential($0)?.id } }
-                    if slots.count == 1 {
-                        target.current = nil
-                        target.ancestors = []
-                    }
-                    guard try replace(account, with: nil, target: target) else { return }
-                }
-                return
-            }
-
-            let candidates = history.heads.filter { id, head in
-                guard id != local.blocked, !history.retired.contains(id) else { return false }
+    /// Reconcile intent only. A pending action is steady state, never a failed
+    /// write for Fleet's retry timer. Recompute it on scans, receipt and restart.
+    func issue(store: FleetStore) -> FleetClaudeIssue? {
+        do {
+            return try locked {
+                guard allowed else { return nil }
+                var local = try state()
+                guard local.pending == nil else { return .unavailable }
+                let history = History(store)
+                let slots = try read()
+                let token = active(slots)
+                if local.slots[entry.account] != nil, slots[entry.account] == nil { return .unavailable }
+                if let token, history.ended.contains(token.id) { return .signOut }
+                if local.localLogout == true, token?.id == local.shadow, token != nil { return .signOut }
                 if let current = local.current {
-                    guard let index = head.ancestors.firstIndex(of: current),
-                          let old = active(slots), old.id == current,
-                          let next = Credential(head.raw), next.advances(old) else { return false }
-                    return history.ended.isDisjoint(with: head.ancestors[index...])
+                    guard token?.id == current, hashes(slots) == local.slots else {
+                        return token == nil ? .unavailable : .conflict
+                    }
+                    let different = history.live.contains { id, head in
+                        id != current && local.acknowledged?.contains(id) != true
+                            && head.acknowledged?.contains(current) != true
+                    }
+                    return different ? .conflict : nil
                 }
-                if let blocked = local.blocked, !history.follows(blocked, from: head.afterLogout) { return false }
-                return history.ended.isDisjoint(with: head.ancestors)
+                if token != nil { return .conflict }
+                let requests = history.live.filter { _, head in
+                    if let blocked = local.blocked { return history.follows(blocked, from: head.afterLogout) }
+                    return local.localLogout != true
+                }.keys.sorted()
+                if !requests.isEmpty {
+                    // Track requests, never a deletion inferred from absence.
+                    if local.requested != requests {
+                        local.requested = requests
+                        try save(local)
+                    }
+                    return .signIn
+                }
+                if local.localLogout != true, history.heads.isEmpty, history.ended.isEmpty,
+                   let old = store.winner(of: entry.unit), old.mac != store.mac,
+                   case .value = old.change { return .legacy }
+                return nil
             }
-            guard candidates.count == 1, let (id, value) = candidates.first else { return }
-            var target = local
-            target.current = id
-            target.expiry = Credential(value.raw)?.expiry
-            target.ancestors = value.ancestors
-            target.blocked = value.afterLogout
-            _ = try replace(entry.account, with: value.raw, target: target)
-        }
+        } catch { return .unavailable }
     }
 }
