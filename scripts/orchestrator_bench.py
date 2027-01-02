@@ -55,12 +55,6 @@ UNNECESSARY_INTERRUPTION_REASONS = frozenset({
     "unverified_commit_hold",
 })
 
-FORBIDDEN_PATH_PARTS = (
-    "Library/Application Support/Shepherd",
-    "/.pi/",
-    "/.agents/",
-)
-
 
 def _quantile(values: list[float], fraction: float) -> float:
     ordered = sorted(values)
@@ -90,12 +84,24 @@ def _summary_stats(values: list[float]) -> dict[str, Any] | None:
     }
 
 
+def _is_forbidden_path(candidate: Path) -> str | None:
+    parts = candidate.parts
+    for hidden in (".pi", ".agents"):
+        if hidden in parts:
+            return hidden
+    for idx in range(len(parts) - 2):
+        if parts[idx] == "Library" and parts[idx + 1] == "Application Support" and parts[idx + 2].startswith("Shepherd"):
+            return "Library/Application Support/Shepherd*"
+    return None
+
+
 def _check_scratch_path(path: Path) -> None:
-    resolved = str(path.expanduser().resolve())
-    for forbidden in FORBIDDEN_PATH_PARTS:
-        if forbidden in resolved:
+    expanded = path.expanduser()
+    for candidate in (expanded, expanded.resolve()):
+        reason = _is_forbidden_path(candidate)
+        if reason is not None:
             raise ValueError(
-                f"Refusing to read path inside live Shepherd/personal directory ({forbidden}): {path}"
+                f"Refusing to access path inside live Shepherd/personal directory ({reason}): {path}"
             )
 
 
@@ -1316,6 +1322,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="Write report output to this file instead of stdout.")
     args = parser.parse_args(argv)
 
+    if args.check_baseline and args.trace:
+        parser.error("--check-baseline applies to built-in synthetic scenarios, not --trace")
+
+    if args.out is not None:
+        _check_scratch_path(args.out)
+
     if args.baseline or args.compare:
         if not (args.baseline and args.compare):
             parser.error("--baseline and --compare must be supplied together")
@@ -1326,6 +1338,7 @@ def main(argv: list[str] | None = None) -> int:
         diffs = compare_reports(before, after)
         text = json.dumps({"comparison": diffs}, indent=2) + "\n"
         if args.out:
+            _check_scratch_path(args.out)
             args.out.write_text(text, encoding="utf-8")
         else:
             sys.stdout.write(text)
@@ -1342,13 +1355,12 @@ def main(argv: list[str] | None = None) -> int:
 
     text = (json.dumps(report, indent=2) + "\n") if args.format == "json" else format_markdown(report)
     if args.out:
+        _check_scratch_path(args.out)
         args.out.write_text(text, encoding="utf-8")
     else:
         sys.stdout.write(text)
 
     if args.check_baseline:
-        if args.trace:
-            parser.error("--check-baseline applies to built-in synthetic scenarios, not --trace")
         failures = evaluate_baseline(report["scenarios"])
         if failures:
             sys.stderr.write("Baseline regression checks FAILED:\n" + "\n".join(f"- {f}" for f in failures) + "\n")

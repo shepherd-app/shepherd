@@ -153,14 +153,83 @@ class OrchestratorBenchTests(unittest.TestCase):
             self.assertIn("dispatch p95", failures[0])
 
     def test_refuses_live_shepherd_and_personal_paths(self):
-        for bad in (
-            Path.home() / "Library/Application Support/Shepherd/state.json",
-            Path.home() / "Library/Application Support/Shepherd Nightly/state.json",
-            Path.home() / ".pi/agent/settings.json",
-            Path.home() / ".agents/skills/foo.md",
-        ):
-            with self.assertRaises(ValueError):
-                bench._check_scratch_path(bad)
+        with tempfile.TemporaryDirectory() as tmp:
+            mock_home = Path(tmp) / "mock-home"
+            for bad in (
+                mock_home / "Library/Application Support/Shepherd/state.json",
+                mock_home / "Library/Application Support/Shepherd Nightly/state.json",
+                mock_home / ".pi/agent/settings.json",
+                mock_home / ".agents/skills/foo.md",
+            ):
+                with self.assertRaises(ValueError):
+                    bench._check_scratch_path(bad)
+
+    def test_out_guard_blocks_report_and_comparison_writes_including_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mock_home = root / "mock-home"
+            scratch = root / "scratch"
+            scratch.mkdir()
+
+            targets = [
+                mock_home / "Library/Application Support/Shepherd/state.json",
+                mock_home / "Library/Application Support/Shepherd Nightly/state.json",
+                mock_home / ".pi/agent/settings.json",
+                mock_home / ".agents/skills/foo.md",
+            ]
+            sentinel = '{"keep":"unchanged"}\n'
+            for target in targets:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(sentinel, encoding="utf-8")
+
+            # Direct symlink to forbidden file and symlinked parent directory
+            file_link = scratch / "report-link.json"
+            file_link.symlink_to(targets[0])
+            dir_link = scratch / "dir-link"
+            dir_link.symlink_to(targets[1].parent)
+            nested_via_dir_link = dir_link / "state.json"
+
+            # Prepare valid scratch reports for comparison mode
+            before_path = scratch / "before.json"
+            after_path = scratch / "after.json"
+            self.assertEqual(bench.main(["--format", "json", "--out", str(before_path)]), 0)
+            self.assertEqual(bench.main(["--format", "json", "--out", str(after_path)]), 0)
+
+            forbidden_outs = [*targets, file_link, nested_via_dir_link]
+            for out_path in forbidden_outs:
+                with self.assertRaises(ValueError):
+                    bench.main(["--format", "json", "--out", str(out_path)])
+                with self.assertRaises(ValueError):
+                    bench.main([
+                        "--baseline", str(before_path),
+                        "--compare", str(after_path),
+                        "--out", str(out_path),
+                    ])
+
+            for target in targets:
+                self.assertEqual(target.read_text(encoding="utf-8"), sentinel)
+
+    def test_incompatible_trace_and_check_baseline_fails_before_writing_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            trace_path = root / "scratch.jsonl"
+            _, events = bench.scenario_review_and_merge_pipeline()
+            trace_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+            existing_out = root / "existing.json"
+            sentinel = "UNCHANGED_BEFORE_ERROR\n"
+            existing_out.write_text(sentinel, encoding="utf-8")
+            new_out = root / "should-not-exist.json"
+
+            for target in (existing_out, new_out):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as ctx:
+                        bench.main(["--trace", str(trace_path), "--check-baseline", "--out", str(target)])
+                self.assertEqual(ctx.exception.code, 2)
+
+            self.assertEqual(existing_out.read_text(encoding="utf-8"), sentinel)
+            self.assertFalse(new_out.exists())
 
 
 if __name__ == "__main__":
