@@ -86,12 +86,22 @@ struct FleetHarnessAuthSourceTests {
             var values: [Key: String] = [:]
             var locked = false
             var edit: String?
+            var atMutation: String?
+            var afterChange: (@Sendable () throws -> Void)?
         }
         private let state = Mutex(State())
 
         var locked: Bool {
             get { state.withLock { $0.locked } }
             set { state.withLock { $0.locked = newValue } }
+        }
+
+        func afterChange(_ action: @escaping @Sendable () throws -> Void) {
+            state.withLock { $0.afterChange = action }
+        }
+
+        func editAtMutation(_ value: String) {
+            state.withLock { $0.atMutation = value }
         }
 
         func editAfterPrimaryRead(_ value: String) {
@@ -108,6 +118,30 @@ struct FleetHarnessAuthSourceTests {
                     $0.edit = nil
                 }
                 return value
+            }
+        }
+
+        private let createOnly: Bool
+        init(createOnly: Bool = false) { self.createOnly = createOnly }
+
+        func canChangeClaude(expecting: [String: String]) -> Bool {
+            !createOnly || SecurityCLIKeychain.permitsClaudeInsert(expecting: expecting)
+        }
+        func changeClaude(_ value: String?, service: String, account: String, expecting: [String: String]) throws -> Bool {
+            try state.withLock { storage in
+                if storage.locked { throw CocoaError(.fileReadNoPermission) }
+                if let edit = storage.atMutation {
+                    storage.values[Key(service: service, account: "unknown")] = edit
+                    storage.atMutation = nil
+                }
+                let present = storage.values.filter { $0.key.service == service }
+                guard present.count == expecting.count,
+                      present.allSatisfy({ expecting[$0.key.account] == $0.value }) else { return false }
+                storage.values[Key(service: service, account: account)] = value
+                let action = storage.afterChange
+                storage.afterChange = nil
+                try action?()
+                return true
             }
         }
 
@@ -381,6 +415,19 @@ struct FleetHarnessAuthSourceTests {
             keys.raw(service: entry.service, account: account)
         }
 
+        var receipt: URL { box.dir.appendingPathComponent("fleet/claude-subscription.json") }
+        var auth: FleetClaudeAuth { FleetClaudeAuth(entry: entry, keychain: keys, exclusions: exclusions) }
+
+        func rotate(_ version: Int) throws {
+            try put(Self.token(version))
+            #expect(sync.scan(name: "mac").count == 1)
+        }
+
+        func end() throws {
+            try auth.logout { try put(nil) }
+            #expect(sync.scan(name: "mac").count == 1)
+        }
+
         func send(to peer: ClaudeMac) {
             for op in store.ops(after: peer.store.vector) { _ = peer.store.receive(op) }
             #expect(!peer.sync.materialize(name: "peer").failed)
@@ -544,6 +591,174 @@ struct FleetHarnessAuthSourceTests {
         #expect(a.value() == ClaudeMac.token(3))
         a.send(to: b)
         #expect(b.value() == nil)
+    }
+
+    @Test func claudeUnchangedOnlyFallbackIsNotALogout() throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let a = try ClaudeMac(box)
+        try a.put(ClaudeMac.token(1), "alice")
+        #expect(a.sync.scan(name: "a").count == 1)
+        try a.auth.logout {}
+        #expect(a.sync.scan(name: "a").isEmpty)
+        _ = a.sync.materialize(name: "a")
+        #expect(a.value("alice") == ClaudeMac.token(1))
+        try a.auth.logout { try a.put(nil, "alice") }
+        #expect(a.sync.scan(name: "a").count == 1)
+    }
+
+    @Test func claudeLostReceiptCannotPromoteShadowOnRestart() throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let a = try ClaudeMac(box)
+        try a.put(ClaudeMac.token(2))
+        try a.put(ClaudeMac.token(1), "alice")
+        a.sync.scan(name: "a")
+        try FileManager.default.removeItem(at: a.receipt)
+        try a.put(nil)
+        let restarted = try ClaudeMac(box, mac: a.store.mac, keys: a.keys)
+        #expect(restarted.sync.scan(name: "a").isEmpty)
+        _ = restarted.sync.materialize(name: "a")
+        #expect(a.value() == nil && a.value("alice") == ClaudeMac.token(1))
+    }
+
+    @Test func claudeConditionalMutationRejectsEditAfterFinalRead() throws {
+        for operation in ["create", "replace", "delete"] {
+            let left = try Sandbox(), right = try Sandbox()
+            defer { left.remove(); right.remove() }
+            let a = try ClaudeMac(left), b = try ClaudeMac(right)
+            try a.rotate(1)
+            if operation != "create" {
+                a.send(to: b)
+                if operation == "replace" { try a.rotate(2) } else { try a.end() }
+            }
+            b.keys.editAtMutation(ClaudeMac.token(9))
+            a.send(to: b)
+            #expect(b.value() == ClaudeMac.token(9))
+        }
+    }
+
+    @Test func claudeCLIBackendAllowsOnlyInitialInsert() throws {
+        let left = try Sandbox(), right = try Sandbox()
+        defer { left.remove(); right.remove() }
+        let a = try ClaudeMac(left), b = try ClaudeMac(right, keys: FakeSecurityKeychain(createOnly: true))
+        try a.rotate(1)
+        a.send(to: b)
+        #expect(b.value() == ClaudeMac.token(1))
+        try a.rotate(2)
+        a.send(to: b)
+        #expect(b.value() == ClaudeMac.token(1))
+        try a.end()
+        a.send(to: b)
+        #expect(b.value() == ClaudeMac.token(1))
+        #expect(b.sync.scan(name: "b").isEmpty)
+    }
+
+    @Test func claudeOfflineAncestorRetiresAndAcceptsNewLogin() throws {
+        let left = try Sandbox(), right = try Sandbox()
+        defer { left.remove(); right.remove() }
+        let a = try ClaudeMac(left), b = try ClaudeMac(right)
+        try a.rotate(1)
+        a.send(to: b)
+        try a.rotate(2)
+        try a.end()
+        a.send(to: b)
+        #expect(b.value() == nil)
+        try a.rotate(3)
+        a.send(to: b)
+        #expect(b.value() == ClaudeMac.token(3))
+    }
+
+    @Test func claudeRecoversWhenFinalReceiptCommitFails() throws {
+        let left = try Sandbox(), right = try Sandbox()
+        defer { left.remove(); right.remove() }
+        let a = try ClaudeMac(left), b = try ClaudeMac(right)
+        try a.rotate(1)
+        a.send(to: b)
+        try a.rotate(2)
+        for op in a.store.ops(after: b.store.vector) { _ = b.store.receive(op) }
+        let receipt = b.receipt, backup = receipt.appendingPathExtension("backup")
+        b.keys.afterChange {
+            try FileManager.default.moveItem(at: receipt, to: backup)
+            try FileManager.default.createDirectory(at: receipt, withIntermediateDirectories: false)
+        }
+        #expect(b.sync.materialize(name: "b").failed)
+        #expect(b.value() == ClaudeMac.token(2))
+        try FileManager.default.removeItem(at: receipt)
+        try FileManager.default.moveItem(at: backup, to: receipt)
+        let restarted = try ClaudeMac(right, mac: b.store.mac, keys: b.keys)
+        try a.rotate(3)
+        a.send(to: restarted)
+        #expect(b.value() == ClaudeMac.token(3))
+    }
+
+    @Test func claudeRemoteRetirementBeforeScanAllowsIndependentLocalRotation() throws {
+        let left = try Sandbox(), right = try Sandbox()
+        defer { left.remove(); right.remove() }
+        let a = try ClaudeMac(left), b = try ClaudeMac(right)
+        try a.rotate(1)
+        a.send(to: b)
+        try b.put(ClaudeMac.token(3))
+        try a.rotate(2)
+        a.send(to: b)
+        #expect(b.value() == ClaudeMac.token(3))
+        #expect(b.sync.scan(name: "b").count == 1)
+        try b.rotate(4)
+        b.send(to: a)
+        #expect(a.value() == ClaudeMac.token(2))
+        #expect(b.value() == ClaudeMac.token(4))
+    }
+
+    @Test func claudeFreshUsernameLoginAfterLogoutOrLegacyAbsence() throws {
+        for legacy in [false, true] {
+            let box = try Sandbox()
+            defer { box.remove() }
+            let a = try ClaudeMac(box)
+            if legacy {
+                let data = try JSONEncoder().encode([a.entry.unit: "-"])
+                try data.write(to: a.store.directory.appendingPathComponent("observed.json"))
+            } else {
+                try a.rotate(1)
+                try a.end()
+            }
+            let restart = try ClaudeMac(box, mac: a.store.mac, keys: a.keys)
+            try a.put(ClaudeMac.token(2), "alice")
+            #expect(restart.sync.scan(name: "a").count == 1)
+        }
+    }
+
+    @Test func claudeFormattingChangeAllowsRotationAndLogout() throws {
+        let left = try Sandbox(), right = try Sandbox()
+        defer { left.remove(); right.remove() }
+        let a = try ClaudeMac(left), b = try ClaudeMac(right)
+        try a.rotate(1)
+        a.send(to: b)
+        try b.put("  " + ClaudeMac.token(1))
+        #expect(b.sync.scan(name: "b").isEmpty)
+        try a.rotate(2)
+        a.send(to: b)
+        #expect(b.value() == ClaudeMac.token(2))
+        try b.put(ClaudeMac.token(2) + "  ")
+        #expect(b.sync.scan(name: "b").isEmpty)
+        try b.end()
+        b.send(to: a)
+        #expect(a.value() == nil)
+    }
+
+    @Test func claudeOfflineSignedOutPeerAcceptsLoginAcrossMissedCycle() throws {
+        let left = try Sandbox(), right = try Sandbox()
+        defer { left.remove(); right.remove() }
+        let a = try ClaudeMac(left), b = try ClaudeMac(right)
+        try a.rotate(1)
+        a.send(to: b)
+        try a.end()
+        a.send(to: b)
+        #expect(b.value() == nil)
+        try a.rotate(2)
+        try a.end()
+        try a.rotate(3)
+        a.send(to: b)
+        #expect(b.value() == ClaudeMac.token(3))
     }
 
     struct MuseMac {

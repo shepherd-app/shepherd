@@ -579,6 +579,18 @@ struct FleetSecurityKeychainEntry: Equatable, Hashable, Sendable {
 protocol FleetSecurityKeychain: Sendable {
     func read(service: String, account: String) throws -> String?
     func write(_ value: String?, service: String, account: String) throws
+
+    /// No read-then-write fallback. Refuse if the backend cannot guard the target
+    /// against edits made independently of Shepherd's receipt lock.
+    func canChangeClaude(expecting: [String: String]) -> Bool
+    func changeClaude(_ value: String?, service: String, account: String, expecting: [String: String]) throws -> Bool
+}
+
+extension FleetSecurityKeychain {
+    func canChangeClaude(expecting: [String: String]) -> Bool { false }
+    func changeClaude(_ value: String?, service: String, account: String, expecting: [String: String]) throws -> Bool {
+        false
+    }
 }
 
 /// Production `/usr/bin/security` backend. Secrets are written only through `security -i` stdin with `-X <hex>`,
@@ -621,7 +633,24 @@ struct SecurityCLIKeychain: FleetSecurityKeychain {
         return decoded
     }
 
+    static func permitsClaudeInsert(expecting: [String: String]) -> Bool { expecting.isEmpty }
+    func canChangeClaude(expecting: [String: String]) -> Bool { Self.permitsClaudeInsert(expecting: expecting) }
+
+    func changeClaude(_ value: String?, service: String, account: String, expecting: [String: String]) throws -> Bool {
+        // security(1) can insert without -U, but has no password predicate
+        // for update/delete (-G matches an unrelated generic attribute).
+        guard canChangeClaude(expecting: expecting), let value else { return false }
+        try write(value, service: service, account: account, update: false)
+        return try read(service: service, account: account) == value
+    }
+
     func write(_ value: String?, service: String, account: String) throws {
+        // A generic write must never bypass Claude's conditional path.
+        guard !service.hasPrefix("Claude Code-credentials-") else { throw CocoaError(.fileWriteNoPermission) }
+        try write(value, service: service, account: account, update: true)
+    }
+
+    private func write(_ value: String?, service: String, account: String, update: Bool) throws {
         guard Self.isSafeIdentifier(service), Self.isSafeIdentifier(account) else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
@@ -640,7 +669,7 @@ struct SecurityCLIKeychain: FleetSecurityKeychain {
             return
         }
         let hex = Data(value.utf8).map { String(format: "%02x", $0) }.joined()
-        let line = "add-generic-password -U -s \"\(service)\" -a \"\(account)\" -X \"\(hex)\"\n"
+        let line = "add-generic-password \(update ? "-U " : "")-s \"\(service)\" -a \"\(account)\" -X \"\(hex)\"\n"
         let result = try BoundedCommand.run(
             [Self.executable, "-i"],
             environment: env,

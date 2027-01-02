@@ -362,6 +362,16 @@ struct FleetCredentialsSyncTests {
         private struct Key: Hashable { let service: String; let account: String }
         private let items = Locked<[Key: String]>([:])
         func read(service: String, account: String) throws -> String? { items.current[Key(service: service, account: account)] }
+        func canChangeClaude(expecting: [String: String]) -> Bool { true }
+        func changeClaude(_ value: String?, service: String, account: String, expecting: [String: String]) throws -> Bool {
+            items.withValue { storage in
+                let present = storage.filter { $0.key.service == service }
+                guard present.count == expecting.count,
+                      present.allSatisfy({ expecting[$0.key.account] == $0.value }) else { return false }
+                storage[Key(service: service, account: account)] = value
+                return true
+            }
+        }
         func write(_ value: String?, service: String, account: String) throws { items.withValue { $0[Key(service: service, account: account)] = value } }
         func get(service: String, account: String) -> String? { items.current[Key(service: service, account: account)] }
         func set(service: String, account: String, _ value: String?) { items.withValue { $0[Key(service: service, account: account)] = value } }
