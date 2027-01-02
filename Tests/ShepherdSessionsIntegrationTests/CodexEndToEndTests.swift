@@ -828,24 +828,44 @@ struct CodexEndToEndTests {
         try await h.finish()
     }
 
-    /// No custom hooks. Replace the executable under a live adapter, as an update does. The new hook
-    /// helper still connects to the old listener but cannot authenticate its now-unlinked peer.
+    /// Replace the executable under a live adapter. The next call may arrive before the first idle
+    /// refresh opportunity. Both a denial and new, allowed calls must reach the original adapter.
     @Test func adoptedCodexRecoversItsToolHooks() async throws {
         await #expect(processExitsWith: .success) {
             await HostHandoffTests.reported {
                 let old = try await CodexHost.launch(copyAdapter: true)
+                let folder = old.project.appendingPathComponent(".shepherd")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let command = #"if /usr/bin/grep -q forbidden; then echo 'not that one' >&2; exit 2; fi"#
+                let guardHook = [["matcher": "Bash", "hooks": [["type": "command", "command": command]]]]
+                try JSONSerialization.data(withJSONObject: ["hooks": ["PreToolUse": guardHook]])
+                    .write(to: folder.appendingPathComponent("hooks.json"))
                 await old.server.serveStubThreads()
                 let thread = try await old.start(old.config())
                 let id = thread.agent.id
                 let shell = try await thread.turn("run before", reply: "ran: before", from: try await thread.ready())
                 let before = try await thread.turn("checked agent_list", reply: "Called agent_list", from: shell)
                 let executable = try #require(old.harness.executable)
+                let original = try FileHandle(forReadingFrom: executable)
+                defer { try? original.close() }
+                func links() -> Int {
+                    var info = stat()
+                    return fstat(original.fileDescriptor, &info) == 0 ? Int(info.st_nlink) : -1
+                }
+                #expect(links() == 2)
                 let replacement = executable.appendingPathExtension("new")
                 try FileManager.default.copyItem(at: executable, to: replacement)
                 // Retire the previous file first. Simply overwriting it with the same test binary
                 // leaves identical signed code at the path macOS uses to verify the running process.
                 let retired = executable.appendingPathExtension("old")
                 try FileManager.default.moveItem(at: executable, to: retired)
+                // The retained identity must never serve as an alternate executable.
+                let missing = try await thread.pi.send("run missing", from: before)
+                #expect(missing.failureCode == nil)
+                _ = try await thread.settled("missing helper to block the call") {
+                    let text = $0.messages.last?.blocks.last?.text ?? ""
+                    return text.hasPrefix("blocked: ") && text.contains("Shepherd's hook couldn't run")
+                }
                 try FileManager.default.moveItem(at: replacement, to: executable)
                 try FileManager.default.removeItem(at: retired)
                 let next = try await old.handOver()
@@ -860,9 +880,12 @@ struct CodexEndToEndTests {
                 _ = try await viewer.connect(host: "", port: 0, token: "", clientName: "Shepherd")
                 try await viewer.subscribeNativeThreads([id])
 
-                let unavailable = "blocked: Shepherd's internal hook connection is unavailable, so this call was blocked."
-                let blocked = try await adopted.turn("run during", reply: unavailable, from: try await adopted.ready())
-                try await adopted.turn("checked agent_list", reply: unavailable, from: blocked)
+                let denied = try await adopted.turn("run forbidden", reply: "blocked: not that one", from: try await adopted.ready())
+                let during = try await adopted.turn("run during", reply: "ran: during", from: denied)
+                try await adopted.turn("reconnect and check agent_list", reply: "Called agent_list", from: during)
+                #expect(next.session(of: id) == thread.pi.sessionID)
+                #expect(next.codex.requests("thread/resume").isEmpty)
+                #expect(links() == 1, "handoff keeps the running adapter verifiable")
 
                 let refresh = Task { @MainActor in
                     await next.server.refreshAdoptedEngines(every: .milliseconds(50)) { agent in
@@ -873,14 +896,18 @@ struct CodexEndToEndTests {
                 try await eventually("the adopted adapter to refresh without a minute of inactivity", timeout: .seconds(30)) {
                     next.session(of: id).map { $0 != thread.pi.sessionID } ?? false
                 }
+                #expect(links() == 0, "refresh must release the old executable")
                 let after = try next.thread(id)
                 let restored = try await after.snapshot("the same conversation") { userCount($0, "run during") == 1 }
                 #expect(restored.piSessionID == before.piSessionID)
                 let ran = try await after.turn("run after", reply: "ran: after", from: restored)
                 try await after.turn("checked agent_list", reply: "Called agent_list", from: ran)
                 #expect(next.codex.requests("thread/resume").count == 1)
+                #expect(next.texts("turn/start").filter { $0 == "run missing" }.count == 1)
+                #expect(next.texts("turn/start").filter { $0 == "run forbidden" }.count == 1)
                 #expect(next.texts("turn/start").filter { $0 == "run during" }.count == 1)
-                #expect(next.texts("turn/start").filter { $0 == "checked agent_list" }.count == 3)
+                #expect(next.texts("turn/start").filter { $0 == "checked agent_list" }.count == 2)
+                #expect(next.texts("turn/start").filter { $0 == "reconnect and check agent_list" }.count == 1)
             }
         }
     }

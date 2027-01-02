@@ -7,7 +7,23 @@ import ShepherdProtocol
 /// pipes, and `codex app-server`'s (one JSON object a line) on a child's.
 public enum CodexAdapter {
     public static func runManaged() throws {
-        try run(environment: ProcessInfo.processInfo.environment)
+        try runManaged { try CodexInstallation.verify($0) }
+    }
+
+    /// Only the standalone adapter owns process signals. A host handoff leaves it running.
+    static func runManaged(verify: (URL) throws -> Void) throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["SHEPHERD_CODEX_CHILD_DIR"] == nil, let executable = Bundle.main.executableURL else {
+            return try run(environment: environment, verify: verify)
+        }
+        let identity = CodexAdapterIdentity()
+        let signals = identity.terminationSources()
+        defer {
+            identity.remove()
+            for source in signals { source.cancel() }
+        }
+        identity.prepare(executable)
+        try run(environment: environment, verify: verify)
     }
 
     static func run(environment: [String: String], cwd: String = FileManager.default.currentDirectoryPath,

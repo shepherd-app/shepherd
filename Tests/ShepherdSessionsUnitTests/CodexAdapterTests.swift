@@ -2048,7 +2048,7 @@ struct CodexAdapterTests {
         try hookCompleted(bridge, call: "lost")
         try hookCompleted(bridge, call: "lost-too")
         #expect(notices.count == 1)
-        #expect(notices.first?.contains("blocked a tool call") == true && notices.first?.contains("Quit and reopen Shepherd") == true)
+        #expect(notices.first?.contains("blocked a tool call") == true && notices.first?.contains("If this keeps happening, quit and reopen Shepherd") == true)
         try fixture.complete(bridge, turn: "t")
         try fixture.send(bridge, "again", id: "q")
         try fixture.begin(bridge, turn: "t2")
