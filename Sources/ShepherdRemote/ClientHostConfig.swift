@@ -191,6 +191,7 @@ public final class ClientHostConfig {
             accountRead[page]?[host.id] = nil
             guard case .providers(let rows)? = result else {
                 if page == .muse { museCheckFailed(on: host.id) }
+                if page == .claude { claudeCheckFailed(on: host.id) }
                 continue
             }
             if page == .providers { setProviders(rows, on: host) } else { updateAccounts(rows, page: page, on: host) }
@@ -203,6 +204,18 @@ public final class ClientHostConfig {
         accounts[.muse]?[host] = previous.map {
             HostProviderStatus(id: $0.id, name: $0.name, badge: $0.badge,
                                auth: .checkFailed, problem: "Couldn’t check Muse Code accounts. Try again.")
+        }
+    }
+
+    // Override even the disk fallback, without saving a transport error as an account change.
+    private func claudeCheckFailed(on host: UUID) {
+        let previous = accounts(on: host, page: .claude) ?? []
+        let rows = previous.isEmpty
+            ? [HostProviderStatus(id: "subscription", name: "Claude", badge: "Subscription", auth: .checkFailed)]
+            : previous
+        accounts[.claude, default: [:]][host] = rows.map {
+            HostProviderStatus(id: $0.id, name: $0.name, badge: $0.badge,
+                               auth: .checkFailed, problem: "Couldn’t check Claude Code accounts. Try again.")
         }
     }
 
@@ -258,13 +271,17 @@ public final class ClientHostConfig {
 
     public func dismissProblem(on host: SettingsHost) { problems[host.id] = nil }
 
-    /// Reads a page of the host afresh.
-    public func refresh(_ page: Page, on host: SettingsHost) async {
-        guard canRead(host), let client = host.client, !forgotten.contains(host.id) else { return }
+    private func clearReadProblem(_ page: Page, on host: SettingsHost) {
         if let failed = readProblems[host.id], failed.page == page {
             readProblems[host.id] = nil
             if problems[host.id] == failed.message { problems[host.id] = nil }
         }
+    }
+
+    /// Reads a page of the host afresh.
+    public func refresh(_ page: Page, on host: SettingsHost) async {
+        guard canRead(host), let client = host.client, !forgotten.contains(host.id) else { return }
+        clearReadProblem(page, on: host)
         let readID: UUID?
         if page.harness != nil {
             guard host.serves(RemoteProtocol.harnessAccountsCapability) else { return }
@@ -287,6 +304,7 @@ public final class ClientHostConfig {
             if let readID {
                 guard accountRead[page]?[host.id] == readID else { return }
                 guard case .providers(let rows) = result else {
+                    if page == .claude { claudeCheckFailed(on: host.id) }
                     if page == .muse { throw RemoteHostClientError.outcomeUnknown(message: "Couldn’t check Muse Code accounts. Try again.") }
                     return
                 }
@@ -304,6 +322,7 @@ public final class ClientHostConfig {
             guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             if let readID, accountRead[page]?[host.id] != readID { return }
             if page == .muse { accounts[page]?[host.id] = nil }
+            if page == .claude { claudeCheckFailed(on: host.id) }
             // The page asked by itself and says the Mac is offline; it reads again once it's back.
             if (error as? RemoteHostClientError)?.isLostConnection == true { return }
             let message = settingsProblem(error)
@@ -316,12 +335,18 @@ public final class ClientHostConfig {
     /// A completed sign-in can still be visible when this device or another signs out.
     private func updateAccounts(_ rows: [HostProviderStatus], page: Page, on host: SettingsHost) {
         accountRead[page]?[host.id] = nil
-        // Older hosts sent failed Muse reads as notSignedIn with a problem.
-        let rows = page == .muse ? rows.map { row in
+        // A background recheck can also recover a failed page read.
+        if page == .claude { clearReadProblem(page, on: host) }
+        // Recognize older hosts' check errors without masking a real expiry or missing install.
+        let rows = rows.map { row in
             var row = row
-            if row.auth == .notSignedIn && row.problem != nil { row.auth = .checkFailed }
+            if page == .muse, row.auth == .notSignedIn, row.problem != nil { row.auth = .checkFailed }
+            if page == .claude, row.id == "subscription", row.auth == .expired,
+               row.problem == "Couldn’t check the Claude Code sign-in." { row.auth = .checkFailed }
+            if page == .claude, row.id == "api-key", row.auth == .notSignedIn,
+               row.problem == "Couldn’t read the Mac’s Keychain." { row.auth = .checkFailed }
             return row
-        } : rows
+        }
         accounts[page, default: [:]][host.id] = rows
         save(rows, page: page, on: host.id)
         if progress(on: host, page: page)?.phase == .done, let provider = harnessLoginProvider[host.id],

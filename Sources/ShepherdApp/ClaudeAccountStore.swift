@@ -44,10 +44,11 @@ final class ClaudeAccountStore {
         let install = "Install Claude Code first."
         var providers: [HostProviderStatus] = [
             .init(id: "subscription", name: "Claude", badge: "Subscription",
-                  auth: signedIn == true ? .signedIn : signedIn == nil && account != nil ? .expired : .notSignedIn,
+                  auth: signedIn == true ? .signedIn : signedIn == nil && account != nil ? .checkFailed : .notSignedIn,
                   detail: signedIn == true && saved == true ? "Remove the API key to use your subscription." : nil,
-                  problem: account == nil ? install : signedIn == nil ? "Couldn’t check the Claude Code sign-in." : nil),
-            .init(id: "api-key", name: "Anthropic", badge: "API key", auth: saved == true ? .apiKey : .notSignedIn,
+                  problem: account == nil ? install : signedIn == nil ? "Couldn’t check the Claude Code sign-in. Try again." : nil),
+            .init(id: "api-key", name: "Anthropic", badge: "API key",
+                  auth: saved == true ? .apiKey : saved == nil && account != nil ? .checkFailed : .notSignedIn,
                   detail: "A saved API key takes precedence over your subscription.",
                   problem: account == nil ? install : saved == nil ? "Couldn’t read the Mac’s Keychain." : nil)
         ]
@@ -98,7 +99,7 @@ final class ClaudeAccountStore {
                     switch error as? ClaudeAccount.LoginFailure {
                     case .keychain: message = "Claude Code couldn’t access the Mac’s Keychain. Check that the login keychain is unlocked, then try again."
                     case .rejected: message = "Claude Code couldn’t finish authorization. Try again with a new sign-in link and code."
-                    case .verification: message = "Claude Code finished authorization, but couldn’t confirm the saved sign-in. Check the Mac’s Keychain and try again."
+                    case .verification: message = "Claude Code finished authorization, but couldn’t confirm the saved sign-in. Check the account again in Settings ▸ Claude Code."
                     case nil: message = "Couldn’t sign in to Claude Code. Try again."
                     }
                     run.progress = .init(id: run.progress.id, phase: .failed, name: name, message: message)

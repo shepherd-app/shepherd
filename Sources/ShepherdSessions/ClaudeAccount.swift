@@ -82,10 +82,8 @@ public struct ClaudeAccount: Sendable {
         return env
     }
 
+    /// Only an explicit negative status with no saved key means signed out.
     /// Blocking launch preflight; run off the main and session queues.
-    public func isSignedIn() -> Bool { (try? signedIn()) ?? false }
-
-    /// `isSignedIn`, throwing when it couldn't find out.
     func signedIn() throws -> Bool { try keys.read() != nil || subscriptionSignedIn() }
 
     /// Reads the saved windows, asking Claude Code again once they're a minute old.
@@ -194,10 +192,44 @@ public struct ClaudeAccount: Sendable {
             let authMethod: String?
         }
         let (code, data) = try command("status")
+        try Self.checkStatusKeys(data)
         let status = try JSONDecoder().decode(Status.self, from: data)
-        if code == 1, !status.loggedIn { return false }
+        if code == 1, !status.loggedIn, status.authMethod == nil || status.authMethod == "none" { return false }
         guard code == 0, status.loggedIn, status.authMethod == "claude.ai" else { throw Failure.invalidResponse }
         return true
+    }
+
+    /// JSONDecoder collapses duplicate members. Inspect the original UTF-8 key tokens
+    /// first, decoding escapes but ignoring strings and keys in nested metadata.
+    private static func checkStatusKeys(_ data: Data) throws {
+        guard !data.contains(0) else { throw Failure.invalidResponse }
+        var seen = Set<String>()
+        var depth = 0
+        var i = data.startIndex
+        while i < data.endIndex {
+            let start = i
+            let byte = data[i]
+            i += 1
+            switch byte {
+            case UInt8(ascii: "{"): depth += 1
+            case UInt8(ascii: "}"): depth -= 1
+            case UInt8(ascii: "\""):
+                while i < data.endIndex, data[i] != UInt8(ascii: "\"") {
+                    i += data[i] == UInt8(ascii: "\\") ? 2 : 1
+                }
+                guard i < data.endIndex else { throw Failure.invalidResponse }
+                i += 1
+                guard depth == 1 else { continue }
+                let end = i
+                while i < data.endIndex, [9, 10, 13, 32].contains(data[i]) { i += 1 }
+                guard i < data.endIndex, data[i] == UInt8(ascii: ":") else { continue }
+                let key = try JSONDecoder().decode(String.self, from: data[start..<end])
+                if key == "loggedIn" || key == "authMethod" {
+                    guard seen.insert(key).inserted else { throw Failure.invalidResponse }
+                }
+            default: break
+            }
+        }
     }
 
     package struct Model: Equatable, Sendable {

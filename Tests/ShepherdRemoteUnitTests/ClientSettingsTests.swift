@@ -114,6 +114,8 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
     private var pendingPrompt: HostSignInPrompt?
     private var kestrelSignedIn = false
     private var claudeSignedIn = false
+    var wrongClaudeInventory = false
+    var claudeRows: [HostProviderStatus]?
     var museRows: [HostProviderStatus]?
     private var museSignedIn = false
     private var nextRead: SettingsRequestGate?
@@ -155,7 +157,8 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
             log.append("inventory.\(request)")
             switch request {
             case .harnessAccounts("claude"):
-                return .providers([.init(id: "subscription", name: "Claude Code", badge: "Subscription", auth: claudeSignedIn ? .signedIn : .notSignedIn)])
+                if wrongClaudeInventory { return .subagents([]) }
+                return .providers(claudeRows ?? [.init(id: "subscription", name: "Claude Code", badge: "Subscription", auth: claudeSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("muse"):
                 return .providers(museRows ?? [.init(id: "meta", name: "Meta", badge: "Subscription", auth: museSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("codex"): return .providers(codexRows)

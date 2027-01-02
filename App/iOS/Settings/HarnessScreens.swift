@@ -199,19 +199,10 @@ enum HarnessAccounts {
         HostInventoryPresentation.providerPage(providers).addableKeys.filter { $0.signIn.map { $0.apiKey != nil } ?? true }
     }
 
-    /// A subscription's line: the plan and account when signed in ("ChatGPT Plus · sam.rivera@example.com").
-    static func subscriptionLine(_ provider: HostProviderStatus) -> String {
-        switch provider.auth {
-        case .signedIn: HostInventoryPresentation.subscriptionUsage(provider) ?? provider.detail.flatMap { $0.isEmpty ? nil : $0 } ?? "Signed in"
-        case .expired: "Expired · sign in again"
-        case .signingIn: "Signing in…"
-        default: "Not signed in"
-        }
-    }
-
     /// A key's line: "Key saved in Kestrel", or the variable the host reads it from ("From DEEPSEEK_API_KEY").
     static func keyLine(_ provider: HostProviderStatus, harnessName: String) -> String {
         switch provider.auth {
+        case .checkFailed: return HostInventoryPresentation.authWord(provider.auth)
         case .environment:
             let name = provider.detail?.trimmingCharacters(in: CharacterSet(charactersIn: "$ "))
             return name.flatMap { $0.isEmpty ? nil : "From \($0)" } ?? "From the host’s environment"
@@ -273,11 +264,13 @@ private struct HarnessAccountSections: View {
                     ForEach(subscriptions) { provider in
                         let signedIn = provider.auth == .signedIn
                         HStack(spacing: SH.Space.s) {
-                            SettingsRow(provider.name, subtitle: provider.problem ?? line(HarnessAccounts.subscriptionLine(provider), provider, among: providers),
+                            SettingsRow(provider.name, subtitle: provider.problem ?? line(HostInventoryPresentation.subscriptionLine(provider), provider, among: providers),
                                         subtitleMono: false,
                                         subtitleTone: provider.problem != nil ? .failed : provider.auth == .expired ? .attention : nil,
                                         chevron: false, wrapsText: true)
-                            if editable {
+                            if provider.auth == .checkFailed {
+                                retry(config, on: host)
+                            } else if editable {
                                 Button(HarnessAccounts.subscriptionAction(provider)) {
                                     let action: HarnessAccountAction = signedIn ? .signOut : .signIn
                                     Task { await config.perform(.harnessAccount(harness: engine.rawValue, provider: provider.id, action: action), on: host) }
@@ -302,7 +295,9 @@ private struct HarnessAccountSections: View {
                                         subtitleMono: false,
                                         subtitleTone: provider.problem != nil ? .failed : nil,
                                         trailing: provider.auth == .environment ? .value("Environment") : .none, chevron: false)
-                            if editable, provider.auth == .apiKey {
+                            if provider.auth == .checkFailed {
+                                retry(config, on: host)
+                            } else if editable, provider.auth == .apiKey {
                                 Button("Remove") {
                                     Task { await config.perform(.harnessAccount(harness: engine.rawValue, provider: provider.id, action: .signOut), on: host) }
                                 }
@@ -329,12 +324,20 @@ private struct HarnessAccountSections: View {
                 }
             }
         }
-        if editable, let provider = keyFor, let name = (addable + keys).first(where: { $0.id == provider })?.name {
+        if editable, let provider = keyFor, let name = (addable + keys).first(where: { $0.id == provider && $0.auth != .checkFailed })?.name {
             keyForm(provider: provider, name: name, config: config, host: host)
         }
         if subscriptions.isEmpty, keys.isEmpty, addable.isEmpty {
             SettingsFootnote("\(host.name) has no \(harnessName) sign-ins to show yet.")
         }
+    }
+
+    private func retry(_ config: ClientHostConfig, on host: SettingsHost) -> some View {
+        Button("Try again") { Task { await config.refresh(page, on: host) } }
+            .buttonStyle(.settingsLink)
+            .fixedSize()
+            .disabled(config.busy.contains(host.id))
+            .padding(.trailing, SH.Space.l)
     }
 
     private func replaces(_ provider: HostProviderStatus, among providers: [HostProviderStatus]) -> String? {
