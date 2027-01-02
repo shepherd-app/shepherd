@@ -88,6 +88,31 @@ public enum PadSplitLayout {
     }
 }
 
+/// Where an iPad or iPhone Duo thread shows its details card (where it runs, the branch, Changes, subagents).
+public enum ThreadDetailsPlacement: Equatable, Sendable {
+    /// Nothing to show.
+    case hidden
+    /// The folded pill under the bar, over the transcript.
+    case pill
+    /// The card docked at the thread's right (a wide iPad).
+    case dock
+    /// Nothing over the thread: the bar's side pane button floats the card over the conversation (iPhone Duo's inner display,
+    /// where a docked card left the transcript half the width).
+    case inspector
+
+    /// `innerDisplay`: iPhone Duo open or half open, at regular width. `width` is the thread's column, `dockWidth` the least
+    /// that docks the card.
+    public init(shows: Bool, innerDisplay: Bool, width: CGFloat, dockWidth: CGFloat) {
+        self = !shows ? .hidden : innerDisplay ? .inspector : width >= dockWidth ? .dock : .pill
+    }
+
+    /// Whether the inspector's button says there is something to look at: files changed on the branch or not yet committed.
+    /// New commits on the base are not the thread's changes.
+    public static func marksChanges(additions: Int, deletions: Int, changedFiles: Int) -> Bool {
+        BranchChangesRow(additions: additions, deletions: deletions, changedFiles: changedFiles) != .none
+    }
+}
+
 /// The side pane's tabs (DuoSidePaneTabs board; the Mac's `SidePaneTab`): Changes, Files,
 /// Terminal, Subagents and Browser, and Side chat while the thread has one (`/btw`). The Mac's tabs take their names and glyphs here;
 /// its terminal is a tab under the thread instead, and it adds Pull request and Design.

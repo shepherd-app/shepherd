@@ -37,6 +37,8 @@ struct ThreadScreen: View {
     @State private var height: CGFloat = 0
     /// The thread's width: wide enough, the details card docks at its right (`MobileLayout.detailsDockWidth`).
     @State private var width: CGFloat = 0
+    /// iPhone Duo open: the details card is floating over the conversation, from the bar's side pane button.
+    @State private var inspecting = false
     /// The screen's bottom safe-area inset around the composer: the home indicator's, or the keyboard's while it is up.
     @State private var bottomInset: CGFloat = 0
     /// The space's apps, for the header's Run (`ThreadAppsMenu`).
@@ -105,12 +107,14 @@ struct ThreadScreen: View {
         let besidePane = titleMaxWidth != nil && !verticalBars && sizeClass == .regular && !arranged
         let sidebarHidden = navigator.layout == .pad && navigator.padColumns == .detailOnly && navigator.padPath.isEmpty
             && navigator.sidePane.arranged != ref
-        // The thread details card (TDPhoneB, TDPad, TDDuo): docked at a wide thread's right, else a pill under the bar. The laptop
-        // pose keeps the composer's own tray under the fold.
+        // The thread details card (TDPhoneB, TDPad, TDDuo): docked at a wide thread's right, else a pill under the bar. On iPhone
+        // Duo's inner display the thread has the whole width and the side pane button floats the card. The laptop pose keeps the
+        // composer's own tray under the fold.
         let details = ThreadDetailsSource(ref: ref, store: store, host: host,
                                           branch: agent.flatMap { AgentBranchLabel(agent: $0) })
-        let showsDetails = agent != nil && !arranged && details.shows
-        let docksDetails = showsDetails && width >= MobileLayout.detailsDockWidth
+        let placement = ThreadDetailsPlacement(shows: agent != nil && !arranged && details.shows,
+                                               innerDisplay: navigator.hingeClosed == false && sizeClass == .regular,
+                                               width: width, dockWidth: MobileLayout.detailsDockWidth)
         Group {
             if arranged {
                 // The laptop pose (DuoLaptop): the transcript, Changes or the terminal above the fold; the composer under it.
@@ -137,12 +141,15 @@ struct ThreadScreen: View {
             }
         }
         .safeAreaInset(edge: .trailing, spacing: 0) {
-            if docksDetails { ThreadDetailsDock(source: details).shTransition(.content) }
+            if placement == .dock { ThreadDetailsDock(source: details).shTransition(.content) }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if showsDetails && !docksDetails { ThreadDetailsPill(source: details).equatable().shTransition(.content) }
+            if placement == .pill { ThreadDetailsPill(source: details).equatable().shTransition(.content) }
         }
         .environment(\.subagentsInDetailsCard, agent != nil && !arranged)
+        // Shut, or behind another thread, the card has nothing to float from.
+        .onChange(of: placement == .inspector && detailActive) { _, offered in if !offered { inspecting = false } }
+        .onChange(of: navigator.sidePane.isOpen) { _, open in if open { inspecting = false } }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         // Over the thread and its details, as on the Mac: a line at the top of the transcript is off screen for a reader at its tail.
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -169,6 +176,14 @@ struct ThreadScreen: View {
         }
         // The bar has nothing at the top where it runs down the side: the head starts at the top edge (DuoOpenThread).
         .ignoresSafeArea(.container, edges: inlineTitle ? .top : [])
+        // Beside the bar's column, so the button that opened it stays in reach (a system popover grows out of the column and
+        // takes it away).
+        .overlay {
+            if inspecting && placement == .inspector {
+                ThreadDetailsInspector(source: details) { withSHAnimation(.content) { inspecting = false } }
+                    .shTransition(.content)
+            }
+        }
         .modifier(DuoColumnHead(shown: closedTitle) { title.accessibilityAddTraits(.isHeader) })
         .background(Color.sh.bgWindow)
         // Thread links in its prose and its @ picker resolve on its own host (ThreadLinkA).
@@ -210,7 +225,8 @@ struct ThreadScreen: View {
                             if besidePane, agent != nil {
                                 Spacer(minLength: SH.Space.m)
                                 HStack(spacing: SH.Space.xs) {
-                                    barButtons(agent: agent, store: store, host: host, key: key, arranged: arranged, verticalBars: verticalBars)
+                                    barButtons(agent: agent, store: store, host: host, key: key, arranged: arranged, verticalBars: verticalBars,
+                                               inspector: placement == .inspector ? details : nil)
                                     Menu("More", systemImage: "ellipsis") {
                                         ThreadOptionsItems(ref: ref, store: store, branch: branch, enabled: key.session != nil) { navigator.present(.review(.branch(ref))) }
                                     }
@@ -229,7 +245,8 @@ struct ThreadScreen: View {
                 if !besidePane || inlineTitle {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         if agent != nil {
-                            barButtons(agent: agent, store: store, host: host, key: key, arranged: arranged, verticalBars: verticalBars)
+                            barButtons(agent: agent, store: store, host: host, key: key, arranged: arranged, verticalBars: verticalBars,
+                                       inspector: placement == .inspector ? details : nil)
                         }
                     }
                     // The system's ••• menu, so it overflows with the bar's items where the bar runs
@@ -295,9 +312,10 @@ struct ThreadScreen: View {
     }
 
     /// The bar's buttons ahead of the ••• menu: the side pane's, Stop, and the space's apps. In the bar's trailing group,
-    /// or at the end of the thread column's title row beside an open side pane.
+    /// or at the end of the thread column's title row beside an open side pane. With `inspector`, the side pane's button floats
+    /// the thread's details card while the pane is closed.
     @ViewBuilder private func barButtons(agent: Agent?, store: NativeThreadStore, host: MobileHost?, key: RunKey, arranged: Bool,
-                                         verticalBars: Bool) -> some View {
+                                         verticalBars: Bool, inspector: ThreadDetailsSource?) -> some View {
         if arranged {
             // What sits above the composer in the laptop pose (DuoLaptop's capsule).
             ThreadArrangedPicker(selection: navigator.sidePane.arrangedTab) {
@@ -305,8 +323,12 @@ struct ThreadScreen: View {
             }
         } else if sizeClass == .regular {
             // The side pane's one button, lit while it is open (DuoOpenSidePane).
-            ThreadSidePaneButton(isOn: navigator.sidePane.isOpen) {
-                withSHAnimation(.pane) { navigator.sidePane.isOpen.toggle() }
+            if let inspector, !navigator.sidePane.isOpen {
+                inspectorButton(inspector)
+            } else {
+                ThreadSidePaneButton(isOn: navigator.sidePane.isOpen) {
+                    withSHAnimation(.pane) { navigator.sidePane.isOpen.toggle() }
+                }
             }
         }
         // DuoClosedQuestion, iPadQuestion, DuoOpenThread, DuoBook (`barShowsStop`). A Duo shut from the laptop pose keeps the
@@ -321,6 +343,17 @@ struct ThreadScreen: View {
             ThreadAppsMenu(apps: quick, problem: apps.problem) { item in
                 Task { await apps.act(on: item, client: host?.connectedClient, space: agent?.spaceID, agent: ref.agent) }
             }
+        }
+    }
+
+    /// iPhone Duo open: the side pane's button floats the details card over the conversation (`ThreadDetailsInspector`); a
+    /// second tap, or one outside, puts it away. The card's Changes row opens the side pane.
+    private func inspectorButton(_ source: ThreadDetailsSource) -> some View {
+        let status = BranchStatusStore.of(ref).status
+        let changed = ThreadDetailsPlacement.marksChanges(additions: status?.additions ?? 0, deletions: status?.deletions ?? 0,
+                                                          changedFiles: source.branch?.changedFiles ?? 0)
+        return ThreadSidePaneButton(isOn: inspecting, marked: changed, names: ("Show thread details", "Hide thread details")) {
+            withSHAnimation(.content) { inspecting.toggle() }
         }
     }
 
@@ -1093,17 +1126,30 @@ extension EnvironmentValues {
 /// ink as on the Mac: amber means a thread needs you.
 private struct ThreadSidePaneButton: View {
     let isOn: Bool
+    /// A dot on the glyph: the branch has file changes.
+    var marked = false
+    /// What it says off and on.
+    var names = (show: "Show side pane", hide: "Hide side pane")
     let action: () -> Void
 
     var body: some View {
-        let label = isOn ? "Hide side pane" : "Show side pane"
+        let label = isOn ? names.hide : names.show
         Button(action: action) {
             DuoStripLabel(label, systemImage: "sidebar.right", size: MobileLayout.stripPaneGlyph)
+                .overlay(alignment: .topTrailing) {
+                    if marked {
+                        Circle().fill(Color.sh.textSecondary)
+                            .frame(width: MobileLayout.statusDot, height: MobileLayout.statusDot)
+                            .offset(x: MobileLayout.statusDot / 2, y: -MobileLayout.statusDot / 2)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .padding(SH.Space.s)
                 .background(isOn ? Color.sh.bgSelected : .clear, in: Capsule())
         }
             .tint(Color.sh.textPrimary)
             .accessibilityAddTraits(isOn ? .isSelected : [])
+            .accessibilityValue(marked ? "Has file changes" : "")
     }
 }
 
