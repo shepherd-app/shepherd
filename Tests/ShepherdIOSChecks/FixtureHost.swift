@@ -112,6 +112,8 @@ final class FixtureHost: @unchecked Sendable {
             state.agents[at].name = prompt
             state.agents[at].orchestrator = OrchestratorLead()
             reply = .agentCreated(id: id, agentID: state.agents[at].id)
+        case .worker:
+            return .error(id: id, code: "fixture", message: "The fixture host runs no workers.")
         }
         lock.withLock { served = state }
         push(state)

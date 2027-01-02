@@ -2,13 +2,29 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import UIKit
 
 /// Usage on iPhone and iPad (UsageA2-phone, UsageA2): one Mac answers with a month of made-up spend, priced by Pi and Kestrel and
 /// estimated for Muse Code, with a local model that has no price; a second Mac is offline, so its threads aren't counted.
 @MainActor
 extension FixtureCatalog {
     static var usage: [FixtureScreen] {
-        [FixtureScreen(name: "usage", hosts: UsageFixtures.hosts(), routes: [.home(.usage)])]
+        [FixtureScreen(name: "usage", hosts: UsageFixtures.hosts(), routes: [.home(.usage)]),
+         // The first read still out, and a period nothing was spent in.
+         FixtureScreen(name: "usage-loading", hosts: UsageFixtures.hosts(.unanswered), routes: [.home(.usage)]),
+         FixtureScreen(name: "usage-empty", hosts: UsageFixtures.hosts(.empty), routes: [.home(.usage)]),
+         // The sidebar hidden (iPad, iPhone Duo's inner display), so the page takes the window.
+         FixtureScreen(name: "usage-wide", hosts: UsageFixtures.hosts(), routes: [.home(.usage)],
+                       prepare: { app in
+                           // After the layout has settled on its own columns.
+                           try? await Task.sleep(for: .seconds(2))
+                           app.navigator.padColumns = .detailOnly
+                       }),
+         // Further down the page: By harness, then By model and By space.
+         FixtureScreen(name: "usage-middle", hosts: UsageFixtures.hosts(), routes: [.home(.usage)],
+                       prepare: { _ in await UsageFixtures.scroll(screens: 1) }),
+         FixtureScreen(name: "usage-end", hosts: UsageFixtures.hosts(), routes: [.home(.usage)],
+                       prepare: { _ in await UsageFixtures.scroll(screens: .infinity) })]
     }
 }
 
@@ -72,11 +88,37 @@ enum UsageFixtures {
                            usage: [HostUsageWindow(name: "5-hour", usedPercent: 86), HostUsageWindow(name: "Week", usedPercent: 57)]),
     ]
 
-    @MainActor static func hosts() -> [FixtureHostData] {
+    enum Answer { case spend, unanswered, empty }
+
+    /// Scrolls the page (the window's widest scroll view, past the sidebar's) that many of its heights down.
+    @MainActor static func scroll(screens: CGFloat) async {
+        try? await Task.sleep(for: .seconds(2))
+        func lists(_ view: UIView) -> [UIScrollView] {
+            (view as? UIScrollView).map { [$0] } ?? view.subviews.flatMap(lists)
+        }
+        guard let window = ResizeFixtures.window() else { return FixtureCheck.report("FIXTURE CHECK FAILED: no window") }
+        // A page that already fits (iPad held upright) has nothing to scroll.
+        guard let page = lists(window).filter({ $0.contentSize.height > $0.bounds.height }).max(by: { $0.bounds.width < $1.bounds.width }),
+              page.bounds.width > MobileLayout.sidebarWidth
+        else { return }
+        let end = page.contentSize.height + page.adjustedContentInset.bottom - page.bounds.height
+        page.setContentOffset(CGPoint(x: 0, y: min(end, screens * page.bounds.height * 0.85 - page.adjustedContentInset.top)), animated: false)
+    }
+
+    @MainActor static func hosts(_ answer: Answer = .spend) -> [FixtureHostData] {
         var hosts = FixtureData.hosts()
         hosts[0].reply = { request in
             switch request {
-            case .usage(let id, .dashboard(let query)): return .usage(id: id, result: .dashboard(dashboard(query)))
+            // A reply to a request never made leaves the read waiting.
+            case .usage(let id, .dashboard(let query)):
+                switch answer {
+                case .spend: return .usage(id: id, result: .dashboard(dashboard(query)))
+                case .unanswered: return .usage(id: id + 1_000_000, result: .dashboard(dashboard(query)))
+                case .empty:
+                    return .usage(id: id, result: .dashboard(UsageDashboard(
+                        period: query.period, measuredAt: Date().timeIntervalSince1970 * 1000, buckets: [], harnesses: [],
+                        models: [], spaces: [])))
+                }
             case .usage(let id, .setPrice(let model, let price)): return .usage(id: id, result: .prices(price.map { [model: $0] } ?? [:]))
             case .hostInventory(let id, .providers): return .hostInventory(id: id, result: .providers(providers))
             case .hostInventory(let id, .harnessAccounts(let harness)):
